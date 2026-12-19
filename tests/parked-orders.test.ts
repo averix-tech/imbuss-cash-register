@@ -1,0 +1,116 @@
+// @vitest-environment jsdom
+import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { afterEach, expect, it, vi } from 'vitest'
+import ParkedOrders from '../app/components/register/ParkedOrders.vue'
+import type { OrderDraft, ParkedOrder, SaleLine } from '../app/domain/register'
+
+enableAutoUnmount(afterEach)
+afterEach(() => vi.restoreAllMocks())
+
+function makeLine(overrides: Partial<SaleLine> = {}): SaleLine {
+  return {
+    lineId: 'k-1',
+    productId: 'kaesekrainer',
+    name: 'Käsekrainer',
+    unitPriceCents: 450,
+    quantity: 2,
+    extras: [{ id: 'extra-kase', name: 'Extra Käse', priceCents: 100 }],
+    note: 'Scharf',
+    vatRate: 10,
+    ...overrides,
+  }
+}
+
+function makeDraft(lines: SaleLine[] = [makeLine()]): OrderDraft {
+  return { lines, note: 'Tisch 2', discountCents: 0 }
+}
+
+function makeParked(id: string, name: string, lines: SaleLine[] = [makeLine()]): ParkedOrder {
+  return { id, name, lines, note: 'Abholung', discountCents: 0 }
+}
+
+it('parkt eine benannte Bestellung und zeigt mehrere gespeicherte Bestellungen', async () => {
+  const orders = [
+    makeParked('p-1', 'Tisch 3'),
+    makeParked('p-2', 'Abholung Müller', [makeLine({ lineId: 'a-1', productId: 'ayran', name: 'Ayran', unitPriceCents: 250, quantity: 1, extras: [], note: '', vatRate: 20 })]),
+  ]
+  const wrapper = mount(ParkedOrders, {
+    props: { draft: makeDraft(), orders },
+  })
+
+  expect(wrapper.get('[role="dialog"]').attributes('aria-modal')).toBe('true')
+  const input = wrapper.get('#parked-order-name')
+  await wrapper.get('.park-form').trigger('submit')
+  expect(wrapper.get('[role="alert"]').text()).toContain('Namen')
+
+  await input.setValue('  Tisch 5  ')
+  await wrapper.get('.park-form').trigger('submit')
+  expect(wrapper.emitted('park')).toEqual([['Tisch 5']])
+
+  const items = wrapper.findAll('.parked-order')
+  expect(items).toHaveLength(2)
+  expect(items[0].text()).toContain('Tisch 3')
+  expect(items[0].text()).toContain('2 Artikel')
+  expect(normalize(items[0].text())).toContain('€ 11,00')
+  expect(items[0].text()).toContain('Extra Käse')
+  expect(items[0].text()).toContain('Notiz: Scharf')
+  expect(items[1].text()).toContain('Abholung Müller')
+  expect(items[1].text()).toContain('1 Artikel')
+})
+
+function normalize(text: string): string {
+  return text.replace(/\u00a0/g, ' ')
+}
+
+it('nimmt eine geparkte Bestellung bei leerer Kasse direkt wieder auf', async () => {
+  const parked = makeParked('p-1', 'Tisch 3')
+  const wrapper = mount(ParkedOrders, {
+    props: { draft: { lines: [], note: '', discountCents: 0 }, orders: [parked] },
+  })
+
+  expect(wrapper.get('.primary-button').attributes('disabled')).toBeDefined()
+  expect(wrapper.text()).toContain('Keine offene Bestellung')
+  await wrapper.get('.resume-button').trigger('click')
+  expect(wrapper.emitted('resume')).toEqual([[parked]])
+  expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+})
+
+it('überschreibt eine offene Bestellung nicht still und verlangt eine Bestätigung', async () => {
+  const parked = makeParked('p-1', 'Tisch 3')
+  const wrapper = mount(ParkedOrders, {
+    props: { draft: makeDraft(), orders: [parked] },
+  })
+
+  await wrapper.get('.resume-button').trigger('click')
+  expect(wrapper.emitted('resume')).toBeUndefined()
+  const conflict = wrapper.get('[role="alertdialog"]')
+  expect(conflict.text()).toContain('Tisch 3')
+  expect(conflict.text()).toContain('verworfen')
+  expect(conflict.text()).toContain('nicht gespeichert')
+
+  await wrapper.get('.secondary-button').trigger('click')
+  expect(wrapper.find('[role="alertdialog"]').exists()).toBe(false)
+  expect(wrapper.emitted('resume')).toBeUndefined()
+
+  await wrapper.get('.resume-button').trigger('click')
+  await wrapper.get('.danger-button').trigger('click')
+  expect(wrapper.emitted('resume')).toEqual([[parked]])
+})
+
+it('meldet Fehler, Busy-Zustand und Schließen', async () => {
+  const wrapper = mount(ParkedOrders, {
+    props: { draft: makeDraft(), orders: [], busy: true, error: 'Speicher voll.' },
+  })
+
+  expect(wrapper.get('.primary-button').attributes('disabled')).toBeDefined()
+  expect(wrapper.get('.secondary-button').attributes('disabled')).toBeDefined()
+  expect(wrapper.get('[role="alert"]').text()).toContain('Speicher voll.')
+  expect(wrapper.text()).toContain('Noch keine Bestellungen geparkt')
+  await wrapper.get('.secondary-button').trigger('click')
+  expect(wrapper.emitted('close')).toBeUndefined()
+
+  await wrapper.setProps({ busy: false })
+  await wrapper.get('.secondary-button').trigger('click')
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  expect(wrapper.emitted('close')).toHaveLength(2)
+})

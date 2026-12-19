@@ -1,26 +1,26 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref } from 'vue'
-import { Banknote, Clock3, Database, ReceiptText, Trash2 } from '@lucide/vue'
+import { Clock3, History, PauseCircle, ReceiptText, StickyNote, Trash2, Wallet } from '@lucide/vue'
 import '@fontsource-variable/dm-sans'
-import { PRODUCT_CATEGORIES, PRODUCTS, type Product } from '../domain/catalog'
+import { PRODUCT_CATEGORIES, PRODUCTS } from '../domain/catalog'
 import {
-  addProduct,
-  calculateTotalCents,
-  countItems,
-  createSaleRequest,
-  formatEuro,
-  incrementLine,
-  nextRequestId,
-  removeLine,
-  type Checkout,
-  type SaleLine,
-  type SaleRequest,
-  type SaleResult,
+  addProduct, calculateOrderSummary, createOrderDraft, createParkedOrder, createRequestId,
+  createSaleRequest, createSaleResult, formatEuro, incrementLine, removeLine,
+  type Checkout, type OrderDraft, type ParkedOrder, type Payment, type SaleLine,
+  type SaleRequest, type SaleResult,
 } from '../domain/register'
+import type { LineUpdate, OrderOptionsValue, RegisterStorage, SaleHistoryEntry, StornoPayload } from './register/types'
+import { historyEntries } from './register/history'
 import OrderList from './register/OrderList.vue'
 import ProductGrid from './register/ProductGrid.vue'
+import LineEditor from './register/LineEditor.vue'
+import OrderOptions from './register/OrderOptions.vue'
+import ParkedOrders from './register/ParkedOrders.vue'
+import PaymentDialog from './register/PaymentDialog.vue'
+import SalesHistory from './register/SalesHistory.vue'
 
 const props = defineProps<{
+  storage?: RegisterStorage
   recoverCheckout?: () => Promise<Checkout | null>
   saveSale: (request: SaleRequest, previousId: string | null) => Promise<SaleResult>
 }>()
@@ -32,172 +32,302 @@ const time = ref(clock.format())
 let timer: ReturnType<typeof setInterval>
 onMounted(() => {
   timer = setInterval(() => { time.value = clock.format() }, 1000)
+  void recover()
 })
 onUnmounted(() => clearInterval(timer))
 
-const lines = ref<SaleLine[]>([])
+const draft = ref<OrderDraft>(createOrderDraft([]))
+const summary = computed(() => calculateOrderSummary(draft.value))
+const parked = ref<ParkedOrder>()
+const orders = ref<ParkedOrder[]>([])
+const sales = ref<SaleHistoryEntry[]>([])
 const phase = ref<'checking' | 'blocked' | 'editing' | 'saving' | 'pending' | 'confirmed'>(
   props.recoverCheckout ? 'checking' : 'editing',
 )
-const locked = computed(() => phase.value !== 'editing')
-const successMessage = ref('')
-const errorMessage = ref('')
-let activeRequestId: string | null = null
+const modal = ref<'park' | 'history' | 'options' | 'line' | 'payment' | null>(null)
+const busy = ref(false)
+const locked = computed(() => phase.value !== 'editing' || busy.value || !!modal.value)
+const selectedLine = ref<SaleLine>()
+const availableExtras = computed(() => PRODUCTS.find(p => p.productId === selectedLine.value?.productId)?.extras)
+const success = ref('')
+const error = ref('')
+let active: SaleRequest | undefined
 let previousId: string | null = null
+let parkId: string | undefined
+let changedSincePark = false
 
-const totalCents = computed(() => calculateTotalCents(lines.value))
-const itemCount = computed(() => countItems(lines.value))
-const orderEmpty = computed(() => lines.value.length === 0)
-
-function detail(error: unknown): string {
-  if (typeof error === 'string') return error
-  return error instanceof Error ? error.message : 'Bitte prüfen Sie den lokalen Speicher.'
+function detail(problem: unknown): string {
+  if (typeof problem === 'string') return problem
+  return problem instanceof Error ? problem.message : 'Bitte prüfen Sie den lokalen Speicher.'
 }
 
-function confirmSale(id: string, result: SaleResult, recovered: boolean) {
-  lines.value = []
-  activeRequestId = null
-  previousId = id
-  successMessage.value = `Demo-Verkauf Nr. ${result.saleId} über ${formatEuro(result.totalCents)} ${recovered ? 'bereits ' : ''}bar gespeichert.`
+function reset() {
+  draft.value = createOrderDraft([])
+  parked.value = undefined
+  active = undefined
+  parkId = undefined
+  success.value = error.value = ''
+}
+
+function closeDialog() {
+  modal.value = null
+  error.value = ''
+}
+
+function edit(change: () => SaleLine[], options: OrderOptionsValue = draft.value) {
+  if (phase.value !== 'editing' || busy.value) return
+  try {
+    const lines = change()
+    if (!lines.length) reset()
+    else draft.value = createOrderDraft(lines, options.note, options.discountCents)
+    changedSincePark = true
+    active = undefined
+    success.value = ''
+    closeDialog()
+  } catch (problem) {
+    error.value = detail(problem)
+  }
+}
+
+function openEditor(id: string) {
+  selectedLine.value = draft.value.lines.find(line => line.lineId === id)
+  error.value = ''
+  modal.value = 'line'
+}
+
+function updateLine(update: LineUpdate) {
+  edit(() => draft.value.lines.map(line => line.lineId === update.lineId ? { ...line, ...update } : line))
+}
+
+async function run(action: (store: RegisterStorage) => Promise<void>) {
+  if (busy.value) return
+  busy.value = true
+  success.value = error.value = ''
+  try {
+    if (!props.storage) throw new Error('Bitte öffnen Sie die Desktop-App für den lokalen Speicher.')
+    await action(props.storage)
+  } catch (problem) {
+    error.value = detail(problem)
+  } finally {
+    busy.value = false
+  }
+}
+
+function showParked() {
+  void run(async store => {
+    orders.value = await store.listParked()
+    for (const order of orders.value) calculateOrderSummary(order)
+    modal.value = 'park'
+  })
+}
+
+async function persistDraft(store: RegisterStorage, name: string) {
+  parkId ??= createRequestId()
+  const order = createParkedOrder(draft.value, parkId, name)
+  const saved = await store.park(order)
+  if (saved.id !== order.id) throw new Error('Speicherbestätigung gehört zu einer anderen Bestellung.')
+  parked.value = saved
+  changedSincePark = false
+}
+
+function park(name: string) {
+  void run(async store => {
+    await persistDraft(store, name)
+    reset()
+    closeDialog()
+    success.value = '„' + name + '“ wurde geparkt.'
+  })
+}
+
+function resume(order: ParkedOrder) {
+  draft.value = createOrderDraft(order.lines, order.note, order.discountCents)
+  parked.value = order
+  changedSincePark = false
+  parkId = order.id
+  active = undefined
+  closeDialog()
+}
+
+function showHistory() {
+  void run(async store => {
+    sales.value = historyEntries(await store.listSales())
+    modal.value = 'history'
+  })
+}
+
+function reverse(payload: StornoPayload) {
+  void run(async store => {
+    const result = await store.reverse(createRequestId(), payload)
+    closeDialog()
+    success.value = 'Verkauf Nr. ' + payload.saleId + ' storniert · Gegenbuchung Nr. ' + result.saleId
+  })
+}
+
+function confirmSale(request: SaleRequest, result: SaleResult, recovered: boolean, reversal?: number | null) {
+  const expected = createSaleResult(request, result.saleId)
+  if (result.requestId !== request.requestId || result.totalCents !== expected.totalCents
+    || result.changeCents !== expected.changeCents) {
+    throw new Error('Die Bestätigung stimmt nicht mit der aktuellen Zahlung überein.')
+  }
+  previousId = request.requestId
+  reset()
+  closeDialog()
+  const change = result.changeCents ? ' · Rückgeld ' + formatEuro(result.changeCents) : ''
+  const methods = request.payments.map(p => p.method === 'cash' ? 'Bar' : 'Karte').join(' + ')
+  success.value = reversal
+    ? 'Verkauf Nr. ' + result.saleId + ' wurde bereits storniert (Nr. ' + reversal + ').'
+    : 'Verkauf Nr. ' + result.saleId + ' · ' + formatEuro(result.totalCents) + ' · ' + methods + change
   phase.value = recovered ? 'confirmed' : 'editing'
+}
+
+function pending(request: SaleRequest, message: string) {
+  active = request
+  draft.value = createOrderDraft(request.lines, request.note, request.discountCents)
+  const payments = request.payments.map(p =>
+    (p.method === 'cash' ? 'Bar ' : 'Karte ') + formatEuro(p.amountCents),
+  ).join(' + ')
+  error.value = message + ' ' + payments + '. Bitte keine erneute Zahlung anfordern.'
+  phase.value = 'pending'
 }
 
 async function recover() {
   if (!props.recoverCheckout) return
   phase.value = 'checking'
-  errorMessage.value = ''
+  error.value = ''
   try {
     const current = await props.recoverCheckout()
-    // Falls schon das Schreiben des Journals scheiterte, ist dieser Versuch
-    // nie zur Verkaufsdatenbank gelangt. Den Warenkorb dann beibehalten.
-    if (!current || (activeRequestId && current.request.requestId === previousId)) {
-      previousId = current?.request.requestId ?? null
-      phase.value = 'editing'
-      if (activeRequestId) errorMessage.value = 'Verkauf nicht gespeichert. Bitte erneut kassieren.'
-    } else if (current.result) {
-      confirmSale(current.request.requestId, current.result, true)
-    } else {
-      activeRequestId = current.request.requestId
-      lines.value = current.request.lines
-      errorMessage.value = 'Dieser Barverkauf ist noch offen. Bitte mit derselben Bestellung fortsetzen.'
-      phase.value = 'pending'
+    if (!current) {
+      previousId = null
+      if (active) pending(active, 'Buchung noch offen.')
+      else phase.value = 'editing'
+      return
     }
-  } catch (error) {
-    errorMessage.value = detail(error)
+    const raw = current.request
+    // Beide Seiten mit gleicher Feldreihenfolge und ohne optionale Nullwerte vergleichen.
+    const request = createSaleRequest(raw, raw.requestId, raw.payments, raw.parkedOrderId ?? undefined)
+    if (active && JSON.stringify(request) !== JSON.stringify(active)) {
+      if (!current.result || request.requestId === active.requestId || current.result.requestId !== request.requestId) {
+        throw new Error('Abweichender offener Vorgang. Die aktuelle Bestellung bleibt erhalten. Bitte Speicher prüfen.')
+      }
+      previousId = request.requestId
+      pending(active, 'Die letzte Bestätigung gehört zu einem anderen Verkauf. Aktuelle Buchung fortsetzen.')
+      return
+    }
+    if (current.result) confirmSale(request, current.result, true, current.reversedBySaleId)
+    else pending(request, 'Buchung noch offen.')
+  } catch (problem) {
+    error.value = detail(problem)
     phase.value = 'blocked'
   }
 }
 
-onMounted(recover)
-
-function edit(change: () => SaleLine[]) {
-  if (locked.value) return
+async function save(request: SaleRequest) {
+  active = request
+  phase.value = 'saving'
+  error.value = success.value = ''
   try {
-    lines.value = change()
-    activeRequestId = null
-    successMessage.value = ''
-    errorMessage.value = ''
-  } catch (error) {
-    errorMessage.value = detail(error)
+    const result = await props.saveSale(request, previousId)
+    confirmSale(request, result, false)
+  } catch (problem) {
+    modal.value = null
+    error.value = detail(problem)
+    phase.value = props.recoverCheckout ? 'blocked' : 'editing'
   }
 }
 
-function handleSelectProduct(product: Product) {
-  edit(() => addProduct(lines.value, product))
-}
-
-function handleIncrement(productId: string) {
-  edit(() => incrementLine(lines.value, productId, 1))
-}
-
-function handleDecrement(productId: string) {
-  if (lines.value.some(line => line.productId === productId && line.quantity > 1)) {
-    edit(() => incrementLine(lines.value, productId, -1))
+function pay(payments: Payment[]) {
+  if (phase.value !== 'editing' || busy.value) return
+  try {
+    const request = createSaleRequest(draft.value, active?.requestId ?? createRequestId(), payments, parked.value?.id)
+    void save(request)
+  } catch (problem) {
+    error.value = detail(problem)
   }
 }
 
-function handleRemove(productId: string) {
-  edit(() => removeLine(lines.value, productId))
-}
-
-async function handleCheckout() {
+function checkout() {
   if (phase.value === 'confirmed') {
     phase.value = 'editing'
-    successMessage.value = ''
-    return
-  }
-  if ((locked.value && phase.value !== 'pending') || orderEmpty.value) return
-  errorMessage.value = ''
-  successMessage.value = ''
-  phase.value = 'saving'
-  try {
-    activeRequestId = nextRequestId(activeRequestId)
-    const request = createSaleRequest(lines.value, activeRequestId)
-    const result = await props.saveSale(request, previousId)
-    confirmSale(request.requestId, result, false)
-  } catch (error) {
-    errorMessage.value = detail(error)
-    phase.value = props.recoverCheckout ? 'blocked' : 'editing'
+    success.value = ''
+  } else if (phase.value === 'pending' && active) {
+    void save(active)
+  } else if (!locked.value && summary.value.itemCount) {
+    error.value = ''
+    const order = parked.value
+    if (order && changedSincePark) {
+      // Änderungen sichern, bevor eine externe Zahlung angefordert wird.
+      void run(async store => {
+        await persistDraft(store, order.name)
+        modal.value = 'payment'
+      })
+    } else modal.value = 'payment'
   }
 }
 </script>
 
 <template>
-  <div class="register-screen" :aria-busy="phase === 'saving' || phase === 'checking'">
-    <header class="topbar">
+  <div class="register-screen" :aria-busy="busy || phase === 'saving' || phase === 'checking'">
+    <header class="topbar" :inert="!!modal">
       <img src="/stand.svg" width="40" height="40" alt="">
       <h1>Imbuss-bude</h1>
       <span class="mode-badge">Demomodus</span>
-      <span class="storage"><Database :size="17" /> Lokaler Speicher</span>
+      <button class="nav-button park" :disabled="locked" @click="showParked"><PauseCircle :size="19" /> Parken & öffnen</button>
+      <button class="nav-button history" :disabled="locked" @click="showHistory"><History :size="19" /> Verlauf</button>
       <time><Clock3 :size="18" /> {{ time }}</time>
     </header>
 
     <div v-if="phase === 'checking'" class="storage-screen" role="status">Buchungsstatus wird geprüft …</div>
     <div v-else-if="phase === 'blocked'" class="storage-screen">
       <section role="alertdialog" aria-modal="true" aria-labelledby="problem" aria-describedby="hint">
-        <h2 id="problem">{{ activeRequestId ? 'Buchungsstatus ungeklärt' : 'Kasse nicht bereit' }}</h2>
-        <p id="hint">{{ errorMessage }}</p>
-        <p v-if="activeRequestId">Bitte nicht erneut eingeben. Die Kasse prüft zuerst die letzte Buchung.</p>
+        <h2 id="problem">{{ active ? 'Buchungsstatus ungeklärt' : 'Kasse nicht bereit' }}</h2>
+        <p id="hint">{{ error }}</p>
+        <p v-if="active">Bitte keine Zahlung wiederholen. Prüfen Sie zuerst die letzte Buchung.</p>
         <button type="button" class="checkout-button retry" @click="recover">Erneut prüfen</button>
       </section>
     </div>
 
-    <main v-else class="workspace">
+    <main v-else class="workspace" :inert="!!modal">
       <section class="order-panel" aria-labelledby="order-heading">
         <header class="order-head">
           <ReceiptText :size="23" />
-          <h2 id="order-heading">Bestellung</h2>
-          <span class="count" :aria-label="`${itemCount} Artikel`">{{ itemCount }}</span>
-          <button type="button" class="clear-button" :disabled="locked || orderEmpty" @click="edit(() => [])">
+          <h2 id="order-heading">{{ parked?.name ?? 'Bestellung' }}</h2>
+          <span class="count" :aria-label="summary.itemCount + ' Artikel'">{{ summary.itemCount }}</span>
+          <button type="button" class="clear-button" :disabled="locked || !summary.itemCount" @click="reset">
             <Trash2 :size="17" /> Leeren
           </button>
         </header>
 
         <OrderList
-          :lines="lines"
-          :disabled="locked"
-          @increment="handleIncrement"
-          @decrement="handleDecrement"
-          @remove="handleRemove"
+          :lines="draft.lines"
+          :disabled="phase !== 'editing' || busy"
+          @increment="id => edit(() => incrementLine(draft.lines, id))"
+          @decrement="id => edit(() => incrementLine(draft.lines, id, -1))"
+          @remove="id => edit(() => removeLine(draft.lines, id))"
+          @edit="openEditor"
         />
 
         <footer class="checkout">
-          <p v-if="successMessage" class="notice notice--success" role="status">{{ successMessage }}</p>
-          <p v-if="errorMessage" class="notice notice--error" role="alert">{{ errorMessage }}</p>
+          <p v-if="success" class="notice notice--success" role="status">{{ success }}</p>
+          <p v-if="error && !modal" class="notice notice--error" role="alert">{{ error }}</p>
+          <button v-if="summary.itemCount" class="options" :disabled="locked" @click="error = ''; modal = 'options'">
+            <StickyNote :size="18" />
+            <span>{{ draft.note || 'Notiz und Rabatt' }}</span>
+            <strong v-if="draft.discountCents">−{{ formatEuro(draft.discountCents) }}</strong>
+          </button>
           <div class="total-row" aria-live="polite">
             <span>Gesamtsumme</span>
-            <strong class="total-value">{{ formatEuro(totalCents) }}</strong>
+            <strong class="total-value">{{ formatEuro(summary.totalCents) }}</strong>
           </div>
           <button
             type="button"
             class="checkout-button"
-            :disabled="phase === 'saving' || (orderEmpty && phase !== 'confirmed')"
-            @click="handleCheckout"
+            :disabled="busy || !!modal || phase === 'saving' || (!summary.itemCount && phase !== 'confirmed')"
+            @click="checkout"
           >
-            <Banknote :size="26" />
+            <Wallet :size="26" />
             <span v-if="phase === 'confirmed'">Neue Bestellung</span>
             <span v-else-if="phase === 'pending'">Verkauf fortsetzen</span>
-            <span v-else>{{ phase === 'saving' ? 'Wird gespeichert …' : 'Bar kassieren' }}</span>
+            <span v-else>{{ phase === 'saving' ? 'Wird gespeichert …' : 'Kassieren' }}</span>
           </button>
           <p class="demo-hint">Nur für Tests · Kein gültiger Kassenbeleg</p>
         </footer>
@@ -206,10 +336,20 @@ async function handleCheckout() {
       <ProductGrid
         :products="PRODUCTS"
         :categories="PRODUCT_CATEGORIES"
-        :disabled="locked"
-        @select="handleSelectProduct"
+        :disabled="phase !== 'editing' || busy"
+        @select="product => edit(() => addProduct(draft.lines, product))"
       />
     </main>
+    <LineEditor v-if="modal === 'line' && selectedLine" :line="selectedLine" :available-extras="availableExtras"
+      :error="error" @save="updateLine" @cancel="closeDialog" />
+    <OrderOptions v-if="modal === 'options'" :note="draft.note" :discount-cents="draft.discountCents"
+      :subtotal-cents="summary.subtotalCents" :error="error" @save="options => edit(() => draft.lines, options)" @cancel="closeDialog" />
+    <ParkedOrders v-if="modal === 'park'" :draft="draft" :orders="orders" :current-name="parked?.name"
+      :busy="busy" :error="error" @park="park" @resume="resume" @close="closeDialog" />
+    <PaymentDialog v-if="modal === 'payment'" :total-cents="summary.totalCents" :vat-groups="summary.vatGroups"
+      :busy="phase === 'saving'" :error="error" @confirm="pay" @cancel="closeDialog" />
+    <SalesHistory v-if="modal === 'history'" :sales="sales" :busy="busy" :error="error"
+      @reverse="reverse" @close="closeDialog" />
   </div>
 </template>
 
@@ -234,6 +374,7 @@ body { margin: 0; }
   -webkit-user-select: none;
 }
 
+.register-screen input, .register-screen textarea { user-select: text; -webkit-user-select: text; }
 .register-screen * { box-sizing: border-box; }
 .register-screen :is(h1, h2, p) { margin: 0; }
 .register-screen h2 { font-size: clamp(1.17rem, 1.55vw, 1.48rem); letter-spacing: -.025em; }
@@ -266,7 +407,7 @@ body { margin: 0; }
 }
 .storage-screen p { margin: 16px 0; line-height: 1.5; }
 
-.topbar, .storage, time, .order-head, .clear-button, .checkout-button, .total-row {
+.topbar, .nav-button, .options, time, .order-head, .clear-button, .checkout-button, .total-row {
   display: flex;
   align-items: center;
   gap: 9px;
@@ -289,7 +430,38 @@ h1 { font-size: 1.5rem; letter-spacing: -.04em; font-weight: 800; }
   font-size: .88rem;
   font-weight: 750;
 }
-.storage { margin-left: auto; font-size: .9rem; color: #d3deeb; }
+button.nav-button {
+  background: #203d5c;
+  border: 1px solid #47617e;
+  min-height: 44px;
+  padding: 0 14px;
+  border-radius: 10px;
+  font-weight: 650;
+}
+.nav-button:disabled { opacity: .6; }
+.park { margin-left: auto; }
+.order-head h2, .options span {
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.order-head > :not(h2), .options > :not(span) { flex-shrink: 0; }
+button.options {
+  background: #f3f7fc;
+  color: #164eb2;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid #d5e3f7;
+  border-radius: 10px;
+  width: 100%;
+  margin-bottom: 12px;
+  font-size: .94rem;
+  font-weight: 650;
+}
+.options strong { margin-left: auto; }
+.order-panel { min-width: 0; }
+.notice { overflow-wrap: anywhere; max-height: 120px; overflow-y: auto; }
+
 time {
   border-left: 1px solid #495d73;
   padding-left: 20px;

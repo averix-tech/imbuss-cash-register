@@ -2,7 +2,9 @@
 
 Deutschsprachige Offline-Demokasse für einen österreichischen Imbissstand.
 Alle Verkäufe sind Testbuchungen. Die App erzeugt keine gültigen Kassenbelege.
-Die aktuelle Bestellung bleibt bis zum Kassieren im Arbeitsspeicher.
+Parkbestellungen und Verkäufe liegen lokal in SQLite. Noch nicht geparkte
+Entwürfe bleiben bis zum Kassieren im Arbeitsspeicher. Die Steuersätze
+des Demokatalogs sind Beispielwerte.
 
 ## Installation und Start
 
@@ -35,23 +37,44 @@ sind in dieser Phase deaktiviert.
 
 ## Probelauf
 
-1. Zweimal Käsekrainer und einmal Ayran antippen. Die Summe beträgt 11,50 €.
-2. Die Menge der Käsekrainer mit Minus reduzieren. Die Summe beträgt 7,00 €.
-3. Den Ayran mit dem Kreuz entfernen. Die Summe beträgt 4,50 €.
-4. „Bar kassieren“ antippen. Nach der Speicherbestätigung ist die Bestellung leer.
-5. Die App neu starten. Der Verkauf bleibt in `demo.sqlite3` im lokalen
-   App-Datenverzeichnis erhalten. Unter Linux liegt die Datei standardmäßig
-   unter `~/.local/share/at.imbuss-bude.kasse/demo.sqlite3`.
+1. Käsekrainer antippen und über den Stift „Extra Käse“ und eine Notiz ergänzen.
+   Mit einer Cola ergibt das 8,40 €. Unter „Notiz und Rabatt“ 10 % auswählen.
+   Der Rabatt wird als fester Betrag von 0,84 € übernommen. Die Summe ist 7,56 €.
+2. Unter „Parken & öffnen“ einen Namen eingeben und die Bestellung parken.
+   Eine zweite Bestellung unter einem anderen Namen parken und die App neu starten.
+   Beide Bestellungen sind dort wieder abrufbar. Beim Öffnen bleibt die gespeicherte
+   Fassung erhalten. „Aktualisieren“ oder „Kassieren“ sichert Änderungen.
+   Erst die erfolgreiche Buchung entfernt den Eintrag aus der Parkliste.
+3. Erste Bestellung öffnen. „Kassieren“ zeigt die enthaltene USt je Satz.
+   Bei „Bar + Karte“ 2,56 € als Kartenanteil eintragen. Im Demomodus den
+   erfolgreichen Terminalvorgang simulieren und bestätigen. Bei 10 € gegeben
+   beträgt das Rückgeld 5 €. „Zahlung bestätigen“ speichert beide Anteile.
+4. Bei der zweiten Bestellung „Bar“ und „Passend“ oder „Karte“ wählen.
+   Kartenumsätze und Erstattungen werden extern abgewickelt. Die App speichert
+   die bestätigten Beträge und führt keine Terminalaktionen durch.
+5. Über „Verlauf“ einen Verkauf stornieren und den Grund angeben.
+   Die Gegenbuchung erhält eine eigene Nummer und verweist auf das Original.
+   Zahlungsanteile, Umsatz und Steuer werden mit umgekehrtem Vorzeichen erfasst.
+
+Die lokale Datenbank liegt unter Linux standardmäßig in
+`~/.local/share/at.imbuss-bude.kasse/demo.sqlite3`. Die erste Öffnung
+übernimmt frühere Demo-Barverkäufe mit Barzahlung und ergänzt die USt
+anhand des Demokatalogs. Rabattcent werden proportional zum Positionsbrutto
+verteilt. Restcent gehen zuerst an die größten Divisionsreste, bei Gleichstand
+entscheidet die Positionsreihenfolge. Die Kasse berechnet die enthaltene USt
+je Satz aus dem rabattierten Brutto und rundet kaufmännisch auf Cent.
 
 Die folgenden Abfragen zeigen Verkäufe und Positionen in einem SQLite-Client.
 
 ```sql
-SELECT id, created_at, is_demo_bar_sale, total_cents FROM sales ORDER BY id DESC;
+SELECT id, created_at, total_cents, reversal_of_sale_id, reversal_reason FROM sales ORDER BY id DESC;
+SELECT sale_id, method, amount_cents, tendered_cents, change_cents FROM payments;
+SELECT sale_id, vat_rate, gross_cents, net_cents, vat_cents FROM sale_vat;
 SELECT sale_id, name, quantity, unit_price_cents, line_total_cents
 FROM sale_lines ORDER BY sale_id DESC, line_index;
 ```
 
-## Wiederaufnahme eines Barverkaufs
+## Wiederaufnahme eines Verkaufs
 
 Vor der Verkaufsbuchung schreibt die Kasse die Bestellung samt Buchungs-ID
 in `checkout.sqlite3`. Diese Datei liegt im selben geschützten Verzeichnis
@@ -60,7 +83,7 @@ einem Speicherfehler gleicht die Kasse den letzten Vorgang mit den
 gespeicherten Verkäufen ab.
 
 - Bei „Buchungsstatus ungeklärt“ das Speicherproblem beheben und „Erneut prüfen“ wählen.
-- Bei einer offenen Buchung mit „Verkauf fortsetzen“ dieselbe Bestellung abschließen.
+- Bei einer offenen Buchung mit „Verkauf fortsetzen“ die unveränderte Buchung abschließen. Keine erneute Zahlung anfordern.
 - Bei einem bereits gespeicherten Verkauf die angezeigte Nummer und den Betrag prüfen.
   Mit „Neue Bestellung“ wird die Kasse für den nächsten Verkauf freigegeben.
 

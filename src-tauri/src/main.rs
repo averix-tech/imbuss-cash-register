@@ -5,8 +5,14 @@ mod checkout;
 mod store;
 
 use checkout::{Checkout, Register, UNAVAILABLE};
-use store::{SaleRequest, SaleResult};
+use store::{ParkedOrder, ReverseSaleRequest, SaleRecord, SaleRequest, SaleResult};
 use tauri::{Manager, State};
+
+fn data_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
+    app.path()
+        .app_local_data_dir()
+        .map_err(|_| UNAVAILABLE.to_string())
+}
 
 #[tauri::command(async)]
 fn recover_checkout(
@@ -24,6 +30,58 @@ fn save_demo_sale(
     previous_id: Option<String>,
 ) -> Result<SaleResult, String> {
     register.save(request, previous_id)
+}
+
+#[tauri::command(async)]
+fn park_order(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    order: ParkedOrder,
+) -> Result<ParkedOrder, String> {
+    register.park_order(&data_dir(&app)?, order)
+}
+
+#[tauri::command(async)]
+fn list_parked_orders(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+) -> Result<Vec<ParkedOrder>, String> {
+    register.list_parked_orders(&data_dir(&app)?)
+}
+
+#[tauri::command(async)]
+fn get_parked_order(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    id: String,
+) -> Result<Option<ParkedOrder>, String> {
+    register.get_parked_order(&data_dir(&app)?, &id)
+}
+
+#[tauri::command(async)]
+fn list_sales(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+) -> Result<Vec<SaleRecord>, String> {
+    register.list_sales(&data_dir(&app)?)
+}
+
+#[tauri::command(async)]
+fn reverse_sale(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    request_id: String,
+    sale_id: i64,
+    reason: String,
+) -> Result<SaleResult, String> {
+    register.reverse_sale(
+        &data_dir(&app)?,
+        ReverseSaleRequest {
+            request_id,
+            sale_id,
+            reason,
+        },
+    )
 }
 
 // Bei sehr wenig Speicher kann bereits der WebView selbst nicht starten.
@@ -88,7 +146,15 @@ fn main() {
             window.build()?;
             Ok(())
         })
-        .invoke_handler(tauri::generate_handler![recover_checkout, save_demo_sale])
+        .invoke_handler(tauri::generate_handler![
+            recover_checkout,
+            save_demo_sale,
+            park_order,
+            list_parked_orders,
+            get_parked_order,
+            list_sales,
+            reverse_sale
+        ])
         .run(tauri::generate_context!())
         .expect("Die Kasse konnte nicht gestartet werden");
 }

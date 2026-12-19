@@ -120,6 +120,14 @@ def snapshot(home, items):
         return sales, lines
 
 
+def cash_payment(proc, repeat=1):
+    click(190, 680)
+    wait_screen(proc, lambda rgb: rgb.count(FOOD) < 1000, "Zahlungsdialog fehlt")
+    click(160, 469)  # Passend
+    wait_screen(proc, lambda rgb: rgb.count(ACTIVE) > 7000, "Bestätigung gesperrt")
+    click(809, 565, repeat=repeat)
+
+
 def double_tap():
     home = tmp / "normal"
     items = [("kaesekrainer", 2), ("bosna", 1), ("radler", 1)]
@@ -128,7 +136,7 @@ def double_tap():
         for i, (x, y) in enumerate([(480, 160), (690, 160), (905, 530), (137, 215)], 1):
             click(x, y)
             wait_screen(proc, lambda rgb: rgb.count(PLUS) > 1400 * i, f"Bestellschritt {i} fehlt")
-        click(190, 680, repeat=2)
+        cash_payment(proc, repeat=2)
         wait_screen(proc, lambda rgb: rgb.count(SUCCESS) > 3000 and rgb.count(PLUS) < 300
                     and rgb.count(DISABLED) > 10000 and rgb.count(ACTIVE) < 1000,
                     "Bestellung nicht sichtbar geleert oder Verkauf nicht bestätigt")
@@ -142,6 +150,89 @@ def double_tap():
     print("Doppeltipp, Bestellungsleerung und Neustart geprüft. Ein Verkauf über 1.710 Cent.")
 
 
+def parked_split_and_reversal():
+    home = tmp / "parked"
+    db = home / APP_ID / "demo.sqlite3"
+
+    def tap(x, y):
+        click(x, y)
+        time.sleep(0.20)
+
+    def enter(value):
+        xdo("type", "--delay", 75, value)
+        time.sleep(0.35)
+
+    with launch(home) as proc:
+        main_window(proc)
+        tap(480, 160)  # Käsekrainer
+        tap(285, 215)
+        tap(301, 264)  # Extra Käse
+        tap(354, 427)
+        enter("gut durch")
+        tap(690, 651)
+        tap(692, 538)  # Cola
+        tap(132, 563)
+        tap(325, 255)
+        enter("Abholung")
+        tap(510, 405)
+        tap(353, 451)  # 10 %
+        tap(682, 686)
+        tap(668, 31)
+        tap(325, 343)
+        enter("Anton")
+        tap(753, 346)
+        wait_screen(proc, lambda rgb: rgb.count(SUCCESS) > 3000, "Erste Bestellung fehlt")
+        tap(682, 167)  # Bosna
+        tap(661, 32)
+        tap(310, 306)
+        enter("Berta")
+        xdo("key", "Return")
+        wait_screen(proc, lambda rgb: rgb.count(SUCCESS) > 3000, "Zweite Bestellung fehlt")
+    with launch(home) as proc, closing(sqlite3.connect(db)) as conn:
+        main_window(proc)
+        assert conn.execute("SELECT name, note, discount_cents FROM parked_orders ORDER BY name").fetchall() == [
+            ("Anton", "Abholung", 84), ("Berta", "", 0)]
+        tap(664, 32)
+        tap(750, 403)
+        tap(180, 682)
+        tap(479, 280)  # Bar + Karte
+        tap(164, 287)
+        enter("2,56")
+        tap(244, 542)  # 10 Euro gegeben
+        tap(824, 626)  # ohne Kartenbestätigung gesperrt
+        assert conn.execute("SELECT COUNT(*) FROM sales").fetchone() == (0,)
+        tap(136, 360)
+        tap(824, 626)
+        wait_screen(proc, lambda rgb: rgb.count(SUCCESS) > 3000, "Geteilte Zahlung fehlt")
+        assert conn.execute("SELECT name FROM parked_orders").fetchall() == [("Berta",)]
+        note, extras = conn.execute("SELECT note, extras_json FROM sale_lines WHERE line_index=0").fetchone()
+        assert note == "gut durch" and json.loads(extras)[0]["priceCents"] == 100
+        assert conn.execute("SELECT vat_rate, gross_cents, vat_cents FROM sale_vat ORDER BY vat_rate").fetchall() == [
+            (10, 495, 45), (20, 261, 44)]
+        tap(830, 32)
+        tap(800, 578)
+        enter("Teststorno")
+        tap(646, 531)
+        wait_for(proc, lambda: conn.execute("SELECT COUNT(*) FROM sales").fetchone() == (2,),
+                 "Storno fehlt")
+        assert conn.execute("SELECT id, total_cents, reversal_of_sale_id, reversal_reason FROM sales ORDER BY id").fetchall() == [
+            (1, 756, None, None), (2, -756, 1, "Teststorno")]
+        assert conn.execute("SELECT sale_id, method, amount_cents, change_cents FROM payments ORDER BY id").fetchall() == [
+            (1, "cash", 500, 500), (1, "card", 256, 0), (2, "cash", -500, -500), (2, "card", -256, 0)]
+        tap(664, 32)
+        tap(751, 442)
+        tap(184, 680)
+        tap(326, 290)  # Karte
+        tap(138, 356)
+        tap(837, 595)
+        wait_for(proc, lambda: conn.execute("SELECT COUNT(*) FROM parked_orders").fetchone() == (0,),
+                 "Zweite Parkbestellung nicht abgerechnet")
+        assert conn.execute("SELECT method, amount_cents, confirmed FROM payments WHERE sale_id=3").fetchall() == [
+            ("card", 490, 1)]
+        assert not conn.execute("PRAGMA foreign_key_check").fetchall()
+    print("Parken, Neustart, Extras, Notizen, Rabatt, USt, geteilte Zahlung, Storno und Karte geprüft.")
+
+
 def interrupted_sale():
     home = tmp / "crash"
     directory = home / APP_ID
@@ -152,7 +243,7 @@ def interrupted_sale():
         wait_screen(proc, lambda rgb: rgb.count(PLUS) > 1400, "Bosna fehlt")
         with closing(sqlite3.connect(directory / "demo.sqlite3")) as lock:
             lock.execute("BEGIN IMMEDIATE")
-            click(190, 680)
+            cash_payment(proc)
             with closing(sqlite3.connect(directory / "checkout.sqlite3")) as journal:
                 def pending():
                     return journal.execute("SELECT request FROM checkout").fetchone()
@@ -194,6 +285,7 @@ if __name__ == "__main__":
             startup_errors()
             double_tap()
             interrupted_sale()
+            parked_split_and_reversal()
         except Exception:
             print((tmp / "app.log").read_text(errors="replace")[-1400:])
             raise

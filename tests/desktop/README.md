@@ -22,7 +22,7 @@ Der Test verwendet eigene temporäre XDG-Verzeichnisse. Er prüft folgende Ablä
   einem Byte erscheint der native Speicherfehlerdialog. Ein behebbarer
   Verzeichnisfehler lässt sich im selben Prozess erneut prüfen.
 - Der Test wählt drei Artikel, erhöht eine Menge und tippt zweimal schnell
-  auf „Bar kassieren“. Er prüft anhand der Anzeige die Bestellungsleerung,
+  nach „Kassieren“ und „Passend“ auf „Barzahlung bestätigen“. Er prüft anhand der Anzeige die Bestellungsleerung,
   den deaktivierten Knopf und die Erfolgsnachricht. Er vergleicht den
   vollständigen Verkauf vor und nach dem Neustart mit dem Demokatalog.
 - Während einer SQLite-Schreibsperre beendet er den Kassenprozess. Nach dem
@@ -30,6 +30,11 @@ Der Test verwendet eigene temporäre XDG-Verzeichnisse. Er prüft folgende Ablä
   Bestätigung an und beendet die App direkt nach dem Commit. Beim nächsten
   Start müssen die Bestätigung und genau ein Verkauf mit der ursprünglichen
   Buchungs-ID vorliegen.
+- Zwei benannte Bestellungen überstehen einen Neustart. Der Test prüft Extras,
+  Notizen, 10 % Rabatt und beide USt-Gruppen in SQLite. Er versucht zuerst,
+  ohne Kartenbestätigung zu buchen. Danach rechnet er die erste Bestellung
+  geteilt ab und prüft das Storno samt Original- und Gegenbuchung. Die zweite
+  Bestellung wird vollständig als externe Kartenzahlung verbucht.
 
 Die Klickpositionen und Farbprüfungen beziehen sich auf das aktuelle
 Kassenlayout. Bei Änderungen am Layout auch den Test prüfen.
