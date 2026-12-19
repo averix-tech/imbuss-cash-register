@@ -51,16 +51,31 @@ SELECT sale_id, name, quantity, unit_price_cents, line_total_cents
 FROM sale_lines ORDER BY sale_id DESC, line_index;
 ```
 
+## Wiederaufnahme eines Barverkaufs
+
+Vor der Verkaufsbuchung schreibt die Kasse die Bestellung samt Buchungs-ID
+in `checkout.sqlite3`. Diese Datei liegt im selben geschützten Verzeichnis
+wie `demo.sqlite3`. Beide Dateien gehören zusammen. Beim Start und nach
+einem Speicherfehler gleicht die Kasse den letzten Vorgang mit den
+gespeicherten Verkäufen ab.
+
+- Bei „Buchungsstatus ungeklärt“ das Speicherproblem beheben und „Erneut prüfen“ wählen.
+- Bei einer offenen Buchung mit „Verkauf fortsetzen“ dieselbe Bestellung abschließen.
+- Bei einem bereits gespeicherten Verkauf die angezeigte Nummer und den Betrag prüfen.
+  Mit „Neue Bestellung“ wird die Kasse für den nächsten Verkauf freigegeben.
+
 ## Aufbau und Prüfungen
 
 - `app/components/` enthält die Touch-Oberfläche, `app/domain/` die Berechnung in Cent und den gemeinsamen Demokatalog.
 - `src-tauri/src/` prüft Artikel und Preise, berechnet Summen erneut und speichert Verkauf und Positionen in einer SQLite-Transaktion. Ein unveränderter Wiederholungsversuch verwendet dieselbe Buchungs-ID.
-- `tests/` prüft Rechenregeln und Bedienabläufe. Die Rust-Tests arbeiten mit eigenen temporären Datenbanken.
+- `tests/` prüft Rechenregeln und Bedienabläufe. Die Rust-Tests arbeiten mit eigenen temporären Datenbanken. Der [Desktop-Test](tests/desktop/README.md) prüft den vollständigen Verkaufsweg und Prozessabbrüche.
 
 ```sh
 npm run lint
 npm run typecheck
 npm test
+# Unter Linux nach dem Release-Build
+npm run test:desktop
 cd src-tauri
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings

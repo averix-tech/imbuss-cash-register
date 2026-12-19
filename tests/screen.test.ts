@@ -64,3 +64,64 @@ it('erhält bei Fehlern Bestellung und Buchungs-ID bis zur nächsten Änderung',
   expect(retry).toBe(first)
   expect(edited).not.toBe(first)
 })
+
+it('sperrt den Verkauf bis zur erfolgreichen Speicherprüfung und zeigt Tauri-Fehlertexte', async () => {
+  const recoverCheckout = vi.fn().mockRejectedValueOnce('Schreibrechte prüfen.').mockResolvedValue(null)
+  const saveSale = vi.fn().mockRejectedValue('Die Datenbank ist gesperrt.')
+  const screen = mount(RegisterScreen, { props: { saveSale, recoverCheckout } })
+  expect(screen.find('.workspace').exists()).toBe(false)
+  await flushPromises()
+  expect(screen.get('[role="alertdialog"]').text()).toContain('Schreibrechte prüfen.')
+  await screen.get('.retry').trigger('click')
+  await flushPromises()
+  await screen.get('.product-button').trigger('click')
+  await screen.get('.checkout-button').trigger('click')
+  await flushPromises()
+  expect(screen.get('[role="alertdialog"]').text()).toContain('Die Datenbank ist gesperrt.')
+  expect(screen.find('.workspace').exists()).toBe(false)
+  await screen.get('.retry').trigger('click')
+  await flushPromises()
+  expect(screen.get('.order-line').text()).toContain('Käsekrainer')
+})
+
+it('setzt nach Neuladen ausschließlich den offenen Vorgang mit seiner ID fort', async () => {
+  const saveSale = vi.fn().mockResolvedValue({ saleId: 1, totalCents: 490 })
+  const request = {
+    requestId: 'original',
+    lines: [{ productId: 'bosna', name: 'Bosna', quantity: 1, unitPriceCents: 490 }],
+  }
+  const recoverCheckout = vi.fn().mockResolvedValue({ request, result: null })
+  const screen = mount(RegisterScreen, { props: { saveSale, recoverCheckout } })
+  await flushPromises()
+  expect(screen.get('.product-button').attributes('disabled')).toBeDefined()
+  expect(screen.get('.clear-button').attributes('disabled')).toBeDefined()
+  expect(screen.get('.checkout-button').text()).toBe('Verkauf fortsetzen')
+  await screen.get('.checkout-button').trigger('click')
+  await flushPromises()
+  expect(saveSale).toHaveBeenCalledExactlyOnceWith(request, null)
+  expect(screen.find('.order-line').exists()).toBe(false)
+})
+
+it('zeigt eine verlorene Bestätigung nach Neuladen ohne erneute Buchung', async () => {
+  const saveSale = vi.fn().mockReturnValueOnce(new Promise(() => {}))
+  const recoverCheckout = vi.fn().mockResolvedValueOnce(null)
+  const props = { saveSale, recoverCheckout }
+  const screen = mount(RegisterScreen, { props })
+  await flushPromises()
+  await screen.get('.product-button').trigger('click')
+  await screen.get('.checkout-button').trigger('click')
+  const [request] = saveSale.mock.calls[0]
+  screen.unmount()
+  recoverCheckout.mockResolvedValue({ request, result: { saleId: 17, totalCents: 450 } })
+  const reloaded = mount(RegisterScreen, { props })
+  expect(reloaded.find('.product-button').exists()).toBe(false)
+  await flushPromises()
+  expect(reloaded.get('[role="status"]').text()).toContain('Nr. 17')
+  expect(reloaded.get('.product-button').attributes('disabled')).toBeDefined()
+  await reloaded.get('.checkout-button').trigger('click')
+  expect(saveSale).toHaveBeenCalledTimes(1)
+  await reloaded.get('.product-button').trigger('click')
+  await reloaded.get('.checkout-button').trigger('click')
+  expect(saveSale.mock.calls[1][1]).toBe(request.requestId)
+  expect(saveSale.mock.calls[1][0].requestId).not.toBe(request.requestId)
+})

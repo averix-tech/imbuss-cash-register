@@ -1396,6 +1396,8 @@ dependencies = [
 name = "imbuss-bude"
 version = "0.1.0"
 dependencies = [
+ "gtk",
+ "libc",
  "rusqlite",
  "serde",
  "serde_json",

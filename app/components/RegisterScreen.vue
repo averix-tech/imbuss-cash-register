@@ -12,6 +12,7 @@ import {
   incrementLine,
   nextRequestId,
   removeLine,
+  type Checkout,
   type SaleLine,
   type SaleRequest,
   type SaleResult,
@@ -20,7 +21,8 @@ import OrderList from './register/OrderList.vue'
 import ProductGrid from './register/ProductGrid.vue'
 
 const props = defineProps<{
-  saveSale: (request: SaleRequest) => Promise<SaleResult>
+  recoverCheckout?: () => Promise<Checkout | null>
+  saveSale: (request: SaleRequest, previousId: string | null) => Promise<SaleResult>
 }>()
 
 const clock = new Intl.DateTimeFormat('de-AT', {
@@ -34,80 +36,114 @@ onMounted(() => {
 onUnmounted(() => clearInterval(timer))
 
 const lines = ref<SaleLine[]>([])
-const isSaving = ref(false)
+const phase = ref<'checking' | 'blocked' | 'editing' | 'saving' | 'pending' | 'confirmed'>(
+  props.recoverCheckout ? 'checking' : 'editing',
+)
+const locked = computed(() => phase.value !== 'editing')
 const successMessage = ref('')
 const errorMessage = ref('')
 let activeRequestId: string | null = null
+let previousId: string | null = null
 
 const totalCents = computed(() => calculateTotalCents(lines.value))
 const itemCount = computed(() => countItems(lines.value))
 const orderEmpty = computed(() => lines.value.length === 0)
 
-function startNewAttempt(): void {
-  activeRequestId = null
-  successMessage.value = ''
-  errorMessage.value = ''
+function detail(error: unknown): string {
+  if (typeof error === 'string') return error
+  return error instanceof Error ? error.message : 'Bitte prüfen Sie den lokalen Speicher.'
 }
 
-function handleSelectProduct(product: Product): void {
-  if (isSaving.value) return
-  startNewAttempt()
-  lines.value = addProduct(lines.value, product)
-}
-
-function handleIncrement(productId: string): void {
-  if (isSaving.value) return
-  startNewAttempt()
-  lines.value = incrementLine(lines.value, productId, 1)
-}
-
-function handleDecrement(productId: string): void {
-  if (isSaving.value) return
-  const line = lines.value.find(item => item.productId === productId)
-  if (!line || line.quantity <= 1) return
-  startNewAttempt()
-  lines.value = incrementLine(lines.value, productId, -1)
-}
-
-function handleRemove(productId: string): void {
-  if (isSaving.value) return
-  startNewAttempt()
-  lines.value = removeLine(lines.value, productId)
-}
-
-function handleClear(): void {
-  if (isSaving.value || orderEmpty.value) return
-  startNewAttempt()
+function confirmSale(id: string, result: SaleResult, recovered: boolean) {
   lines.value = []
+  activeRequestId = null
+  previousId = id
+  successMessage.value = `Demo-Verkauf Nr. ${result.saleId} über ${formatEuro(result.totalCents)} ${recovered ? 'bereits ' : ''}bar gespeichert.`
+  phase.value = recovered ? 'confirmed' : 'editing'
 }
 
-async function handleCheckout(): Promise<void> {
-  if (isSaving.value || orderEmpty.value) return
+async function recover() {
+  if (!props.recoverCheckout) return
+  phase.value = 'checking'
+  errorMessage.value = ''
+  try {
+    const current = await props.recoverCheckout()
+    // Falls schon das Schreiben des Journals scheiterte, ist dieser Versuch
+    // nie zur Verkaufsdatenbank gelangt. Den Warenkorb dann beibehalten.
+    if (!current || (activeRequestId && current.request.requestId === previousId)) {
+      previousId = current?.request.requestId ?? null
+      phase.value = 'editing'
+      if (activeRequestId) errorMessage.value = 'Verkauf nicht gespeichert. Bitte erneut kassieren.'
+    } else if (current.result) {
+      confirmSale(current.request.requestId, current.result, true)
+    } else {
+      activeRequestId = current.request.requestId
+      lines.value = current.request.lines
+      errorMessage.value = 'Dieser Barverkauf ist noch offen. Bitte mit derselben Bestellung fortsetzen.'
+      phase.value = 'pending'
+    }
+  } catch (error) {
+    errorMessage.value = detail(error)
+    phase.value = 'blocked'
+  }
+}
 
+onMounted(recover)
+
+function edit(change: () => SaleLine[]) {
+  if (locked.value) return
+  try {
+    lines.value = change()
+    activeRequestId = null
+    successMessage.value = ''
+    errorMessage.value = ''
+  } catch (error) {
+    errorMessage.value = detail(error)
+  }
+}
+
+function handleSelectProduct(product: Product) {
+  edit(() => addProduct(lines.value, product))
+}
+
+function handleIncrement(productId: string) {
+  edit(() => incrementLine(lines.value, productId, 1))
+}
+
+function handleDecrement(productId: string) {
+  if (lines.value.some(line => line.productId === productId && line.quantity > 1)) {
+    edit(() => incrementLine(lines.value, productId, -1))
+  }
+}
+
+function handleRemove(productId: string) {
+  edit(() => removeLine(lines.value, productId))
+}
+
+async function handleCheckout() {
+  if (phase.value === 'confirmed') {
+    phase.value = 'editing'
+    successMessage.value = ''
+    return
+  }
+  if ((locked.value && phase.value !== 'pending') || orderEmpty.value) return
   errorMessage.value = ''
   successMessage.value = ''
-  isSaving.value = true
-
+  phase.value = 'saving'
   try {
     activeRequestId = nextRequestId(activeRequestId)
     const request = createSaleRequest(lines.value, activeRequestId)
-    const result = await props.saveSale(request)
-
-    lines.value = []
-    activeRequestId = null
-    successMessage.value = `Demo-Verkauf Nr. ${result.saleId} über ${formatEuro(result.totalCents)} bar gespeichert.`
+    const result = await props.saveSale(request, previousId)
+    confirmSale(request.requestId, result, false)
   } catch (error) {
-    const detail =
-      error instanceof Error ? error.message : 'Bitte prüfen Sie den lokalen Speicher.'
-    errorMessage.value = `Speichern fehlgeschlagen. ${detail} Die Bestellung bleibt erhalten.`
-  } finally {
-    isSaving.value = false
+    errorMessage.value = detail(error)
+    phase.value = props.recoverCheckout ? 'blocked' : 'editing'
   }
 }
 </script>
 
 <template>
-  <div class="register-screen" :aria-busy="isSaving">
+  <div class="register-screen" :aria-busy="phase === 'saving' || phase === 'checking'">
     <header class="topbar">
       <img src="/stand.svg" width="40" height="40" alt="">
       <h1>Imbuss-bude</h1>
@@ -116,20 +152,30 @@ async function handleCheckout(): Promise<void> {
       <time><Clock3 :size="18" /> {{ time }}</time>
     </header>
 
-    <main class="workspace">
+    <div v-if="phase === 'checking'" class="storage-screen" role="status">Buchungsstatus wird geprüft …</div>
+    <div v-else-if="phase === 'blocked'" class="storage-screen">
+      <section role="alertdialog" aria-modal="true" aria-labelledby="problem" aria-describedby="hint">
+        <h2 id="problem">{{ activeRequestId ? 'Buchungsstatus ungeklärt' : 'Kasse nicht bereit' }}</h2>
+        <p id="hint">{{ errorMessage }}</p>
+        <p v-if="activeRequestId">Bitte nicht erneut eingeben. Die Kasse prüft zuerst die letzte Buchung.</p>
+        <button type="button" class="checkout-button retry" @click="recover">Erneut prüfen</button>
+      </section>
+    </div>
+
+    <main v-else class="workspace">
       <section class="order-panel" aria-labelledby="order-heading">
         <header class="order-head">
           <ReceiptText :size="23" />
           <h2 id="order-heading">Bestellung</h2>
           <span class="count" :aria-label="`${itemCount} Artikel`">{{ itemCount }}</span>
-          <button type="button" class="clear-button" :disabled="isSaving || orderEmpty" @click="handleClear">
+          <button type="button" class="clear-button" :disabled="locked || orderEmpty" @click="edit(() => [])">
             <Trash2 :size="17" /> Leeren
           </button>
         </header>
 
         <OrderList
           :lines="lines"
-          :disabled="isSaving"
+          :disabled="locked"
           @increment="handleIncrement"
           @decrement="handleDecrement"
           @remove="handleRemove"
@@ -145,11 +191,13 @@ async function handleCheckout(): Promise<void> {
           <button
             type="button"
             class="checkout-button"
-            :disabled="orderEmpty || isSaving"
+            :disabled="phase === 'saving' || (orderEmpty && phase !== 'confirmed')"
             @click="handleCheckout"
           >
             <Banknote :size="26" />
-            {{ isSaving ? 'Wird gespeichert …' : 'Bar kassieren' }}
+            <span v-if="phase === 'confirmed'">Neue Bestellung</span>
+            <span v-else-if="phase === 'pending'">Verkauf fortsetzen</span>
+            <span v-else>{{ phase === 'saving' ? 'Wird gespeichert …' : 'Bar kassieren' }}</span>
           </button>
           <p class="demo-hint">Nur für Tests · Kein gültiger Kassenbeleg</p>
         </footer>
@@ -158,7 +206,7 @@ async function handleCheckout(): Promise<void> {
       <ProductGrid
         :products="PRODUCTS"
         :categories="PRODUCT_CATEGORIES"
-        :disabled="isSaving"
+        :disabled="locked"
         @select="handleSelectProduct"
       />
     </main>
@@ -203,6 +251,21 @@ body { margin: 0; }
 </style>
 
 <style scoped>
+.storage-screen {
+  display: grid;
+  place-items: center;
+  flex: 1;
+  padding: var(--spacing);
+}
+.storage-screen section {
+  max-width: 460px;
+  padding: 28px;
+  border: 1px solid var(--line);
+  border-radius: 18px;
+  background: white;
+}
+.storage-screen p { margin: 16px 0; line-height: 1.5; }
+
 .topbar, .storage, time, .order-head, .clear-button, .checkout-button, .total-row {
   display: flex;
   align-items: center;

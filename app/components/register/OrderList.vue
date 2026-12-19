@@ -15,9 +15,34 @@ const emit = defineEmits<{
 }>()
 
 const list = ref<HTMLElement>()
-watch(() => props.lines.length, (size, previous) => {
-  if (list.value && size > previous) list.value.scrollTop = list.value.scrollHeight
-}, { flush: 'post' })
+
+function revealLine(productId: string): void {
+  const listElement = list.value
+  if (!listElement) return
+  const item = Array.from(listElement.children).find(
+    child => (child as HTMLElement).dataset.productId === productId,
+  ) as HTMLElement | undefined
+  if (!item) return
+
+  const listRect = listElement.getBoundingClientRect()
+  const itemRect = item.getBoundingClientRect()
+  if (itemRect.top < listRect.top) {
+    listElement.scrollTop -= listRect.top - itemRect.top
+  } else if (itemRect.bottom > listRect.bottom) {
+    listElement.scrollTop += itemRect.bottom - listRect.bottom
+  }
+}
+
+watch(
+  () => new Map(props.lines.map(line => [line.productId, line.quantity])),
+  (_, previousQuantities) => {
+    const changedLine = [...props.lines]
+      .reverse()
+      .find(line => previousQuantities.get(line.productId) !== line.quantity)
+    if (changedLine) revealLine(changedLine.productId)
+  },
+  { flush: 'post' },
+)
 </script>
 
 <template>
@@ -28,7 +53,12 @@ watch(() => props.lines.length, (size, previous) => {
   </div>
 
   <ul v-else ref="list" class="order-lines" aria-label="Bestellpositionen">
-    <li v-for="line in lines" :key="line.productId" class="order-line">
+    <li
+      v-for="line in lines"
+      :key="line.productId"
+      class="order-line"
+      :data-product-id="line.productId"
+    >
       <div class="line-top">
         <strong>{{ line.name }}</strong>
         <span>{{ formatEuro(line.unitPriceCents * line.quantity) }}</span>

@@ -17,13 +17,16 @@ export type SaleResult = {
   totalCents: number
 }
 
+export type Checkout = { request: SaleRequest, result: SaleResult | null }
+
+export const MAX_QUANTITY = 1_000_000
+
 const euroFormatter = new Intl.NumberFormat('de-AT', {
   style: 'currency',
   currency: 'EUR',
   minimumFractionDigits: 2,
   maximumFractionDigits: 2,
 })
-
 let fallbackIdCounter = 0
 
 function assertPrice(priceCents: number): void {
@@ -32,8 +35,17 @@ function assertPrice(priceCents: number): void {
   }
 }
 
-function assertQuantity(quantity: number): void {
-  if (!Number.isSafeInteger(quantity) || quantity < 1) {
+function assertQuantity(quantity: number, allowZero = false): void {
+  if (!Number.isSafeInteger(quantity)) {
+    throw new RangeError('Menge muss eine ganze Zahl sein.')
+  }
+  if (quantity > MAX_QUANTITY) {
+    throw new RangeError(`Menge darf höchstens ${MAX_QUANTITY} betragen.`)
+  }
+  if (quantity < 0) {
+    throw new RangeError('Menge darf nicht negativ sein.')
+  }
+  if (quantity === 0 && !allowZero) {
     throw new RangeError('Menge muss eine ganze Zahl größer als 0 sein.')
   }
 }
@@ -54,7 +66,13 @@ export function formatEuro(cents: number): string {
   if (!Number.isSafeInteger(cents)) {
     throw new RangeError('Betrag muss ein ganzzahliger Cent-Wert sein.')
   }
-  return euroFormatter.format(cents / 100)
+  const amount = BigInt(Math.abs(cents))
+  const euros = Number(amount / 100n)
+  const fraction = String(amount % 100n).padStart(2, '0')
+  // Nur ganze Euro an Intl übergeben. Auch bei -0,01 bleibt das Vorzeichen erhalten.
+  return euroFormatter.formatToParts(cents < 0 ? -euros : euros)
+    .map(part => part.type === 'fraction' ? fraction : part.value)
+    .join('')
 }
 
 /** Fügt ein Produkt hinzu oder erhöht die Menge einer bestehenden Position. */
@@ -69,9 +87,12 @@ export function addProduct(lines: readonly SaleLine[], product: Product): SaleLi
 
   const existing = lines.find(line => line.productId === product.productId)
   if (existing) {
+    assertQuantity(existing.quantity)
+    const nextQuantity = existing.quantity + 1
+    assertQuantity(nextQuantity)
     return lines.map(line =>
       line.productId === product.productId
-        ? { ...line, quantity: line.quantity + 1 }
+        ? { ...line, quantity: nextQuantity }
         : { ...line },
     )
   }
@@ -93,9 +114,7 @@ export function setLineQuantity(
   productId: string,
   quantity: number,
 ): SaleLine[] {
-  if (!Number.isSafeInteger(quantity) || quantity < 0) {
-    throw new RangeError('Menge muss eine ganze Zahl sein.')
-  }
+  assertQuantity(quantity, true)
   if (quantity === 0) {
     return removeLine(lines, productId)
   }
@@ -117,6 +136,7 @@ export function incrementLine(
   if (!line) {
     return lines.map(item => ({ ...item }))
   }
+  assertQuantity(line.quantity)
   return setLineQuantity(lines, productId, line.quantity + delta)
 }
 

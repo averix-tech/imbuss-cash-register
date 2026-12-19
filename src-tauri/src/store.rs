@@ -51,6 +51,31 @@ pub struct Store {
     conn: Mutex<Connection>,
 }
 
+/// SQLite übernimmt den Modus der Hauptdatei für neu angelegte WAL- und SHM-Dateien.
+pub fn open_database(path: &Path) -> Result<Connection, String> {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::{OpenOptionsExt, PermissionsExt};
+        let file = fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .mode(0o600)
+            .open(path)
+            .map_err(|_| "Datenbank nicht beschreibbar")?;
+        file.set_permissions(fs::Permissions::from_mode(0o600))
+            .map_err(|_| "Datenbankrechte konnten nicht gesetzt werden")?;
+    }
+    let conn = Connection::open(path).map_err(|_| "Datenbank konnte nicht geöffnet werden")?;
+    if conn
+        .is_readonly(rusqlite::MAIN_DB)
+        .map_err(|_| "Schreibzugriff konnte nicht geprüft werden")?
+    {
+        return Err("Datenbank nicht beschreibbar".into());
+    }
+    Ok(conn)
+}
+
 impl Store {
     /// Öffnet (oder erstellt) die Datenbank unter `path` und legt das Schema an.
     pub fn open(path: &Path) -> Result<Store, String> {
@@ -65,17 +90,11 @@ impl Store {
             }
         }
 
-        let conn = Connection::open(path).map_err(|e| {
-            format!(
-                "Datenbank {} konnte nicht geöffnet werden: {e}",
-                path.display()
-            )
-        })?;
-
+        let conn = open_database(path)?;
         conn.busy_timeout(std::time::Duration::from_millis(5000))
             .map_err(|e| format!("busy_timeout konnte nicht gesetzt werden: {e}"))?;
 
-        // WAL + FULL: committete Verkäufe überstehen auch einen Stromausfall.
+        // SQLite synchronisiert den WAL bei jedem Commit.
         let _journal_mode: String = conn
             .query_row("PRAGMA journal_mode = WAL", [], |row| row.get(0))
             .map_err(|e| format!("journal_mode konnte nicht gesetzt werden: {e}"))?;
@@ -92,25 +111,21 @@ impl Store {
         })
     }
 
-    /// Speichert einen Demo-Barverkauf atomar und idempotent.
-    ///
-    /// Die Summe wird serverseitig aus den Positionen berechnet. Eine bereits
-    /// gespeicherte `request_id` liefert bei identischen Daten das ursprüngliche
-    /// Ergebnis; bei abweichenden Daten wird ein Fehler zurückgegeben.
-    pub fn save_demo_sale(&self, request: SaleRequest) -> Result<SaleResult, String> {
-        let validated = validate_request(&request)?;
-
-        let mut conn = self
+    pub fn status(&self, request: &SaleRequest) -> Result<Option<SaleResult>, String> {
+        let validated = validate_request(request)?;
+        let conn = self
             .conn
             .lock()
-            .map_err(|_| "Datenbanksperre ist beschädigt".to_string())?;
+            .map_err(|_| "Datenbanksperre ist beschädigt")?;
+        Self::lookup(&conn, &validated)
+    }
 
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| format!("Transaktion konnte nicht gestartet werden: {e}"))?;
-
+    fn lookup(
+        conn: &Connection,
+        validated: &ValidatedRequest<'_>,
+    ) -> Result<Option<SaleResult>, String> {
         // Duplikatschutz: bestehende Bestellung mit derselben request_id prüfen.
-        let existing: Option<(i64, i64)> = tx
+        let existing: Option<(i64, i64)> = conn
             .query_row(
                 "SELECT id, total_cents FROM sales WHERE request_id = ?1",
                 params![validated.request_id],
@@ -120,7 +135,7 @@ impl Store {
             .map_err(|e| format!("Bestellung konnte nicht geprüft werden: {e}"))?;
 
         if let Some((sale_id, total_cents)) = existing {
-            let mut stmt = tx
+            let mut stmt = conn
                 .prepare(
                     "SELECT product_id, name, unit_price_cents, quantity \
                      FROM sale_lines WHERE sale_id = ?1 ORDER BY line_index ASC",
@@ -142,18 +157,35 @@ impl Store {
             drop(stmt);
 
             if stored_lines == validated.lines && total_cents == validated.total_cents {
-                tx.commit()
-                    .map_err(|e| format!("Transaktion konnte nicht abgeschlossen werden: {e}"))?;
-                return Ok(SaleResult {
+                return Ok(Some(SaleResult {
                     sale_id,
                     total_cents,
-                });
+                }));
             }
+            return Err("Diese Buchungs-ID gehört zu einer anderen Bestellung.".into());
+        }
+        Ok(None)
+    }
 
-            return Err(format!(
-                "requestId '{}' wurde bereits mit abweichenden Daten verwendet",
-                validated.request_id
-            ));
+    /// Speichert einen Demo-Barverkauf atomar und idempotent.
+    ///
+    /// Die Summe wird serverseitig aus den Positionen berechnet. Eine bereits
+    /// gespeicherte `request_id` liefert bei identischen Daten das ursprüngliche
+    /// Ergebnis; bei abweichenden Daten wird ein Fehler zurückgegeben.
+    pub fn save_demo_sale(&self, request: SaleRequest) -> Result<SaleResult, String> {
+        let validated = validate_request(&request)?;
+
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Datenbanksperre ist beschädigt".to_string())?;
+
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("Transaktion konnte nicht gestartet werden: {e}"))?;
+
+        if let Some(result) = Self::lookup(&tx, &validated)? {
+            return Ok(result);
         }
 
         tx.execute(
@@ -217,6 +249,9 @@ fn validate_request(request: &SaleRequest) -> Result<ValidatedRequest<'_>, Strin
         return Err(format!(
             "requestId darf höchstens {MAX_REQUEST_ID_LEN} Zeichen lang sein"
         ));
+    }
+    if request_id.chars().any(char::is_control) {
+        return Err("Ungültige Buchungs-ID.".into());
     }
     if request_id != request.request_id {
         return Err(
@@ -498,7 +533,11 @@ mod tests {
 
         // Abweichende Positionen mit identischer request_id.
         let other_lines = request("req-dup", vec![line("kaesekrainer", "Käsekrainer", 450, 1)]);
-        assert!(store.save_demo_sale(other_lines).is_err());
+        let error = store.save_demo_sale(other_lines).unwrap_err();
+        assert!(!error.contains("req-dup"));
+        let malicious = sample_request("id\ngefälschter Eintrag");
+        let error = store.save_demo_sale(malicious).unwrap_err();
+        assert!(!error.contains("gefälschter"));
 
         // Abweichende Menge mit gleicher Summe? (Preis/Menge geändert)
         let other_qty = request(

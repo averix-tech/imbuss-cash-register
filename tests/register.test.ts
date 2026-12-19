@@ -8,6 +8,7 @@ import {
   createSaleRequest,
   formatEuro,
   incrementLine,
+  MAX_QUANTITY,
   nextRequestId,
   removeLine,
   setLineQuantity,
@@ -182,9 +183,103 @@ describe('Centgenaue Berechnung und Formatierung', () => {
     expect(norm(formatEuro(5))).toMatch(/€\s?0,05/)
   })
 
+  it('formatiert große sichere Centbeträge ohne Präzisionsverlust', () => {
+    const norm = (value: string) => value.replace(/\u00a0/g, ' ')
+
+    expect(norm(formatEuro(9_007_199_254_740_987))).toBe('€ 90.071.992.547.409,87')
+    expect(norm(formatEuro(Number.MAX_SAFE_INTEGER))).toBe('€ 90.071.992.547.409,91')
+    expect(norm(formatEuro(9_007_199_254_740_900))).toBe('€ 90.071.992.547.409,00')
+  })
+
+  it('formatiert negative Beträge und kleine Centwerte exakt', () => {
+    const norm = (value: string) => value.replace(/\u00a0/g, ' ')
+
+    expect(norm(formatEuro(-1))).toBe('-€ 0,01')
+    expect(norm(formatEuro(-450))).toBe('-€ 4,50')
+    expect(norm(formatEuro(-9_007_199_254_740_987))).toBe('-€ 90.071.992.547.409,87')
+    expect(norm(formatEuro(1))).toBe('€ 0,01')
+    expect(norm(formatEuro(99))).toBe('€ 0,99')
+    expect(norm(formatEuro(100))).toBe('€ 1,00')
+  })
+
   it('weist nicht-ganzzahlige Beträge beim Formatieren zurück', () => {
     expect(() => formatEuro(4.5)).toThrow(RangeError)
     expect(() => formatEuro(Number.NaN)).toThrow(RangeError)
+    expect(() => formatEuro(Number.POSITIVE_INFINITY)).toThrow(RangeError)
+  })
+})
+
+describe('Mengengrenze', () => {
+  const limitMessage = /Menge darf höchstens 1000000 betragen\./
+
+  it('exportiert die maximale Menge 1.000.000', () => {
+    expect(MAX_QUANTITY).toBe(1_000_000)
+  })
+
+  it('addProduct erlaubt die Grenze und lehnt Überschreitung ohne Änderung ab', () => {
+    const belowLimit = setLineQuantity(
+      addProduct([], kaesekrainer),
+      'kaesekrainer',
+      MAX_QUANTITY - 1,
+    )
+    const atLimit = addProduct(belowLimit, kaesekrainer)
+
+    expect(atLimit[0].quantity).toBe(MAX_QUANTITY)
+    const snapshot = structuredClone(atLimit)
+    expect(() => addProduct(atLimit, kaesekrainer)).toThrow(RangeError)
+    expect(() => addProduct(atLimit, kaesekrainer)).toThrow(limitMessage)
+    expect(atLimit).toEqual(snapshot)
+  })
+
+  it('setLineQuantity akzeptiert die Grenze, lehnt Überschreitung ab und entfernt bei 0', () => {
+    const order = addProduct([], kaesekrainer)
+    const snapshot = structuredClone(order)
+
+    expect(setLineQuantity(order, 'kaesekrainer', MAX_QUANTITY)[0].quantity).toBe(MAX_QUANTITY)
+    expect(() => setLineQuantity(order, 'kaesekrainer', MAX_QUANTITY + 1)).toThrow(RangeError)
+    expect(() => setLineQuantity(order, 'kaesekrainer', MAX_QUANTITY + 1)).toThrow(limitMessage)
+    expect(order).toEqual(snapshot)
+    expect(setLineQuantity(order, 'kaesekrainer', 0)).toEqual([])
+    expect(order).toEqual(snapshot)
+  })
+
+  it('incrementLine erlaubt die Grenze und lehnt Überschreitung ohne Änderung ab', () => {
+    const atLimit = setLineQuantity(
+      addProduct([], kaesekrainer),
+      'kaesekrainer',
+      MAX_QUANTITY,
+    )
+    const snapshot = structuredClone(atLimit)
+
+    expect(incrementLine(atLimit, 'kaesekrainer', -1)[0].quantity).toBe(MAX_QUANTITY - 1)
+    expect(() => incrementLine(atLimit, 'kaesekrainer', 1)).toThrow(RangeError)
+    expect(() => incrementLine(atLimit, 'kaesekrainer', 1)).toThrow(limitMessage)
+    expect(atLimit).toEqual(snapshot)
+  })
+
+  it('calculateTotalCents akzeptiert die Grenze und lehnt Überschreitung ab', () => {
+    const atLimit = [line(450, MAX_QUANTITY, 'kaesekrainer')]
+
+    expect(calculateTotalCents(atLimit)).toBe(450 * MAX_QUANTITY)
+    expect(() => calculateTotalCents([line(450, MAX_QUANTITY + 1, 'kaesekrainer')])).toThrow(
+      RangeError,
+    )
+    expect(() => calculateTotalCents([line(450, MAX_QUANTITY + 1, 'kaesekrainer')])).toThrow(
+      limitMessage,
+    )
+  })
+
+  it('createSaleRequest lehnt Mengen über der Grenze ab', () => {
+    const atLimit = [line(450, MAX_QUANTITY, 'kaesekrainer')]
+    const request = createSaleRequest(atLimit, 'req-limit')
+
+    expect(request.lines[0].quantity).toBe(MAX_QUANTITY)
+    expect(() =>
+      createSaleRequest([line(450, MAX_QUANTITY + 1, 'kaesekrainer')], 'req-over'),
+    ).toThrow(RangeError)
+    expect(() =>
+      createSaleRequest([line(450, MAX_QUANTITY + 1, 'kaesekrainer')], 'req-over'),
+    ).toThrow(limitMessage)
   })
 })
 
