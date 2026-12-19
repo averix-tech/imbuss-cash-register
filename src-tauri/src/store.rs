@@ -8,13 +8,16 @@
 use crate::catalog;
 use rusqlite::{params, Connection, OptionalExtension, Transaction, TransactionBehavior};
 use serde::{Deserialize, Serialize};
-use std::collections::{BTreeMap, HashMap, HashSet};
+#[cfg(test)]
+use std::collections::HashMap;
+use std::collections::{BTreeMap, HashSet};
 use std::fs;
 use std::path::Path;
 use std::sync::Mutex;
 
 const MIGRATION_0001: &str = include_str!("../migrations/0001_init.sql");
 const MIGRATION_0002: &str = include_str!("../migrations/0002_orders_payments.sql");
+const MIGRATION_0003: &str = include_str!("../migrations/0003_integrity.sql");
 
 const MAX_REQUEST_ID_LEN: usize = 200;
 const MAX_ID_LEN: usize = 200;
@@ -30,6 +33,17 @@ const MAX_UNIT_PRICE_CENTS: i64 = 100_000_000;
 const MAX_EXTRAS_PER_LINE: usize = 50;
 // Entspricht der größten sicheren JavaScript-Ganzzahl (Cent-Beträge).
 const MAX_TOTAL_CENTS: i64 = 9_007_199_254_740_991;
+/// Höchstanzahl Originalverkäufe je Verlaufsseite.
+pub const SALES_PAGE_SIZE: usize = 30;
+
+/// Erstattungsstatus einer Zahlung: keine Erstattung (Verkauf oder Bar-Storno).
+const REFUND_NONE: &str = "none";
+/// Kartenerstattung gebucht, Terminalerstattung noch nicht bestätigt.
+const REFUND_OPEN: &str = "open";
+/// Migrierte Kartenerstattung, deren Terminalstatus ungeklärt ist.
+const REFUND_UNKNOWN: &str = "unknown";
+/// Kartenerstattung am Terminal bestätigt; Zeitpunkt ist gespeichert.
+const REFUND_CONFIRMED: &str = "confirmed";
 
 /// Zahlungsart. Externe Kartenterminals werden nur als bestätigte Zahlung erfasst.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -80,6 +94,7 @@ pub struct SaleLine {
     #[serde(default)]
     pub note: String,
     #[serde(default)]
+    #[serde(with = "catalog::rate")]
     pub vat_rate: i64,
 }
 
@@ -159,6 +174,7 @@ pub struct ReverseSaleRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct VatBreakdown {
+    #[serde(with = "catalog::rate")]
     pub vat_rate: i64,
     pub gross_cents: i64,
     pub net_cents: i64,
@@ -176,6 +192,7 @@ pub struct SaleLineRecord {
     pub quantity: i64,
     pub extras: Vec<LineExtra>,
     pub note: String,
+    #[serde(with = "catalog::rate")]
     pub vat_rate: i64,
     pub gross_cents: i64,
     pub discount_cents: i64,
@@ -193,7 +210,31 @@ pub struct PaymentRecord {
     pub change_cents: i64,
 }
 
+/// Gegenbuchung eines Originals für die Anzeige unabhängig von der Seite.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ReversalInfo {
+    pub sale_id: i64,
+    pub created_at: String,
+    pub total_cents: i64,
+    pub reason: String,
+    pub card_refund_cents: i64,
+    pub card_refund_confirmed: bool,
+}
+
+/// Seitenweise Verkaufsliste mit stabiler ID-Paginierung.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SalesPage {
+    pub sales: Vec<SaleRecord>,
+    pub has_more: bool,
+}
+
 /// Vollständiger Verkaufsdatensatz für die Oberfläche.
+///
+/// `is_demo_bar_sale` kennzeichnet den steuerlichen Barumsatz (alle positiven
+/// Verkäufe inklusive Karte und Split), nicht die Zahlungsart oder den
+/// tatsächlichen Bargeldfluss. Diese stehen in `payments`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaleRecord {
@@ -211,6 +252,7 @@ pub struct SaleRecord {
     pub reversal_reason: Option<String>,
     pub is_reversed: bool,
     pub reversed_by_sale_id: Option<i64>,
+    pub reversal: Option<ReversalInfo>,
     pub lines: Vec<SaleLineRecord>,
     pub payments: Vec<PaymentRecord>,
     pub vat_breakdown: Vec<VatBreakdown>,
@@ -314,39 +356,37 @@ impl Store {
         if let Some(result) = Self::lookup(&conn, &validated)? {
             return Ok(Some(result));
         }
+        catalog::check_lines(&request.lines)?;
         Self::check_parked_available(&conn, &validated)?;
         Ok(None)
     }
 
+    /// Sucht eine bereits gespeicherte Buchung zur `request_id`. Vor einer
+    /// Bestätigung werden alle gespeicherten abgeleiteten Werte aus dem
+    /// Verkaufssnapshot neu berechnet; Abweichungen sperren die Buchung.
     fn lookup(conn: &Connection, validated: &ValidatedSale) -> Result<Option<SaleResult>, String> {
-        let existing: Option<SaleHeader> = conn
-            .query_row(
-                "SELECT id, request_id, created_at, is_demo_bar_sale, total_cents, note, \
-                 discount_cents, change_cents, parked_order_id, is_reversal, \
-                 reversal_of_sale_id, reversal_reason \
-                 FROM sales WHERE request_id = ?1",
-                params![validated.request_id],
-                SaleHeader::from_row,
-            )
-            .optional()
-            .map_err(|e| format!("Bestellung konnte nicht geprüft werden: {e}"))?;
-
-        let Some(stored) = existing else {
+        let Some(stored) = load_sale_header_by_request(conn, &validated.request_id)? else {
             return Ok(None);
         };
         if stored.is_reversal {
             return Err("Diese Buchungs-ID gehört zu einem anderen Vorgang.".into());
         }
+        let verified = verify_original_sale(conn, &stored)?;
 
-        let stored_lines = load_sale_lines(conn, stored.id)?;
-        let stored_payments = load_sale_payments(conn, stored.id)?;
-        let lines_match = stored_lines.len() == validated.order.lines.len()
-            && stored_lines
+        let lines_match = verified.lines.len() == validated.order.lines.len()
+            && verified
+                .lines
                 .iter()
                 .zip(&validated.order.lines)
-                .all(|(stored, current)| stored.line == current.line);
-        let payments_match = stored_payments.len() == validated.payments.len()
-            && stored_payments
+                .all(|(stored, current)| {
+                    stored.line == current.line
+                        && stored.gross_cents == current.gross_cents
+                        && stored.discount_cents == current.discount_cents
+                        && stored.discounted_gross_cents == current.discounted_gross_cents
+                });
+        let payments_match = verified.payments.len() == validated.payments.len()
+            && verified
+                .payments
                 .iter()
                 .zip(&validated.payments)
                 .all(|(stored, current)| {
@@ -358,6 +398,7 @@ impl Store {
 
         if lines_match
             && payments_match
+            && verified.vat == validated.order.vat_breakdown
             && stored.note == validated.order.note
             && stored.discount_cents == validated.order.discount_cents
             && stored.parked_order_id == validated.parked_order_id
@@ -428,6 +469,7 @@ impl Store {
         if let Some(result) = Self::lookup(&tx, &validated)? {
             return Ok(result);
         }
+        catalog::check_lines(&request.lines)?;
         Self::check_parked_available(&tx, &validated)?;
 
         tx.execute(
@@ -442,7 +484,8 @@ impl Store {
                 validated.order.discount_cents,
                 validated.change_cents,
                 validated.parked_order_id.as_deref(),
-                validated.payments.iter().all(|payment| payment.method == PaymentMethod::Cash),
+                // Steuerlicher Barumsatz (§ 131b BAO): Bar, Karte und Split.
+                true,
             ],
         )
         .map_err(|e| format!("Bestellung konnte nicht gespeichert werden: {e}"))?;
@@ -454,7 +497,7 @@ impl Store {
                 .prepare(
                     "INSERT INTO sale_lines \
                      (sale_id, line_index, line_id, product_id, name, unit_price_cents, quantity, \
-                      extras_json, note, vat_rate, line_total_cents, discount_cents, discounted_gross_cents) \
+                      extras_json, note, vat_permille, line_total_cents, discount_cents, discounted_gross_cents) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 )
                 .map_err(|e| format!("Positionen konnten nicht vorbereitet werden: {e}"))?;
@@ -511,7 +554,7 @@ impl Store {
         {
             let mut stmt = tx
                 .prepare(
-                    "INSERT INTO sale_vat (sale_id, vat_rate, gross_cents, net_cents, vat_cents) \
+                    "INSERT INTO sale_vat (sale_id, vat_permille, gross_cents, net_cents, vat_cents) \
                      VALUES (?1, ?2, ?3, ?4, ?5)",
                 )
                 .map_err(|e| format!("USt-Aufschlüsselung konnte nicht vorbereitet werden: {e}"))?;
@@ -600,7 +643,7 @@ impl Store {
                 .prepare(
                     "INSERT INTO parked_order_lines \
                      (parked_id, line_index, line_id, product_id, name, unit_price_cents, quantity, \
-                      extras_json, note, vat_rate) \
+                      extras_json, note, vat_permille) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
                 )
                 .map_err(|e| format!("Parkpositionen konnten nicht vorbereitet werden: {e}"))?;
@@ -673,6 +716,10 @@ impl Store {
     }
 
     /// Liefert alle Verkäufe samt Positionen, Zahlungen, USt und Stornostatus.
+    ///
+    /// Vorläufig für bestehende Aufrufer erhalten; neue Oberflächen verwenden
+    /// [`Store::list_sales_page`].
+    #[cfg(test)]
     pub fn list_sales(&self) -> Result<Vec<SaleRecord>, String> {
         let conn = self
             .conn
@@ -694,87 +741,35 @@ impl Store {
                 .map_err(|e| format!("Verkäufe konnten nicht gelesen werden: {e}"))?;
             rows
         };
-        let reversed_by: HashMap<i64, i64> = {
-            let mut stmt = conn
-                .prepare(
-                    "SELECT reversal_of_sale_id, id FROM sales \
-                     WHERE is_reversal = 1 AND reversal_of_sale_id IS NOT NULL",
-                )
-                .map_err(|e| format!("Stornostatus konnte nicht gelesen werden: {e}"))?;
-            let rows = stmt
-                .query_map([], |row| Ok((row.get::<_, i64>(0)?, row.get::<_, i64>(1)?)))
-                .map_err(|e| format!("Stornostatus konnte nicht gelesen werden: {e}"))?
-                .collect::<Result<Vec<_>, _>>()
-                .map_err(|e| format!("Stornostatus konnte nicht gelesen werden: {e}"))?;
-            rows.into_iter().collect()
-        };
+        let reversals: HashMap<i64, SaleHeader> = headers
+            .iter()
+            .filter(|header| header.is_reversal)
+            .filter_map(|header| {
+                header
+                    .reversal_of_sale_id
+                    .map(|original| (original, header.clone()))
+            })
+            .collect();
 
         let mut records = Vec::with_capacity(headers.len());
         for header in headers {
-            let lines = load_sale_lines(&conn, header.id)?
-                .into_iter()
-                .map(|stored| SaleLineRecord {
-                    line_id: stored.line.line_id,
-                    product_id: stored.line.product_id,
-                    name: stored.line.name,
-                    unit_price_cents: stored.line.unit_price_cents,
-                    quantity: stored.line.quantity,
-                    extras: stored.line.extras,
-                    note: stored.line.note,
-                    vat_rate: stored.line.vat_rate,
-                    gross_cents: stored.gross_cents,
-                    discount_cents: stored.discount_cents,
-                    discounted_gross_cents: stored.discounted_gross_cents,
-                })
-                .collect();
-            let payments = load_sale_payments(&conn, header.id)?
-                .into_iter()
-                .map(|payment| PaymentRecord {
-                    method: payment.method,
-                    amount_cents: payment.amount_cents,
-                    tendered_cents: payment.tendered_cents,
-                    confirmed: payment.confirmed,
-                    change_cents: payment.change_cents,
-                })
-                .collect();
-            let vat_breakdown = load_sale_vat(&conn, header.id)?;
-            let reversed_by_sale_id = reversed_by.get(&header.id).copied();
-            records.push(SaleRecord {
-                is_reversed: reversed_by_sale_id.is_some(),
-                reversed_by_sale_id,
-                sale_id: header.id,
-                request_id: header.request_id,
-                created_at: header.created_at,
-                is_demo_bar_sale: header.is_demo_bar_sale,
-                note: header.note,
-                discount_cents: header.discount_cents,
-                total_cents: header.total_cents,
-                change_cents: header.change_cents,
-                parked_order_id: header.parked_order_id,
-                is_reversal: header.is_reversal,
-                reversal_of_sale_id: header.reversal_of_sale_id,
-                reversal_reason: header.reversal_reason,
-                lines,
-                payments,
-                vat_breakdown,
-            });
+            let reversal = reversals.get(&header.id).cloned();
+            records.push(build_sale_record(&conn, header, reversal)?);
         }
         Ok(records)
     }
 
     /// Bucht einen Verkauf einmalig und nachvollziehbar als Storno zurück.
+    ///
+    /// Das Original wird vorher vollständig aus seinem Snapshot nachgerechnet;
+    /// inkonsistente Daten sperren das Storno. Der Baranteil wird sofort als
+    /// ausgezahlt gespiegelt. Ein Kartenanteil wird als eigenständige, offene
+    /// Kartenerstattung mit exaktem Betrag gespeichert und erst über
+    /// [`Store::confirm_card_refund`] bestätigt.
     pub fn reverse_sale(&self, request: &ReverseSaleRequest) -> Result<SaleResult, String> {
         validate_request_id(&request.request_id)?;
         let reason = request.reason.trim();
-        if reason.is_empty() {
-            return Err("Storno-Grund darf nicht leer sein.".into());
-        }
-        if reason.encode_utf16().count() > MAX_REASON_LEN {
-            return Err(format!(
-                "Storno-Grund darf höchstens {MAX_REASON_LEN} Zeichen lang sein."
-            ));
-        }
-        validate_note(reason, MAX_REASON_LEN, "Stornogrund")?;
+        validate_visible_text(reason, MAX_REASON_LEN, "Stornogrund")?;
         if request.sale_id <= 0 {
             return Err("Ungültiger Verkauf.".into());
         }
@@ -787,54 +782,26 @@ impl Store {
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("Transaktion konnte nicht gestartet werden: {e}"))?;
 
-        let existing: Option<(i64, i64, Option<i64>, Option<String>)> = tx
-            .query_row(
-                "SELECT id, total_cents, reversal_of_sale_id, reversal_reason \
-                 FROM sales WHERE request_id = ?1",
-                params![request.request_id],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .optional()
-            .map_err(|e| format!("Buchungs-ID konnte nicht geprüft werden: {e}"))?;
-        if let Some((sale_id, total_cents, reversal_of, stored_reason)) = existing {
-            if reversal_of == Some(request.sale_id) && stored_reason.as_deref() == Some(reason) {
-                let change_cents: i64 = tx
-                    .query_row(
-                        "SELECT change_cents FROM sales WHERE id = ?1",
-                        params![sale_id],
-                        |row| row.get(0),
-                    )
-                    .map_err(|e| format!("Storno konnte nicht gelesen werden: {e}"))?;
+        if let Some(existing) = load_sale_header_by_request(&tx, &request.request_id)? {
+            if existing.is_reversal
+                && existing.reversal_of_sale_id == Some(request.sale_id)
+                && existing.reversal_reason.as_deref() == Some(reason)
+            {
+                let verified = verify_reversal_sale(&tx, &existing)?;
                 return Ok(SaleResult {
                     request_id: request.request_id.clone(),
-                    sale_id,
-                    total_cents,
-                    change_cents,
+                    sale_id: verified.header.id,
+                    total_cents: verified.header.total_cents,
+                    change_cents: verified.header.change_cents,
                 });
             }
             return Err("Diese Buchungs-ID gehört zu einem anderen Vorgang.".into());
         }
 
-        let original: Option<(i64, i64, i64, bool)> = tx
-            .query_row(
-                "SELECT total_cents, change_cents, discount_cents, is_reversal \
-                 FROM sales WHERE id = ?1",
-                params![request.sale_id],
-                |row| {
-                    Ok((
-                        row.get(0)?,
-                        row.get(1)?,
-                        row.get(2)?,
-                        row.get::<_, i64>(3)? != 0,
-                    ))
-                },
-            )
-            .optional()
-            .map_err(|e| format!("Verkauf konnte nicht geprüft werden: {e}"))?;
-        let Some((total_cents, change_cents, discount_cents, is_reversal)) = original else {
+        let Some(original_header) = load_sale_header_by_id(&tx, request.sale_id)? else {
             return Err("Verkauf nicht gefunden.".into());
         };
-        if is_reversal {
+        if original_header.is_reversal {
             return Err("Ein Storno kann nicht storniert werden.".into());
         }
         let already_reversed: Option<i64> = tx
@@ -848,25 +815,23 @@ impl Store {
         if already_reversed.is_some() {
             return Err("Dieser Verkauf wurde bereits storniert.".into());
         }
-
-        let lines = load_sale_lines(&tx, request.sale_id)?;
-        let payments = load_sale_payments(&tx, request.sale_id)?;
-        let vat = load_sale_vat(&tx, request.sale_id)?;
+        let original = verify_original_sale(&tx, &original_header)?;
 
         let neg = |value: i64| -> Result<i64, String> {
             value
                 .checked_neg()
                 .ok_or_else(|| "Stornobetrag läuft über.".to_string())
         };
-        let neg_total = neg(total_cents)?;
-        let neg_change = neg(change_cents)?;
-        let neg_discount = neg(discount_cents)?;
+        let neg_total = neg(original.header.total_cents)?;
+        let neg_change = neg(original.header.change_cents)?;
+        let neg_discount = neg(original.header.discount_cents)?;
 
+        // Negative Gegenbuchung des steuerlichen Barumsatzes.
         tx.execute(
             "INSERT INTO sales \
              (request_id, created_at, is_demo_bar_sale, total_cents, note, discount_cents, \
               change_cents, parked_order_id, is_reversal, reversal_of_sale_id, reversal_reason) \
-             VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 0, ?2, '', ?3, ?4, NULL, 1, ?5, ?6)",
+             VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 1, ?2, '', ?3, ?4, NULL, 1, ?5, ?6)",
             params![
                 request.request_id,
                 neg_total,
@@ -884,11 +849,11 @@ impl Store {
                 .prepare(
                     "INSERT INTO sale_lines \
                      (sale_id, line_index, line_id, product_id, name, unit_price_cents, quantity, \
-                      extras_json, note, vat_rate, line_total_cents, discount_cents, discounted_gross_cents) \
+                      extras_json, note, vat_permille, line_total_cents, discount_cents, discounted_gross_cents) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
                 )
                 .map_err(|e| format!("Stornopositionen konnten nicht vorbereitet werden: {e}"))?;
-            for (index, stored) in lines.iter().enumerate() {
+            for (index, stored) in original.lines.iter().enumerate() {
                 let extras_json = serde_json::to_string(&stored.line.extras)
                     .map_err(|_| "Extras konnten nicht gespeichert werden.".to_string())?;
                 stmt.execute(params![
@@ -914,19 +879,27 @@ impl Store {
             let mut stmt = tx
                 .prepare(
                     "INSERT INTO payments \
-                     (sale_id, payment_index, method, amount_cents, tendered_cents, confirmed, change_cents) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                     (sale_id, payment_index, method, amount_cents, tendered_cents, confirmed, \
+                      change_cents, refund_status, refund_confirmed_at) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)",
                 )
                 .map_err(|e| format!("Stornozahlungen konnten nicht vorbereitet werden: {e}"))?;
-            for (index, payment) in payments.iter().enumerate() {
+            for (index, payment) in original.payments.iter().enumerate() {
+                // Bargeld wird an der Kasse sofort ausgezahlt. Die Kartenerstattung
+                // erfolgt extern und bleibt bis zur Bestätigung offen.
+                let (confirmed, refund_status) = match payment.method {
+                    PaymentMethod::Cash => (1, REFUND_NONE),
+                    PaymentMethod::Card => (0, REFUND_OPEN),
+                };
                 stmt.execute(params![
                     reversal_id,
                     index as i64,
                     payment.method.as_str(),
                     neg(payment.amount_cents)?,
                     neg(payment.tendered_cents)?,
-                    if payment.confirmed { 1 } else { 0 },
+                    confirmed,
                     neg(payment.change_cents)?,
+                    refund_status,
                 ])
                 .map_err(|e| format!("Stornozahlung konnte nicht gespeichert werden: {e}"))?;
             }
@@ -935,11 +908,11 @@ impl Store {
         {
             let mut stmt = tx
                 .prepare(
-                    "INSERT INTO sale_vat (sale_id, vat_rate, gross_cents, net_cents, vat_cents) \
+                    "INSERT INTO sale_vat (sale_id, vat_permille, gross_cents, net_cents, vat_cents) \
                      VALUES (?1, ?2, ?3, ?4, ?5)",
                 )
                 .map_err(|e| format!("Storno-USt konnte nicht vorbereitet werden: {e}"))?;
-            for vat_row in &vat {
+            for vat_row in &original.vat {
                 stmt.execute(params![
                     reversal_id,
                     vat_row.vat_rate,
@@ -960,8 +933,130 @@ impl Store {
             change_cents: neg_change,
         })
     }
+
+    /// Bestätigt die extern am Terminal durchgeführte Kartenerstattung einer
+    /// gültigen Gegenbuchung. Idempotent: eine bereits bestätigte Erstattung
+    /// bleibt mit ihrem ursprünglichen Zeitpunkt unverändert. Das Original wird
+    /// nicht verändert.
+    pub fn confirm_card_refund(&self, reversal_sale_id: i64) -> Result<(), String> {
+        if reversal_sale_id <= 0 {
+            return Err("Ungültige Gegenbuchung.".into());
+        }
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Datenbanksperre ist beschädigt".to_string())?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("Transaktion konnte nicht gestartet werden: {e}"))?;
+        let Some(header) = load_sale_header_by_id(&tx, reversal_sale_id)? else {
+            return Err("Gegenbuchung nicht gefunden.".into());
+        };
+        if !header.is_reversal {
+            return Err("Nur Gegenbuchungen haben eine Kartenerstattung.".into());
+        }
+        let verified = verify_reversal_sale(&tx, &header)?;
+        let Some(card) = verified
+            .payments
+            .iter()
+            .find(|payment| payment.method == PaymentMethod::Card)
+        else {
+            return Err("Diese Gegenbuchung enthält keine Kartenerstattung.".into());
+        };
+        if card.refund_status == REFUND_CONFIRMED {
+            return Ok(());
+        }
+        let updated = tx
+            .execute(
+                "UPDATE payments SET confirmed = 1, refund_status = ?2, \
+                 refund_confirmed_at = strftime('%Y-%m-%dT%H:%M:%fZ', 'now') \
+                 WHERE sale_id = ?1 AND method = 'card' AND confirmed = 0 \
+                 AND refund_status IN ('open', 'unknown') AND refund_confirmed_at IS NULL",
+                params![reversal_sale_id, REFUND_CONFIRMED],
+            )
+            .map_err(|e| format!("Kartenerstattung konnte nicht bestätigt werden: {e}"))?;
+        if updated != 1 {
+            return Err("Kartenerstattung konnte nicht bestätigt werden.".into());
+        }
+        verify_reversal_sale(&tx, &header)?;
+        tx.commit()
+            .map_err(|e| format!("Transaktion konnte nicht abgeschlossen werden: {e}"))?;
+        Ok(())
+    }
+
+    /// Verwirft eine unbezahlte Parkbestellung ohne Buchung. Verkäufe bleiben
+    /// unberührt. Eine bereits entfernte Parkbestellung gilt als verworfen.
+    pub fn discard_parked_order(&self, id: &str) -> Result<(), String> {
+        validate_parked_id(id)?;
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Datenbanksperre ist beschädigt".to_string())?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("Transaktion konnte nicht gestartet werden: {e}"))?;
+        tx.execute(
+            "DELETE FROM parked_order_lines WHERE parked_id = ?1",
+            params![id],
+        )
+        .map_err(|e| format!("Parkbestellung konnte nicht verworfen werden: {e}"))?;
+        tx.execute("DELETE FROM parked_orders WHERE id = ?1", params![id])
+            .map_err(|e| format!("Parkbestellung konnte nicht verworfen werden: {e}"))?;
+        tx.commit()
+            .map_err(|e| format!("Transaktion konnte nicht abgeschlossen werden: {e}"))?;
+        Ok(())
+    }
+
+    /// Liefert höchstens [`SALES_PAGE_SIZE`] Originalverkäufe, neueste zuerst.
+    /// `before_id` setzt die Seite stabil vor dieser Verkaufs-ID fort. Die
+    /// Gegenbuchung eines Originals wird unabhängig von der Seite aufgelöst.
+    pub fn list_sales_page(&self, before_id: Option<i64>) -> Result<SalesPage, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Datenbanksperre ist beschädigt")?;
+        let before = before_id.unwrap_or(i64::MAX);
+        let mut headers: Vec<SaleHeader> = {
+            let mut stmt = conn
+                .prepare(
+                    "SELECT id, request_id, created_at, is_demo_bar_sale, total_cents, note, \
+                     discount_cents, change_cents, parked_order_id, is_reversal, \
+                     reversal_of_sale_id, reversal_reason \
+                     FROM sales WHERE is_reversal = 0 AND id < ?1 ORDER BY id DESC LIMIT ?2",
+                )
+                .map_err(|e| format!("Verkäufe konnten nicht gelesen werden: {e}"))?;
+            let rows = stmt
+                .query_map(
+                    params![before, (SALES_PAGE_SIZE + 1) as i64],
+                    SaleHeader::from_row,
+                )
+                .map_err(|e| format!("Verkäufe konnten nicht gelesen werden: {e}"))?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(|e| format!("Verkäufe konnten nicht gelesen werden: {e}"))?;
+            rows
+        };
+        let has_more = headers.len() > SALES_PAGE_SIZE;
+        headers.truncate(SALES_PAGE_SIZE);
+        let mut sales = Vec::with_capacity(headers.len());
+        for header in headers {
+            let reversal_header: Option<SaleHeader> = conn
+                .query_row(
+                    "SELECT id, request_id, created_at, is_demo_bar_sale, total_cents, note, \
+                     discount_cents, change_cents, parked_order_id, is_reversal, \
+                     reversal_of_sale_id, reversal_reason \
+                     FROM sales WHERE reversal_of_sale_id = ?1",
+                    params![header.id],
+                    SaleHeader::from_row,
+                )
+                .optional()
+                .map_err(|e| format!("Stornostatus konnte nicht gelesen werden: {e}"))?;
+            sales.push(build_sale_record(&conn, header, reversal_header)?);
+        }
+        Ok(SalesPage { sales, has_more })
+    }
 }
 
+#[derive(Clone)]
 struct SaleHeader {
     id: i64,
     request_id: String,
@@ -1009,13 +1104,15 @@ struct StoredPayment {
     tendered_cents: i64,
     confirmed: bool,
     change_cents: i64,
+    refund_status: String,
+    refund_confirmed_at: Option<String>,
 }
 
 fn load_sale_lines(conn: &Connection, sale_id: i64) -> Result<Vec<StoredSaleLine>, String> {
     let mut stmt = conn
         .prepare(
             "SELECT line_id, product_id, name, unit_price_cents, quantity, extras_json, note, \
-             vat_rate, line_total_cents, discount_cents, discounted_gross_cents \
+             vat_permille, line_total_cents, discount_cents, discounted_gross_cents \
              FROM sale_lines WHERE sale_id = ?1 ORDER BY line_index ASC",
         )
         .map_err(|e| format!("Positionen konnten nicht gelesen werden: {e}"))?;
@@ -1077,7 +1174,8 @@ fn load_sale_lines(conn: &Connection, sale_id: i64) -> Result<Vec<StoredSaleLine
 fn load_sale_payments(conn: &Connection, sale_id: i64) -> Result<Vec<StoredPayment>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT method, amount_cents, tendered_cents, confirmed, change_cents \
+            "SELECT method, amount_cents, tendered_cents, confirmed, change_cents, \
+             refund_status, refund_confirmed_at \
              FROM payments WHERE sale_id = ?1 ORDER BY payment_index ASC",
         )
         .map_err(|e| format!("Zahlungen konnten nicht gelesen werden: {e}"))?;
@@ -1089,19 +1187,32 @@ fn load_sale_payments(conn: &Connection, sale_id: i64) -> Result<Vec<StoredPayme
                 row.get::<_, i64>(2)?,
                 row.get::<_, i64>(3)?,
                 row.get::<_, i64>(4)?,
+                row.get::<_, String>(5)?,
+                row.get::<_, Option<String>>(6)?,
             ))
         })
         .map_err(|e| format!("Zahlungen konnten nicht gelesen werden: {e}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("Zahlungen konnten nicht gelesen werden: {e}"))?;
     let mut payments = Vec::with_capacity(rows.len());
-    for (method, amount_cents, tendered_cents, confirmed, change_cents) in rows {
+    for (
+        method,
+        amount_cents,
+        tendered_cents,
+        confirmed,
+        change_cents,
+        refund_status,
+        refund_confirmed_at,
+    ) in rows
+    {
         payments.push(StoredPayment {
             method: PaymentMethod::from_db(&method)?,
             amount_cents,
             tendered_cents,
             confirmed: confirmed != 0,
             change_cents,
+            refund_status,
+            refund_confirmed_at,
         });
     }
     Ok(payments)
@@ -1110,8 +1221,8 @@ fn load_sale_payments(conn: &Connection, sale_id: i64) -> Result<Vec<StoredPayme
 fn load_sale_vat(conn: &Connection, sale_id: i64) -> Result<Vec<VatBreakdown>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT vat_rate, gross_cents, net_cents, vat_cents \
-             FROM sale_vat WHERE sale_id = ?1 ORDER BY vat_rate ASC",
+            "SELECT vat_permille, gross_cents, net_cents, vat_cents \
+             FROM sale_vat WHERE sale_id = ?1 ORDER BY vat_permille ASC",
         )
         .map_err(|e| format!("USt-Aufschlüsselung konnte nicht gelesen werden: {e}"))?;
     let rows = stmt
@@ -1129,10 +1240,393 @@ fn load_sale_vat(conn: &Connection, sale_id: i64) -> Result<Vec<VatBreakdown>, S
     Ok(rows)
 }
 
+fn load_sale_header_by_id(conn: &Connection, sale_id: i64) -> Result<Option<SaleHeader>, String> {
+    conn.query_row(
+        "SELECT id, request_id, created_at, is_demo_bar_sale, total_cents, note, \
+         discount_cents, change_cents, parked_order_id, is_reversal, \
+         reversal_of_sale_id, reversal_reason \
+         FROM sales WHERE id = ?1",
+        params![sale_id],
+        SaleHeader::from_row,
+    )
+    .optional()
+    .map_err(|e| format!("Verkauf konnte nicht gelesen werden: {e}"))
+}
+
+fn load_sale_header_by_request(
+    conn: &Connection,
+    request_id: &str,
+) -> Result<Option<SaleHeader>, String> {
+    conn.query_row(
+        "SELECT id, request_id, created_at, is_demo_bar_sale, total_cents, note, \
+         discount_cents, change_cents, parked_order_id, is_reversal, \
+         reversal_of_sale_id, reversal_reason \
+         FROM sales WHERE request_id = ?1",
+        params![request_id],
+        SaleHeader::from_row,
+    )
+    .optional()
+    .map_err(|e| format!("Bestellung konnte nicht geprüft werden: {e}"))
+}
+
+struct VerifiedSale {
+    header: SaleHeader,
+    lines: Vec<StoredSaleLine>,
+    payments: Vec<StoredPayment>,
+    vat: Vec<VatBreakdown>,
+}
+
+fn verify_original_sale(conn: &Connection, header: &SaleHeader) -> Result<VerifiedSale, String> {
+    if header.is_reversal
+        || header.reversal_of_sale_id.is_some()
+        || header.reversal_reason.is_some()
+    {
+        return Err("Gespeicherter Verkauf ist inkonsistent und für Buchungen gesperrt.".into());
+    }
+    if header.total_cents <= 0
+        || header.discount_cents < 0
+        || header.change_cents < 0
+        || !header.is_demo_bar_sale
+        || header.created_at.trim().is_empty()
+    {
+        return Err("Gespeicherter Verkauf ist inkonsistent und für Buchungen gesperrt.".into());
+    }
+    let lines = load_sale_lines(conn, header.id)?;
+    if lines.is_empty() {
+        return Err("Gespeicherter Verkauf ist inkonsistent und für Buchungen gesperrt.".into());
+    }
+    let snapshot_lines: Vec<SaleLine> = lines.iter().map(|line| line.line.clone()).collect();
+    let recomputed = calculate_order(&snapshot_lines, &header.note, header.discount_cents)
+        .map_err(|_| {
+            "Gespeicherter Verkauf ist inkonsistent und für Buchungen gesperrt.".to_string()
+        })?;
+    if recomputed.total_cents != header.total_cents {
+        return Err("Gespeicherter Verkauf ist inkonsistent und für Buchungen gesperrt.".into());
+    }
+    for (stored, calculated) in lines.iter().zip(&recomputed.lines) {
+        if stored.gross_cents != calculated.gross_cents
+            || stored.discount_cents != calculated.discount_cents
+            || stored.discounted_gross_cents != calculated.discounted_gross_cents
+        {
+            return Err(
+                "Gespeicherter Verkauf ist inkonsistent und für Buchungen gesperrt.".into(),
+            );
+        }
+    }
+    let vat = load_sale_vat(conn, header.id)?;
+    if vat != recomputed.vat_breakdown {
+        return Err("Gespeicherter Verkauf ist inkonsistent und für Buchungen gesperrt.".into());
+    }
+    let payments = load_sale_payments(conn, header.id)?;
+    if payments.is_empty() || payments.len() > 2 {
+        return Err("Gespeicherter Verkauf ist inkonsistent und für Buchungen gesperrt.".into());
+    }
+    let mut seen_cash = false;
+    let mut seen_card = false;
+    let mut sum: i64 = 0;
+    let mut change_sum: i64 = 0;
+    for payment in &payments {
+        if payment.amount_cents <= 0
+            || payment.amount_cents > MAX_TOTAL_CENTS
+            || !payment.confirmed
+            || payment.refund_status != REFUND_NONE
+            || payment.refund_confirmed_at.is_some()
+        {
+            return Err(
+                "Gespeicherter Verkauf ist inkonsistent und für Buchungen gesperrt.".into(),
+            );
+        }
+        match payment.method {
+            PaymentMethod::Cash => {
+                if seen_cash
+                    || payment.tendered_cents < payment.amount_cents
+                    || payment.tendered_cents > MAX_TOTAL_CENTS
+                {
+                    return Err(
+                        "Gespeicherter Verkauf ist inkonsistent und für Buchungen gesperrt.".into(),
+                    );
+                }
+                seen_cash = true;
+                let expected_change = payment
+                    .tendered_cents
+                    .checked_sub(payment.amount_cents)
+                    .ok_or_else(|| {
+                        "Gespeicherter Verkauf ist inkonsistent und für Buchungen gesperrt."
+                            .to_string()
+                    })?;
+                if payment.change_cents != expected_change {
+                    return Err(
+                        "Gespeicherter Verkauf ist inkonsistent und für Buchungen gesperrt.".into(),
+                    );
+                }
+                change_sum = change_sum.checked_add(expected_change).ok_or_else(|| {
+                    "Gespeicherter Verkauf ist inkonsistent und für Buchungen gesperrt.".to_string()
+                })?;
+            }
+            PaymentMethod::Card => {
+                if seen_card
+                    || payment.tendered_cents != payment.amount_cents
+                    || payment.change_cents != 0
+                {
+                    return Err(
+                        "Gespeicherter Verkauf ist inkonsistent und für Buchungen gesperrt.".into(),
+                    );
+                }
+                seen_card = true;
+            }
+        }
+        sum = sum.checked_add(payment.amount_cents).ok_or_else(|| {
+            "Gespeicherter Verkauf ist inkonsistent und für Buchungen gesperrt.".to_string()
+        })?;
+    }
+    if sum != header.total_cents || change_sum != header.change_cents {
+        return Err("Gespeicherter Verkauf ist inkonsistent und für Buchungen gesperrt.".into());
+    }
+    Ok(VerifiedSale {
+        header: header.clone(),
+        lines,
+        payments,
+        vat,
+    })
+}
+
+fn verify_reversal_sale(conn: &Connection, header: &SaleHeader) -> Result<VerifiedSale, String> {
+    if !header.is_reversal || !header.is_demo_bar_sale {
+        return Err(
+            "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".into(),
+        );
+    }
+    if header.parked_order_id.is_some() || header.total_cents >= 0 || !header.note.is_empty() {
+        return Err(
+            "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".into(),
+        );
+    }
+    let Some(original_id) = header.reversal_of_sale_id else {
+        return Err(
+            "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".into(),
+        );
+    };
+    if original_id <= 0 || original_id == header.id {
+        return Err(
+            "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".into(),
+        );
+    }
+    let reason = header.reversal_reason.as_deref().ok_or_else(|| {
+        "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".to_string()
+    })?;
+    validate_note(reason, MAX_REASON_LEN, "Stornogrund").map_err(|_| {
+        "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".to_string()
+    })?;
+    validate_visible_text(reason, MAX_REASON_LEN, "Stornogrund").map_err(|_| {
+        "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".to_string()
+    })?;
+    let original_header = load_sale_header_by_id(conn, original_id)?.ok_or_else(|| {
+        "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".to_string()
+    })?;
+    let original = verify_original_sale(conn, &original_header).map_err(|_| {
+        "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".to_string()
+    })?;
+    let neg = |value: i64| -> Result<i64, String> {
+        value.checked_neg().ok_or_else(|| {
+            "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".to_string()
+        })
+    };
+    if header.total_cents != neg(original.header.total_cents)?
+        || header.discount_cents != neg(original.header.discount_cents)?
+        || header.change_cents != neg(original.header.change_cents)?
+        || header.created_at.trim().is_empty()
+    {
+        return Err(
+            "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".into(),
+        );
+    }
+    let lines = load_sale_lines(conn, header.id)?;
+    if lines.len() != original.lines.len() {
+        return Err(
+            "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".into(),
+        );
+    }
+    for (reversal, source) in lines.iter().zip(&original.lines) {
+        if reversal.line != source.line
+            || reversal.gross_cents != neg(source.gross_cents)?
+            || reversal.discount_cents != neg(source.discount_cents)?
+            || reversal.discounted_gross_cents != neg(source.discounted_gross_cents)?
+        {
+            return Err(
+                "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".into(),
+            );
+        }
+    }
+    let vat = load_sale_vat(conn, header.id)?;
+    if vat.len() != original.vat.len() {
+        return Err(
+            "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".into(),
+        );
+    }
+    for (reversal, source) in vat.iter().zip(&original.vat) {
+        if reversal.vat_rate != source.vat_rate
+            || reversal.gross_cents != neg(source.gross_cents)?
+            || reversal.net_cents != neg(source.net_cents)?
+            || reversal.vat_cents != neg(source.vat_cents)?
+        {
+            return Err(
+                "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".into(),
+            );
+        }
+    }
+    let payments = load_sale_payments(conn, header.id)?;
+    if payments.len() != original.payments.len() {
+        return Err(
+            "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".into(),
+        );
+    }
+    for (reversal, source) in payments.iter().zip(&original.payments) {
+        if reversal.method != source.method
+            || reversal.amount_cents != neg(source.amount_cents)?
+            || reversal.tendered_cents != neg(source.tendered_cents)?
+            || reversal.change_cents != neg(source.change_cents)?
+        {
+            return Err(
+                "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".into(),
+            );
+        }
+        match reversal.method {
+            PaymentMethod::Cash => {
+                if !reversal.confirmed
+                    || reversal.refund_status != REFUND_NONE
+                    || reversal.refund_confirmed_at.is_some()
+                {
+                    return Err(
+                        "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt."
+                            .into(),
+                    );
+                }
+            }
+            PaymentMethod::Card => {
+                match reversal.refund_status.as_str() {
+                    REFUND_CONFIRMED => {
+                        if !reversal.confirmed
+                            || reversal
+                                .refund_confirmed_at
+                                .as_deref()
+                                .is_none_or(|value| value.trim().is_empty())
+                        {
+                            return Err("Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".into());
+                        }
+                    }
+                    REFUND_OPEN | REFUND_UNKNOWN => {
+                        if reversal.confirmed || reversal.refund_confirmed_at.is_some() {
+                            return Err("Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".into());
+                        }
+                    }
+                    _ => return Err(
+                        "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt."
+                            .into(),
+                    ),
+                }
+            }
+        }
+    }
+    Ok(VerifiedSale {
+        header: header.clone(),
+        lines,
+        payments,
+        vat,
+    })
+}
+
+/// Baut den Anzeige-Datensatz eines Verkaufs inklusive optionaler Gegenbuchung.
+fn build_sale_record(
+    conn: &Connection,
+    header: SaleHeader,
+    reversal_header: Option<SaleHeader>,
+) -> Result<SaleRecord, String> {
+    let lines = load_sale_lines(conn, header.id)?
+        .into_iter()
+        .map(|stored| SaleLineRecord {
+            line_id: stored.line.line_id,
+            product_id: stored.line.product_id,
+            name: stored.line.name,
+            unit_price_cents: stored.line.unit_price_cents,
+            quantity: stored.line.quantity,
+            extras: stored.line.extras,
+            note: stored.line.note,
+            vat_rate: stored.line.vat_rate,
+            gross_cents: stored.gross_cents,
+            discount_cents: stored.discount_cents,
+            discounted_gross_cents: stored.discounted_gross_cents,
+        })
+        .collect();
+    let payments = load_sale_payments(conn, header.id)?
+        .into_iter()
+        .map(|payment| PaymentRecord {
+            method: payment.method,
+            amount_cents: payment.amount_cents,
+            tendered_cents: payment.tendered_cents,
+            confirmed: payment.confirmed,
+            change_cents: payment.change_cents,
+        })
+        .collect();
+    let vat_breakdown = load_sale_vat(conn, header.id)?;
+    let reversal = match &reversal_header {
+        Some(reversal) => Some(reversal_info(conn, reversal)?),
+        None => None,
+    };
+    let reversed_by_sale_id = reversal_header.as_ref().map(|reversal| reversal.id);
+    Ok(SaleRecord {
+        is_reversed: reversed_by_sale_id.is_some(),
+        reversed_by_sale_id,
+        sale_id: header.id,
+        request_id: header.request_id,
+        created_at: header.created_at,
+        is_demo_bar_sale: header.is_demo_bar_sale,
+        note: header.note,
+        discount_cents: header.discount_cents,
+        total_cents: header.total_cents,
+        change_cents: header.change_cents,
+        parked_order_id: header.parked_order_id,
+        is_reversal: header.is_reversal,
+        reversal_of_sale_id: header.reversal_of_sale_id,
+        reversal_reason: header.reversal_reason,
+        reversal,
+        lines,
+        payments,
+        vat_breakdown,
+    })
+}
+
+/// Zusammenfassung einer Gegenbuchung. `card_refund_cents` ist der positive
+/// Erstattungsbetrag; bestätigt ist er nur mit gespeichertem Zeitpunkt.
+fn reversal_info(conn: &Connection, reversal: &SaleHeader) -> Result<ReversalInfo, String> {
+    let payments = load_sale_payments(conn, reversal.id)?;
+    let mut card_refund_cents: i64 = 0;
+    let mut card_refund_confirmed = false;
+    for payment in payments
+        .iter()
+        .filter(|payment| payment.method == PaymentMethod::Card)
+    {
+        card_refund_cents = payment
+            .amount_cents
+            .checked_neg()
+            .ok_or_else(|| "Kartenerstattung ist ungültig.".to_string())?;
+        card_refund_confirmed = payment.refund_status == REFUND_CONFIRMED
+            && payment.confirmed
+            && payment.refund_confirmed_at.is_some();
+    }
+    Ok(ReversalInfo {
+        sale_id: reversal.id,
+        created_at: reversal.created_at.clone(),
+        total_cents: reversal.total_cents,
+        reason: reversal.reversal_reason.clone().unwrap_or_default(),
+        card_refund_cents,
+        card_refund_confirmed,
+    })
+}
+
 fn load_parked_lines(conn: &Connection, parked_id: &str) -> Result<Vec<SaleLine>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT line_id, product_id, name, unit_price_cents, quantity, extras_json, note, vat_rate \
+            "SELECT line_id, product_id, name, unit_price_cents, quantity, extras_json, note, vat_permille \
              FROM parked_order_lines WHERE parked_id = ?1 ORDER BY line_index ASC",
         )
         .map_err(|e| format!("Parkpositionen konnten nicht gelesen werden: {e}"))?;
@@ -1192,56 +1686,77 @@ fn load_parked_order(conn: &Connection, id: &str) -> Result<Option<ParkedOrder>,
     }))
 }
 
-/// Liest eine Journalanfrage. Alte Phase-1-Anfragen ohne Zahlungen, Zeilen-IDs
-/// und Steuersätze werden verlustfrei in das neue Format überführt.
+/// Liest eine Journalanfrage. Nur die vollständige, eindeutige alte
+/// Phase-1-Form mit exakt `requestId`, `lines` und den vier ursprünglichen
+/// Positionsfeldern wird verlustfrei überführt. Jede andere Anfrage ohne
+/// Zahlungsdaten wird gesperrt.
 pub fn parse_journal_request(json: &str) -> Result<SaleRequest, String> {
     let raw: serde_json::Value = serde_json::from_str(json)
         .map_err(|_| "Gespeicherte Journalanfrage ist ungültig.".to_string())?;
     let object = raw
         .as_object()
         .ok_or_else(|| "Gespeicherte Journalanfrage ist ungültig.".to_string())?;
-    let legacy = !object.contains_key("payments");
-    let raw_lines = raw
-        .get("lines")
-        .and_then(|value| value.as_array())
-        .cloned()
-        .unwrap_or_default();
-    let mut request: SaleRequest = serde_json::from_value(raw)
-        .map_err(|_| "Gespeicherte Journalanfrage ist ungültig.".to_string())?;
-    if !legacy {
+    let raw_lines = object.get("lines").and_then(|value| value.as_array());
+    let strict_legacy = object.len() == 2
+        && object.contains_key("requestId")
+        && raw_lines.is_some_and(|lines| {
+            !lines.is_empty()
+                && lines.iter().all(|line| {
+                    line.as_object().is_some_and(|line_object| {
+                        line_object.len() == 4
+                            && line_object.contains_key("productId")
+                            && line_object.contains_key("name")
+                            && line_object.contains_key("unitPriceCents")
+                            && line_object.contains_key("quantity")
+                    })
+                })
+        });
+    if !strict_legacy {
+        if !object.contains_key("payments") {
+            return Err("Gespeicherte Journalanfrage enthält keine Zahlungsdaten.".to_string());
+        }
+        if !object.contains_key("discountCents")
+            || !object.contains_key("note")
+            || !raw_lines.is_some_and(|lines| {
+                !lines.is_empty()
+                    && lines.iter().all(|l| {
+                        ["lineId", "vatRate", "extras", "note"]
+                            .iter()
+                            .all(|key| l.get(key).is_some())
+                    })
+            })
+        {
+            return Err("Gespeicherte Journalanfrage ist unvollständig.".into());
+        }
+        let request: SaleRequest = serde_json::from_value(raw)
+            .map_err(|_| "Gespeicherte Journalanfrage ist ungültig.".to_string())?;
+        if request.payments.is_empty() {
+            return Err("Gespeicherte Journalanfrage enthält keine Zahlungsdaten.".to_string());
+        }
         return Ok(request);
     }
 
+    let mut request: SaleRequest = serde_json::from_value(raw)
+        .map_err(|_| "Gespeicherte Journalanfrage ist ungültig.".to_string())?;
     let mut total_cents: i64 = 0;
     for (index, line) in request.lines.iter_mut().enumerate() {
-        let raw_line = raw_lines.get(index);
-        if raw_line.and_then(|value| value.get("lineId")).is_none() || line.line_id.is_empty() {
-            line.line_id = format!("legacy-{index}");
-        }
-        if raw_line.and_then(|value| value.get("vatRate")).is_none() {
-            line.vat_rate =
-                catalog::product_vat_rate(&line.product_id).unwrap_or(catalog::DEFAULT_VAT_RATE);
-        }
-        let extras_sum = line.extras.iter().try_fold(0i64, |sum, extra| {
-            sum.checked_add(extra.price_cents)
-                .ok_or_else(|| "Gespeicherte Journalanfrage ist ungültig.".to_string())
-        })?;
-        let unit_gross = line
+        line.line_id = format!("legacy-{index}");
+        line.vat_rate =
+            catalog::product_vat_rate(&line.product_id).unwrap_or(catalog::DEFAULT_VAT_RATE);
+        let line_gross = line
             .unit_price_cents
-            .checked_add(extras_sum)
-            .ok_or_else(|| "Gespeicherte Journalanfrage ist ungültig.".to_string())?;
-        let line_gross = unit_gross
             .checked_mul(line.quantity)
             .ok_or_else(|| "Gespeicherte Journalanfrage ist ungültig.".to_string())?;
         total_cents = total_cents
             .checked_add(line_gross)
             .ok_or_else(|| "Gespeicherte Journalanfrage ist ungültig.".to_string())?;
     }
-    if request.discount_cents != 0 {
-        total_cents = total_cents
-            .checked_sub(request.discount_cents)
-            .ok_or_else(|| "Gespeicherte Journalanfrage ist ungültig.".to_string())?;
+    if total_cents <= 0 {
+        return Err("Gespeicherte Journalanfrage ist ungültig.".to_string());
     }
+    request.note = String::new();
+    request.discount_cents = 0;
+    request.parked_order_id = None;
     request.payments = vec![Payment {
         method: PaymentMethod::Cash,
         amount_cents: total_cents,
@@ -1276,7 +1791,7 @@ fn migrate_database(conn: &mut Connection) -> Result<(), String> {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|e| format!("Schemaversion konnte nicht gelesen werden: {e}"))?;
-    if version >= 2 {
+    if version >= 4 {
         return Ok(());
     }
 
@@ -1286,12 +1801,23 @@ fn migrate_database(conn: &mut Connection) -> Result<(), String> {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("Migration konnte nicht gestartet werden: {e}"))?;
-        if !table_has_column(&tx, "sales", "is_reversal")? {
+        let legacy = !table_has_column(&tx, "sales", "is_reversal")?;
+        if legacy {
             tx.execute_batch(MIGRATION_0002)
                 .map_err(|e| format!("Datenbankmigration konnte nicht angewendet werden: {e}"))?;
+        }
+        if !table_has_column(&tx, "payments", "refund_status")? {
+            tx.execute_batch(MIGRATION_0003)
+                .map_err(|e| format!("Integritätsmigration konnte nicht angewendet werden: {e}"))?;
+        }
+        if !table_has_column(&tx, "sale_vat", "vat_permille")? {
+            tx.execute_batch(include_str!("../migrations/0004_rates.sql"))
+                .map_err(|e| format!("Steuersätze konnten nicht migriert werden: {e}"))?;
+        }
+        if legacy {
             backfill_legacy_sales(&tx)?;
         }
-        tx.execute_batch("PRAGMA user_version = 2;")
+        tx.execute_batch("PRAGMA user_version = 4;")
             .map_err(|e| format!("Schemaversion konnte nicht gespeichert werden: {e}"))?;
         tx.commit()
             .map_err(|e| format!("Migration konnte nicht abgeschlossen werden: {e}"))
@@ -1335,7 +1861,7 @@ fn backfill_legacy_sales(tx: &Transaction<'_>) -> Result<(), String> {
         for (line_id, product_id, gross_cents) in lines {
             let rate = catalog::product_vat_rate(&product_id).unwrap_or(catalog::DEFAULT_VAT_RATE);
             tx.execute(
-                "UPDATE sale_lines SET vat_rate = ?1 WHERE id = ?2",
+                "UPDATE sale_lines SET vat_permille = ?1 WHERE id = ?2",
                 params![rate, line_id],
             )
             .map_err(|e| format!("Altposition konnte nicht migriert werden: {e}"))?;
@@ -1346,7 +1872,7 @@ fn backfill_legacy_sales(tx: &Transaction<'_>) -> Result<(), String> {
         }
         for vat in vat_breakdown_from_gross(&by_rate)? {
             tx.execute(
-                "INSERT INTO sale_vat (sale_id, vat_rate, gross_cents, net_cents, vat_cents) \
+                "INSERT INTO sale_vat (sale_id, vat_permille, gross_cents, net_cents, vat_cents) \
                  VALUES (?1, ?2, ?3, ?4, ?5)",
                 params![
                     sale_id,
@@ -1427,6 +1953,26 @@ fn validate_note(note: &str, max_len: usize, label: &str) -> Result<(), String> 
     Ok(())
 }
 
+/// Gleiche Unicode-Kategorien wie visibleText.ts, einschließlich leerer Füllzeichen.
+fn is_visible_char(c: char) -> bool {
+    static INVISIBLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
+        regex::Regex::new(r"[\p{Z}\p{C}\p{M}\p{Default_Ignorable_Code_Point}\x{2800}]").unwrap()
+    });
+    !INVISIBLE.is_match(c.encode_utf8(&mut [0; 4]))
+}
+
+/// Prüft Länge, verbotene Steuerzeichen und dass mindestens ein sichtbares
+/// Zeichen enthalten ist. Werte nur aus Leerzeichen, Steuerzeichen,
+/// unsichtbaren Formatzeichen (z. B. U+200B, U+FEFF, ZWJ) oder alleinstehenden
+/// kombinierenden Zeichen werden abgelehnt.
+fn validate_visible_text(value: &str, max_len: usize, label: &str) -> Result<(), String> {
+    validate_note(value, max_len, label)?;
+    if !value.chars().any(is_visible_char) {
+        return Err(format!("{label} muss sichtbaren Text enthalten"));
+    }
+    Ok(())
+}
+
 fn validate_line_basic(line: &SaleLine, position: usize) -> Result<(), String> {
     if line.line_id.trim().is_empty() {
         return Err(format!("Position {position}: lineId darf nicht leer sein"));
@@ -1461,7 +2007,7 @@ fn validate_line_basic(line: &SaleLine, position: usize) -> Result<(), String> {
             "Position {position}: quantity muss zwischen 1 und {MAX_QUANTITY} liegen"
         ));
     }
-    if line.vat_rate < 0 || line.vat_rate > 100 {
+    if line.vat_rate < 0 || line.vat_rate > 1000 {
         return Err(format!("Position {position}: vatRate ist ungültig"));
     }
     validate_note(
@@ -1503,7 +2049,7 @@ fn validate_line_basic(line: &SaleLine, position: usize) -> Result<(), String> {
 }
 
 fn contained_vat(gross_cents: i64, vat_rate: i64) -> Result<i64, String> {
-    if gross_cents < 0 || !(0..=100).contains(&vat_rate) {
+    if gross_cents < 0 || !(0..=1000).contains(&vat_rate) {
         return Err("USt-Betrag ist ungültig.".into());
     }
     if vat_rate == 0 || gross_cents == 0 {
@@ -1511,7 +2057,7 @@ fn contained_vat(gross_cents: i64, vat_rate: i64) -> Result<i64, String> {
     }
     // Kaufmännische Rundung: floor((2 * brutto * satz + nenner) / (2 * nenner)).
     let numerator = (gross_cents as i128) * (vat_rate as i128);
-    let denominator = 100i128 + (vat_rate as i128);
+    let denominator = 1000i128 + (vat_rate as i128);
     let rounded = (numerator * 2 + denominator) / (denominator * 2);
     i64::try_from(rounded).map_err(|_| "USt-Betrag läuft über.".into())
 }
@@ -1679,14 +2225,19 @@ fn allocate_discount(
         .collect()
 }
 
-fn validate_parked_order(order: &ParkedOrder) -> Result<(), String> {
-    if order.id.trim().is_empty() {
+fn validate_parked_id(id: &str) -> Result<(), String> {
+    if id.trim().is_empty() {
         return Err("Park-ID darf nicht leer sein".into());
     }
-    if order.id.len() > MAX_ID_LEN || order.id.chars().any(char::is_control) {
+    if id.len() > MAX_ID_LEN || id.chars().any(char::is_control) {
         return Err("Park-ID ist ungültig".into());
     }
-    if order.name.trim().is_empty() {
+    Ok(())
+}
+
+fn validate_parked_order(order: &ParkedOrder) -> Result<(), String> {
+    validate_parked_id(&order.id)?;
+    if !order.name.chars().any(is_visible_char) {
         return Err("Name der Parkbestellung darf nicht leer sein".into());
     }
     if order.name.encode_utf16().count() > MAX_PARKED_NAME_LEN
@@ -1694,6 +2245,7 @@ fn validate_parked_order(order: &ParkedOrder) -> Result<(), String> {
     {
         return Err("Name der Parkbestellung ist ungültig".into());
     }
+    validate_visible_text(&order.name, MAX_PARKED_NAME_LEN, "Name der Parkbestellung")?;
     let draft = OrderDraft {
         lines: order.lines.clone(),
         note: order.note.clone(),
@@ -1705,7 +2257,7 @@ fn validate_parked_order(order: &ParkedOrder) -> Result<(), String> {
 
 fn validate_sale(request: &SaleRequest) -> Result<ValidatedSale, String> {
     validate_request_id(&request.request_id)?;
-    let order = validate_order(&request.lines, &request.note, request.discount_cents)?;
+    let order = calculate_order(&request.lines, &request.note, request.discount_cents)?;
     let parked_order_id = match &request.parked_order_id {
         Some(id) => {
             if id.trim().is_empty() || id.len() > MAX_ID_LEN || id.chars().any(char::is_control) {
@@ -1744,6 +2296,12 @@ fn validate_payments(
         if payment.amount_cents <= 0 || payment.amount_cents > MAX_TOTAL_CENTS {
             return Err("Zahlungsanteil muss ein positiver Cent-Betrag sein.".into());
         }
+        if !payment.confirmed {
+            return Err(match payment.method {
+                PaymentMethod::Cash => "Baranteil muss bestätigt sein.".into(),
+                PaymentMethod::Card => "Kartenzahlung muss bestätigt sein.".into(),
+            });
+        }
         match payment.method {
             PaymentMethod::Cash => {
                 if seen_cash {
@@ -1770,9 +2328,6 @@ fn validate_payments(
                     return Err("Es ist höchstens ein Kartenanteil erlaubt.".into());
                 }
                 seen_card = true;
-                if !payment.confirmed {
-                    return Err("Kartenzahlung muss bestätigt sein.".into());
-                }
                 if payment.tendered_cents != payment.amount_cents {
                     return Err("Kartenzahlung muss genau dem Kartenanteil entsprechen.".into());
                 }
@@ -1790,1030 +2345,5 @@ fn validate_payments(
 }
 
 #[cfg(test)]
-mod tests {
-    use super::*;
-    use std::path::PathBuf;
-    use std::sync::atomic::{AtomicU64, Ordering};
-    use std::time::{SystemTime, UNIX_EPOCH};
-
-    static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-    struct TempDb {
-        path: PathBuf,
-    }
-
-    impl TempDb {
-        fn new(name: &str) -> TempDb {
-            let nanos = SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos();
-            let id = COUNTER.fetch_add(1, Ordering::SeqCst);
-            let path = std::env::temp_dir().join(format!(
-                "imbuss-store-test-{}-{}-{}-{}.sqlite3",
-                std::process::id(),
-                name,
-                nanos,
-                id
-            ));
-            let _ = fs::remove_file(&path);
-            let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
-            let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
-            TempDb { path }
-        }
-    }
-
-    impl Drop for TempDb {
-        fn drop(&mut self) {
-            let _ = fs::remove_file(&self.path);
-            let _ = fs::remove_file(self.path.with_extension("sqlite3-wal"));
-            let _ = fs::remove_file(self.path.with_extension("sqlite3-shm"));
-        }
-    }
-
-    fn product_line(product_id: &str, line_id: &str, quantity: i64) -> SaleLine {
-        let product = catalog::product(product_id).expect("Testprodukt fehlt im Katalog");
-        SaleLine {
-            product_id: product.product_id,
-            name: product.name,
-            unit_price_cents: product.unit_price_cents,
-            quantity,
-            line_id: line_id.to_string(),
-            extras: Vec::new(),
-            note: String::new(),
-            vat_rate: product.vat_rate,
-        }
-    }
-
-    fn cash(amount_cents: i64, tendered_cents: i64) -> Payment {
-        Payment {
-            method: PaymentMethod::Cash,
-            amount_cents,
-            tendered_cents,
-            confirmed: true,
-        }
-    }
-
-    fn card(amount_cents: i64) -> Payment {
-        Payment {
-            method: PaymentMethod::Card,
-            amount_cents,
-            tendered_cents: amount_cents,
-            confirmed: true,
-        }
-    }
-
-    fn request(request_id: &str, lines: Vec<SaleLine>) -> SaleRequest {
-        SaleRequest {
-            request_id: request_id.to_string(),
-            lines,
-            note: String::new(),
-            discount_cents: 0,
-            payments: Vec::new(),
-            parked_order_id: None,
-        }
-    }
-
-    fn payable_request(request_id: &str, lines: Vec<SaleLine>) -> SaleRequest {
-        let total: i64 = lines
-            .iter()
-            .map(|line| {
-                (line.unit_price_cents + line.extras.iter().map(|e| e.price_cents).sum::<i64>())
-                    * line.quantity
-            })
-            .sum();
-        let mut request = request(request_id, lines);
-        request.payments = vec![cash(total, total)];
-        request
-    }
-
-    fn sample_request(request_id: &str) -> SaleRequest {
-        payable_request(
-            request_id,
-            vec![
-                product_line("kaesekrainer", "l1", 2),
-                product_line("radler", "l2", 1),
-            ],
-        )
-    }
-
-    fn sample_total() -> i64 {
-        let p1 = catalog::product("kaesekrainer").unwrap();
-        let p2 = catalog::product("radler").unwrap();
-        p1.unit_price_cents * 2 + p2.unit_price_cents
-    }
-
-    #[test]
-    fn store_is_send_and_sync() {
-        fn assert_send_sync<T: Send + Sync>() {}
-        assert_send_sync::<Store>();
-    }
-
-    #[test]
-    fn dto_serializes_in_camel_case() {
-        let req = sample_request("req-json");
-        let json = serde_json::to_string(&req).unwrap();
-        assert!(json.contains("\"requestId\":\"req-json\""));
-        assert!(json.contains("\"unitPriceCents\":"));
-        assert!(json.contains("\"productId\":\"kaesekrainer\""));
-        assert!(json.contains("\"lineId\":\"l1\""));
-        assert!(json.contains("\"discountCents\":0"));
-        assert!(json.contains("\"method\":\"cash\""));
-
-        let parked = ParkedOrder {
-            id: "p1".into(),
-            name: "Tisch 1".into(),
-            lines: vec![product_line("bosna", "b1", 1)],
-            note: "ohne Zwiebel".into(),
-            discount_cents: 0,
-        };
-        let parked_json = serde_json::to_string(&parked).unwrap();
-        assert!(parked_json.contains("\"name\":\"Tisch 1\""));
-        assert!(parked_json.contains("\"discountCents\":0"));
-
-        let draft = OrderDraft {
-            lines: parked.lines.clone(),
-            note: "Notiz".into(),
-            discount_cents: 10,
-        };
-        let draft_json = serde_json::to_string(&draft).unwrap();
-        assert!(draft_json.contains("\"discountCents\":10"));
-
-        let result = SaleResult {
-            request_id: "req".into(),
-            sale_id: 7,
-            total_cents: 300,
-            change_cents: 50,
-        };
-        assert_eq!(
-            serde_json::to_string(&result).unwrap(),
-            r#"{"requestId":"req","saleId":7,"totalCents":300,"changeCents":50}"#
-        );
-    }
-
-    #[test]
-    fn saves_sale_with_cash_change_and_vat_breakdown() {
-        let db = TempDb::new("total");
-        let store = Store::open(&db.path).unwrap();
-
-        let mut req = sample_request("req-1");
-        let total = req.payments[0].amount_cents;
-        req.payments = vec![cash(total, total + 200)];
-        let result = store.save_demo_sale(req).unwrap();
-        assert_eq!(result.sale_id, 1);
-        assert_eq!(result.total_cents, sample_total());
-        assert_eq!(result.change_cents, 200);
-
-        let conn = Connection::open(&db.path).unwrap();
-        let (total, is_demo, created_at, lines): (i64, i64, String, i64) = conn
-            .query_row(
-                "SELECT total_cents, is_demo_bar_sale, created_at, \
-                 (SELECT COUNT(*) FROM sale_lines WHERE sale_id = sales.id) FROM sales WHERE id = 1",
-                [],
-                |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
-            )
-            .unwrap();
-        assert_eq!(total, sample_total());
-        assert_eq!(is_demo, 1);
-        assert!(!created_at.is_empty());
-        assert_eq!(lines, 2);
-
-        let line_sum: i64 = conn
-            .query_row(
-                "SELECT SUM(discounted_gross_cents) FROM sale_lines WHERE sale_id = 1",
-                [],
-                |r| r.get(0),
-            )
-            .unwrap();
-        assert_eq!(line_sum, sample_total());
-        let payment: (String, i64, i64, i64) = conn
-            .query_row(
-                "SELECT method, amount_cents, tendered_cents, change_cents FROM payments WHERE sale_id = 1",
-                [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
-            )
-            .unwrap();
-        assert_eq!(
-            payment,
-            ("cash".into(), sample_total(), sample_total() + 200, 200)
-        );
-    }
-
-    #[test]
-    fn rejects_empty_and_invalid_requests() {
-        let db = TempDb::new("invalid");
-        let store = Store::open(&db.path).unwrap();
-
-        assert!(store
-            .save_demo_sale(request("", vec![product_line("bosna", "a", 1)]))
-            .is_err());
-        assert!(store
-            .save_demo_sale(request("   ", vec![product_line("bosna", "a", 1)]))
-            .is_err());
-        assert!(store.save_demo_sale(request("req", vec![])).is_err());
-
-        let mut bad_line = product_line("bosna", "a", 1);
-        bad_line.line_id = "".into();
-        assert!(store
-            .save_demo_sale(request("req", vec![bad_line]))
-            .is_err());
-
-        let mut duplicate_line_id = product_line("bosna", "a", 1);
-        duplicate_line_id.product_id = "bosna".into();
-        let mut second = product_line("bosna", "a", 1);
-        second.product_id = "bosna".into();
-        assert!(store
-            .save_demo_sale(request("req", vec![duplicate_line_id, second]))
-            .is_err());
-
-        let mut bad_catalog = product_line("bosna", "a", 1);
-        bad_catalog.unit_price_cents += 1;
-        assert!(store
-            .save_demo_sale(request("req", vec![bad_catalog]))
-            .is_err());
-
-        let mut bad_extra = product_line("bosna", "a", 1);
-        bad_extra.extras.push(LineExtra {
-            id: "nicht-erlaubt".into(),
-            name: "Nicht erlaubt".into(),
-            price_cents: 100,
-        });
-        assert!(store
-            .save_demo_sale(request("req", vec![bad_extra]))
-            .is_err());
-
-        let mut bad_vat = product_line("bosna", "a", 1);
-        bad_vat.vat_rate += 1;
-        assert!(store.save_demo_sale(request("req", vec![bad_vat])).is_err());
-
-        // Ohne Zahlung ist ein neuer Verkauf ungültig.
-        assert!(store
-            .save_demo_sale(request("req", vec![product_line("bosna", "a", 1)]))
-            .is_err());
-
-        let mut zero_qty = product_line("bosna", "a", 1);
-        zero_qty.quantity = 0;
-        assert!(store
-            .save_demo_sale(request("req", vec![zero_qty]))
-            .is_err());
-
-        let mut negative_qty = product_line("bosna", "a", 1);
-        negative_qty.quantity = -2;
-        assert!(store
-            .save_demo_sale(request("req", vec![negative_qty]))
-            .is_err());
-
-        // Überlauf der Positions- und Gesamtsumme.
-        let mut expensive = product_line("bosna", "a", MAX_QUANTITY);
-        expensive.unit_price_cents = i64::MAX / 2;
-        assert!(store
-            .save_demo_sale(request("overflow-line", vec![expensive]))
-            .is_err());
-        let huge1 = SaleLine {
-            product_id: "bosna".into(),
-            name: "Bosna".into(),
-            unit_price_cents: i64::MAX / 2,
-            quantity: 1,
-            line_id: "a".into(),
-            extras: vec![],
-            note: String::new(),
-            vat_rate: 20,
-        };
-        let mut huge2 = huge1.clone();
-        huge2.line_id = "b".into();
-        assert!(store
-            .save_demo_sale(request("overflow-total", vec![huge1, huge2]))
-            .is_err());
-
-        // Zu lange oder mit Leerzeichen umgebene Kennungen.
-        assert!(store
-            .save_demo_sale(request(
-                &"x".repeat(MAX_REQUEST_ID_LEN + 1),
-                vec![product_line("bosna", "a", 1)]
-            ))
-            .is_err());
-        assert!(store
-            .save_demo_sale(request(" req ", vec![product_line("bosna", "a", 1)]))
-            .is_err());
-
-        // Nichts davon darf gespeichert worden sein.
-        let conn = Connection::open(&db.path).unwrap();
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(count, 0);
-    }
-
-    #[test]
-    fn validates_discount_and_payments_strictly() {
-        let db = TempDb::new("payments");
-        let store = Store::open(&db.path).unwrap();
-
-        let mut base = payable_request("req-discount", vec![product_line("bosna", "a", 1)]);
-        let total = base.payments[0].amount_cents;
-
-        let mut too_large = base.clone();
-        too_large.request_id = "discount-too-large".into();
-        too_large.discount_cents = total;
-        too_large.payments = vec![cash(0, 0)];
-        assert!(store.save_demo_sale(too_large).is_err());
-
-        let mut negative_discount = base.clone();
-        negative_discount.request_id = "discount-negative".into();
-        negative_discount.discount_cents = -1;
-        assert!(store.save_demo_sale(negative_discount).is_err());
-
-        let invalid_payments = vec![
-            ("no-payment", vec![]),
-            (
-                "card-unconfirmed",
-                vec![Payment {
-                    method: PaymentMethod::Card,
-                    amount_cents: total,
-                    tendered_cents: total,
-                    confirmed: false,
-                }],
-            ),
-            (
-                "card-tendered-too-high",
-                vec![Payment {
-                    method: PaymentMethod::Card,
-                    amount_cents: total,
-                    tendered_cents: total + 1,
-                    confirmed: true,
-                }],
-            ),
-            ("cash-under-tendered", vec![cash(total, total - 1)]),
-            ("zero-amount", vec![cash(0, 100)]),
-            ("negative-amount", vec![cash(-1, 100)]),
-            ("sum-too-high", vec![cash(total + 1, total + 1)]),
-            ("sum-too-low", vec![cash(total - 1, total)]),
-            (
-                "two-cash",
-                vec![cash(total / 2, total), cash(total - total / 2, total)],
-            ),
-            ("two-card", vec![card(total / 2), card(total - total / 2)]),
-        ];
-        for (id, payments) in invalid_payments {
-            let mut req = base.clone();
-            req.request_id = id.into();
-            req.payments = payments;
-            assert!(store.save_demo_sale(req).is_err(), "{id}");
-        }
-        let conn = Connection::open(&db.path).unwrap();
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(count, 0);
-
-        // Splitzahlung: Baranteil plus bestätigter Kartenanteil.
-        let mut split = base.clone();
-        split.request_id = "split".into();
-        let cash_part = total / 2;
-        let card_part = total - cash_part;
-        split.payments = vec![cash(cash_part, cash_part + 150), card(card_part)];
-        let result = store.save_demo_sale(split).unwrap();
-        assert_eq!(result.total_cents, total);
-        assert_eq!(result.change_cents, 150);
-        let sales = store.list_sales().unwrap();
-        assert_eq!(sales.len(), 1);
-        assert_eq!(sales[0].payments.len(), 2);
-        assert_eq!(sales[0].payments[0].method, PaymentMethod::Cash);
-        assert_eq!(sales[0].payments[1].method, PaymentMethod::Card);
-        assert_eq!(sales[0].change_cents, 150);
-
-        // Eine reine bestätigte Kartenzahlung ist ebenfalls gültig.
-        base.request_id = "card-only".into();
-        base.payments = vec![card(total)];
-        let card_sale = store.save_demo_sale(base).unwrap();
-        assert_eq!(card_sale.change_cents, 0);
-    }
-
-    #[test]
-    fn duplicate_request_is_idempotent_and_conflicts_are_rejected() {
-        let db = TempDb::new("duplicate");
-        let store = Store::open(&db.path).unwrap();
-
-        let first = store.save_demo_sale(sample_request("req-dup")).unwrap();
-        let second = store.save_demo_sale(sample_request("req-dup")).unwrap();
-        assert_eq!(first, second);
-
-        // Abweichende Positionen mit identischer request_id.
-        let other_lines = payable_request("req-dup", vec![product_line("kaesekrainer", "l1", 1)]);
-        let error = store.save_demo_sale(other_lines).unwrap_err();
-        assert!(error.contains("anderen Bestellung") || error.contains("Zahlungssumme"));
-        let malicious = sample_request("id\ngefälschter Eintrag");
-        let error = store.save_demo_sale(malicious).unwrap_err();
-        if !error.contains("Buchungs-ID") {
-            assert!(!error.contains("gefälschter"));
-        }
-
-        // Abweichende Zahlungsart/Wechselgeld bei gleicher Bestellung.
-        let mut other_payment = sample_request("req-dup");
-        let total = other_payment.payments[0].amount_cents;
-        other_payment.payments = vec![card(total)];
-        assert!(store.save_demo_sale(other_payment).is_err());
-
-        // Abweichende Notiz.
-        let mut other_note = sample_request("req-dup");
-        other_note.note = "anders".into();
-        assert!(store.save_demo_sale(other_note).is_err());
-
-        // Abweichender Name.
-        let mut other_name = sample_request("req-dup");
-        other_name.lines[0].name = "Käsekrainer Spezial".into();
-        assert!(store.save_demo_sale(other_name).is_err());
-
-        // Nur ein Verkauf und zwei Positionen wurden gespeichert.
-        let conn = Connection::open(&db.path).unwrap();
-        let sales: i64 = conn
-            .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
-            .unwrap();
-        let lines: i64 = conn
-            .query_row("SELECT COUNT(*) FROM sale_lines", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(sales, 1);
-        assert_eq!(lines, 2);
-    }
-
-    #[test]
-    fn failed_save_is_atomic_and_can_be_retried() {
-        let db = TempDb::new("atomic");
-        let store = Store::open(&db.path).unwrap();
-
-        let first = store.save_demo_sale(sample_request("req-first")).unwrap();
-        assert_eq!(first.sale_id, 1);
-
-        // Fehler beim Schreiben der Positionen erzwingen.
-        {
-            let conn = Connection::open(&db.path).unwrap();
-            conn.execute_batch(
-                "CREATE TRIGGER fail_sale_lines BEFORE INSERT ON sale_lines \
-                 BEGIN SELECT RAISE(ABORT, 'simulierter Schreibfehler'); END;",
-            )
-            .unwrap();
-        }
-
-        let failed = store.save_demo_sale(sample_request("req-atomic"));
-        assert!(failed.is_err());
-
-        // Der Verkaufskopf darf nicht ohne Positionen zurückbleiben.
-        {
-            let conn = Connection::open(&db.path).unwrap();
-            let sales: i64 = conn
-                .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
-                .unwrap();
-            let lines: i64 = conn
-                .query_row("SELECT COUNT(*) FROM sale_lines", [], |r| r.get(0))
-                .unwrap();
-            assert_eq!(sales, 1);
-            assert_eq!(lines, 2);
-
-            conn.execute_batch("DROP TRIGGER fail_sale_lines;").unwrap();
-        }
-
-        // Nach Behebung des Fehlers gelingt derselbe Request ohne Duplikat.
-        let retried = store.save_demo_sale(sample_request("req-atomic")).unwrap();
-        assert_eq!(retried.sale_id, 2);
-        assert_eq!(retried.total_cents, sample_total());
-
-        let again = store.save_demo_sale(sample_request("req-atomic")).unwrap();
-        assert_eq!(again, retried);
-
-        let conn = Connection::open(&db.path).unwrap();
-        let sales: i64 = conn
-            .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(sales, 2);
-    }
-
-    #[test]
-    fn sales_survive_close_and_reopen() {
-        let db = TempDb::new("reopen");
-
-        let saved_first = {
-            let store = Store::open(&db.path).unwrap();
-            let first = store
-                .save_demo_sale(sample_request("req-persist-1"))
-                .unwrap();
-            let second_req = payable_request(
-                "req-persist-2",
-                vec![product_line("leberkaes-semmel", "l1", 3)],
-            );
-            let second = store.save_demo_sale(second_req).unwrap();
-            assert_eq!(first.sale_id, 1);
-            assert_eq!(second.sale_id, 2);
-            first
-        };
-
-        let store = Store::open(&db.path).unwrap();
-        let replay = store
-            .save_demo_sale(sample_request("req-persist-1"))
-            .unwrap();
-        assert_eq!(replay, saved_first);
-
-        // Abweichende Daten auch nach Neustart abgelehnt.
-        let mut changed = payable_request(
-            "req-persist-2",
-            vec![product_line("leberkaes-semmel", "l1", 4)],
-        );
-        changed.note = "geändert".into();
-        assert!(store.save_demo_sale(changed).is_err());
-
-        let conn = Connection::open(&db.path).unwrap();
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(count, 2);
-        let payments: i64 = conn
-            .query_row("SELECT COUNT(*) FROM payments", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(payments, 2);
-        let vat_rows: i64 = conn
-            .query_row("SELECT COUNT(*) FROM sale_vat", [], |r| r.get(0))
-            .unwrap();
-        assert!(vat_rows >= 1);
-    }
-
-    #[test]
-    fn open_creates_missing_parent_directories() {
-        let db = TempDb::new("nested");
-        let nested_dir = db.path.with_extension("dir").join("sub");
-        let nested_path = nested_dir.join("kasse.sqlite3");
-
-        let store = Store::open(&nested_path).unwrap();
-        let result = store.save_demo_sale(sample_request("req-nested")).unwrap();
-        assert_eq!(result.total_cents, sample_total());
-
-        let _ = fs::remove_dir_all(db.path.with_extension("dir"));
-    }
-
-    #[test]
-    fn migrates_phase_one_database_losslessly_and_idempotently() {
-        let db = TempDb::new("migration");
-        let food = catalog::product("kaesekrainer").unwrap();
-        let drink = catalog::product("radler").unwrap();
-        let legacy_total = food.unit_price_cents * 2 + drink.unit_price_cents;
-        {
-            let conn = Connection::open(&db.path).unwrap();
-            conn.execute_batch(MIGRATION_0001).unwrap();
-            conn.execute(
-                "INSERT INTO sales (request_id, created_at, is_demo_bar_sale, total_cents) \
-                 VALUES ('legacy-req', '2026-01-01T10:00:00.000Z', 1, ?1)",
-                params![legacy_total],
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO sale_lines \
-                 (sale_id, line_index, product_id, name, unit_price_cents, quantity, line_total_cents) \
-                 VALUES (1, 0, ?1, ?2, ?3, 2, ?4)",
-                params![
-                    food.product_id,
-                    food.name,
-                    food.unit_price_cents,
-                    food.unit_price_cents * 2
-                ],
-            )
-            .unwrap();
-            conn.execute(
-                "INSERT INTO sale_lines \
-                 (sale_id, line_index, product_id, name, unit_price_cents, quantity, line_total_cents) \
-                 VALUES (1, 1, ?1, ?2, ?3, 1, ?3)",
-                params![drink.product_id, drink.name, drink.unit_price_cents],
-            )
-            .unwrap();
-        }
-        let store = Store::open(&db.path).unwrap();
-        let sales = store.list_sales().unwrap();
-        assert_eq!(sales.len(), 1);
-        assert_eq!(sales[0].request_id, "legacy-req");
-        assert_eq!(sales[0].total_cents, legacy_total);
-        assert_eq!(sales[0].lines.len(), 2);
-        assert_eq!(sales[0].lines[0].line_id, "legacy-0");
-        assert_eq!(sales[0].payments.len(), 1);
-        assert_eq!(sales[0].payments[0].method, PaymentMethod::Cash);
-        assert_eq!(sales[0].payments[0].amount_cents, legacy_total);
-        assert_eq!(
-            sales[0]
-                .vat_breakdown
-                .iter()
-                .map(|row| row.gross_cents)
-                .sum::<i64>(),
-            legacy_total
-        );
-        assert_eq!(sales[0].vat_breakdown.len(), 2);
-        drop(store);
-
-        // Wiederholtes Öffnen darf weder Daten noch Zahlungen duplizieren.
-        let store = Store::open(&db.path).unwrap();
-        let sales = store.list_sales().unwrap();
-        assert_eq!(sales.len(), 1);
-        assert_eq!(sales[0].payments.len(), 1);
-        // Neuer Verkauf setzt die Autoincrement-Reihenfolge fort.
-        let next = store
-            .save_demo_sale(sample_request("after-migration"))
-            .unwrap();
-        assert!(next.sale_id > 1);
-        // Alter Journalrequest wird mit der migrierten Buchung abgeglichen.
-        let legacy_json = serde_json::json!({
-            "requestId": "legacy-req",
-            "lines": [
-                {
-                    "productId": food.product_id,
-                    "name": food.name,
-                    "unitPriceCents": food.unit_price_cents,
-                    "quantity": 2
-                },
-                {
-                    "productId": drink.product_id,
-                    "name": drink.name,
-                    "unitPriceCents": drink.unit_price_cents,
-                    "quantity": 1
-                }
-            ]
-        });
-        let legacy = parse_journal_request(&legacy_json.to_string()).unwrap();
-        let result = store.status(&legacy).unwrap().unwrap();
-        assert_eq!(result.sale_id, 1);
-        assert_eq!(result.total_cents, legacy_total);
-        assert_eq!(result.change_cents, 0);
-    }
-
-    #[test]
-    fn parks_multiple_named_orders_and_resumes_after_restart() {
-        let db = TempDb::new("parked");
-        let extra_product = catalog::product("bosna").unwrap();
-        let mut extra_line = SaleLine {
-            product_id: extra_product.product_id,
-            name: extra_product.name,
-            unit_price_cents: extra_product.unit_price_cents,
-            quantity: 1,
-            line_id: "bosna-1".into(),
-            extras: Vec::new(),
-            note: "mit extra scharf".into(),
-            vat_rate: extra_product.vat_rate,
-        };
-        // Ein konfiguriertes Extra verwenden, falls der Katalog eines enthält.
-        if let Some(extra) = extra_product.extras.first() {
-            extra_line.extras.push(extra.clone());
-        }
-        let first = ParkedOrder {
-            id: "park-1".into(),
-            name: "Tisch Fenster".into(),
-            lines: vec![product_line("kaesekrainer", "k1", 2)],
-            note: "ohne Senf".into(),
-            discount_cents: 50,
-        };
-        let second = ParkedOrder {
-            id: "park-2".into(),
-            name: "Mitnahme".into(),
-            lines: vec![extra_line.clone()],
-            note: String::new(),
-            discount_cents: 0,
-        };
-        {
-            let store = Store::open(&db.path).unwrap();
-            store.park_order(&first).unwrap();
-            store.park_order(&second).unwrap();
-            // Laden löscht nicht.
-            assert_eq!(
-                store.get_parked_order("park-1").unwrap(),
-                Some(first.clone())
-            );
-            assert_eq!(store.list_parked_orders().unwrap().len(), 2);
-        }
-
-        let store = Store::open(&db.path).unwrap();
-        assert_eq!(store.list_parked_orders().unwrap().len(), 2);
-        let loaded = store.get_parked_order("park-2").unwrap().unwrap();
-        assert_eq!(loaded, second);
-        assert_eq!(loaded.lines[0].note, "mit extra scharf");
-        assert_eq!(loaded.lines[0].extras, extra_line.extras);
-
-        // Aktualisierung derselben Park-ID ersetzt die Details.
-        let mut updated = first.clone();
-        updated.name = "Tisch Fenster neu".into();
-        updated.note = "mit Ketchup".into();
-        updated.lines[0].quantity = 3;
-        store.park_order(&updated).unwrap();
-        assert_eq!(store.get_parked_order("park-1").unwrap().unwrap(), updated);
-        assert_eq!(store.list_parked_orders().unwrap().len(), 2);
-
-        // Verkauf mit Park-ID entfernt sie erst mit erfolgreichem Verkauf.
-        let total = (updated.lines[0].unit_price_cents * updated.lines[0].quantity)
-            - updated.discount_cents;
-        let mut req = request("sale-from-park", updated.lines.clone());
-        req.note = updated.note.clone();
-        req.discount_cents = updated.discount_cents;
-        req.parked_order_id = Some("park-1".into());
-        req.payments = vec![cash(total, total)];
-
-        // Fehlerhafte Zahlung lässt die Parkbestellung bestehen.
-        let mut broken = req.clone();
-        broken.request_id = "sale-from-park-bad".into();
-        broken.payments = vec![cash(total - 1, total)];
-        assert!(store.save_demo_sale(broken).is_err());
-        assert!(store.get_parked_order("park-1").unwrap().is_some());
-
-        let sold = store.save_demo_sale(req.clone()).unwrap();
-        assert!(store.get_parked_order("park-1").unwrap().is_none());
-        assert_eq!(sold.total_cents, total);
-
-        // Identischer Wiederholungsversuch ist idempotent.
-        assert_eq!(store.save_demo_sale(req).unwrap(), sold);
-
-        // Eine neue Buchung mit derselben Park-ID wird abgelehnt.
-        let mut again = store
-            .get_parked_order("park-2")
-            .unwrap()
-            .map(|order| {
-                let line = &order.lines[0];
-                let total = (line.unit_price_cents
-                    + line
-                        .extras
-                        .iter()
-                        .map(|extra| extra.price_cents)
-                        .sum::<i64>())
-                    * line.quantity
-                    - order.discount_cents;
-                let mut r = request("sale-from-park-2", order.lines.clone());
-                r.note = order.note.clone();
-                r.discount_cents = order.discount_cents;
-                r.parked_order_id = Some("park-2".into());
-                r.payments = vec![cash(total, total)];
-                r
-            })
-            .unwrap();
-        store.save_demo_sale(again.clone()).unwrap();
-        again.request_id = "sale-from-park-2-again".into();
-        again.parked_order_id = Some("park-2".into());
-        assert!(store.save_demo_sale(again).is_err());
-
-        // Auch eine neu angelegte Park-ID mit bereits verkaufter Kennung bleibt gesperrt.
-        let mut repeated = updated;
-        repeated.id = "park-1".into();
-        assert!(store.park_order(&repeated).is_err());
-        assert!(store.get_parked_order("park-1").unwrap().is_none());
-        let mut retry = request("sale-from-park-reused", repeated.lines.clone());
-        retry.note = repeated.note.clone();
-        retry.discount_cents = repeated.discount_cents;
-        retry.parked_order_id = Some("park-1".into());
-        let total = (repeated.lines[0].unit_price_cents * repeated.lines[0].quantity)
-            - repeated.discount_cents;
-        retry.payments = vec![cash(total, total)];
-        assert!(store.save_demo_sale(retry).is_err());
-    }
-
-    #[test]
-    fn mixed_vat_and_discount_remainder_are_cent_accurate() {
-        // Reine Rechenprüfung unabhängig vom aktuellen Kataloginhalt.
-        let lines = vec![
-            SaleLine {
-                product_id: "a".into(),
-                name: "A".into(),
-                unit_price_cents: 100,
-                quantity: 1,
-                line_id: "a".into(),
-                extras: vec![],
-                note: String::new(),
-                vat_rate: 10,
-            },
-            SaleLine {
-                product_id: "b".into(),
-                name: "B".into(),
-                unit_price_cents: 100,
-                quantity: 1,
-                line_id: "b".into(),
-                extras: vec![],
-                note: String::new(),
-                vat_rate: 20,
-            },
-            SaleLine {
-                product_id: "c".into(),
-                name: "C".into(),
-                unit_price_cents: 100,
-                quantity: 1,
-                line_id: "c".into(),
-                extras: vec![],
-                note: String::new(),
-                vat_rate: 20,
-            },
-        ];
-        // 1 Cent Rabatt auf drei gleiche Positionen: Restcent trifft Index 0.
-        let discounts = allocate_discount(&[100, 100, 100], 300, 1).unwrap();
-        assert_eq!(discounts, vec![1, 0, 0]);
-
-        // 2 Cent auf 100/100/100: Restcents treffen Index 0 und 1.
-        let discounts = allocate_discount(&[100, 100, 100], 300, 2).unwrap();
-        assert_eq!(discounts, vec![1, 1, 0]);
-
-        // Unterschiedliche Reste: 5 Cent auf 200/100 (Rest 2/3 vs 1/3).
-        let discounts = allocate_discount(&[200, 100], 300, 5).unwrap();
-        // floor: 3 (Rest 1/3), 1 (Rest 2/3) -> Restcent an Index 1.
-        assert_eq!(discounts, vec![3, 2]);
-
-        // Gemischte Sätze mit Rabatt und kaufmännischer Rundung.
-        let validated = calculate_order(&lines, "Test", 7).unwrap();
-        assert_eq!(
-            validated
-                .lines
-                .iter()
-                .map(|l| l.discount_cents)
-                .sum::<i64>(),
-            7
-        );
-        assert_eq!(validated.total_cents, 293);
-        let by_rate: Vec<(i64, i64, i64, i64)> = validated
-            .vat_breakdown
-            .iter()
-            .map(|row| (row.vat_rate, row.gross_cents, row.net_cents, row.vat_cents))
-            .collect();
-        // Rabatt 7 auf 100/100/100: 3 (Index 0), 2 (Index 1), 2 (Index 2).
-        // 10 %: Brutto 97 -> USt 97*10/110 = 8,818 -> 9, Netto 88.
-        // 20 %: Brutto 196 -> USt 196*20/120 = 32,666 -> 33, Netto 163.
-        assert_eq!(by_rate, vec![(10, 97, 88, 9), (20, 196, 163, 33)]);
-        assert_eq!(contained_vat(100, 10).unwrap(), 9);
-        assert_eq!(contained_vat(100, 20).unwrap(), 17);
-        // Kaufmännische Rundung exakt bei 0,5 Cent: 55 * 10 / 110 = 5,0.
-        assert_eq!(contained_vat(55, 10).unwrap(), 5);
-        // 45 Cent * 10 / 110 = 4,0909 -> 4.
-        assert_eq!(contained_vat(45, 10).unwrap(), 4);
-
-        // End-to-End mit zwei unterschiedlichen Katalogprodukten, sofern der
-        // Katalog gemischte Steuersätze enthält.
-        let db = TempDb::new("mixed-vat");
-        let store = Store::open(&db.path).unwrap();
-        let mut food = product_line("kaesekrainer", "f", 2);
-        let mut drink = product_line("radler", "d", 1);
-        if let Some(extras) = catalog::product("kaesekrainer").map(|p| p.extras) {
-            if let Some(extra) = extras.first() {
-                food.extras.push(extra.clone());
-            }
-        }
-        if let Some(extras) = catalog::product("radler").map(|p| p.extras) {
-            if let Some(extra) = extras.first() {
-                drink.extras.push(extra.clone());
-            }
-        }
-        let gross = (food.unit_price_cents
-            + food.extras.iter().map(|e| e.price_cents).sum::<i64>())
-            * food.quantity
-            + (drink.unit_price_cents + drink.extras.iter().map(|e| e.price_cents).sum::<i64>())
-                * drink.quantity;
-        let discount = 7.min(gross - 1);
-        let expected_total = gross - discount;
-        let mut req = request("mixed", vec![food, drink]);
-        req.discount_cents = discount;
-        req.payments = vec![cash(expected_total, expected_total)];
-        let result = store.save_demo_sale(req).unwrap();
-        assert_eq!(result.total_cents, expected_total);
-        let sales = store.list_sales().unwrap();
-        assert_eq!(
-            sales[0]
-                .vat_breakdown
-                .iter()
-                .map(|row| row.gross_cents)
-                .sum::<i64>(),
-            expected_total
-        );
-        assert_eq!(
-            sales[0].lines.iter().map(|l| l.discount_cents).sum::<i64>(),
-            discount
-        );
-    }
-
-    #[test]
-    fn reversal_creates_linked_negative_booking_and_preserves_original() {
-        let db = TempDb::new("reversal");
-        let store = Store::open(&db.path).unwrap();
-        let mut req = payable_request(
-            "sale-1",
-            vec![
-                product_line("kaesekrainer", "l1", 2),
-                product_line("radler", "l2", 1),
-            ],
-        );
-        let gross: i64 = req
-            .lines
-            .iter()
-            .map(|l| l.unit_price_cents * l.quantity)
-            .sum();
-        let discount = 50;
-        let total = gross - discount;
-        req.discount_cents = discount;
-        req.note = "mit alles".into();
-        req.lines[0].note = "gut".into();
-        let cash_part = total / 2;
-        let card_part = total - cash_part;
-        req.payments = vec![cash(cash_part, cash_part + 300), card(card_part)];
-        let sale = store.save_demo_sale(req.clone()).unwrap();
-        assert_eq!(sale.total_cents, total);
-        assert_eq!(sale.change_cents, 300);
-
-        let before = store.list_sales().unwrap();
-        let original = &before[0];
-
-        let reverse_request = ReverseSaleRequest {
-            request_id: "rev-1".into(),
-            sale_id: sale.sale_id,
-            reason: "Kunde hat reklamiert".into(),
-        };
-        let reversal = store.reverse_sale(&reverse_request).unwrap();
-        assert_eq!(reversal.sale_id, sale.sale_id + 1);
-        assert_eq!(reversal.total_cents, -total);
-        assert_eq!(reversal.change_cents, -300);
-
-        let after = store.list_sales().unwrap();
-        assert_eq!(after.len(), 2);
-        let original_after = &after[0];
-        assert_eq!(original_after.total_cents, original.total_cents);
-        assert_eq!(original_after.lines, original.lines);
-        assert_eq!(original_after.payments, original.payments);
-        assert_eq!(original_after.vat_breakdown, original.vat_breakdown);
-        assert!(original_after.is_reversed);
-        assert_eq!(original_after.reversed_by_sale_id, Some(reversal.sale_id));
-
-        let storno = &after[1];
-        assert!(storno.is_reversal);
-        assert_eq!(storno.reversal_of_sale_id, Some(sale.sale_id));
-        assert_eq!(
-            storno.reversal_reason.as_deref(),
-            Some("Kunde hat reklamiert")
-        );
-        assert_eq!(storno.total_cents, -total);
-        assert_eq!(storno.discount_cents, -discount);
-        assert_eq!(storno.change_cents, -300);
-        assert!(!storno.is_reversed);
-        assert_eq!(storno.lines.len(), 2);
-        assert!(storno
-            .lines
-            .iter()
-            .all(|l| l.gross_cents < 0 && l.discounted_gross_cents < 0));
-        assert_eq!(
-            storno
-                .lines
-                .iter()
-                .map(|l| l.discounted_gross_cents)
-                .sum::<i64>(),
-            -total
-        );
-        assert_eq!(storno.payments.len(), 2);
-        assert_eq!(storno.payments[0].amount_cents, -cash_part);
-        assert_eq!(storno.payments[0].tendered_cents, -(cash_part + 300));
-        assert_eq!(storno.payments[1].amount_cents, -card_part);
-        assert_eq!(
-            storno
-                .vat_breakdown
-                .iter()
-                .map(|v| v.gross_cents)
-                .sum::<i64>(),
-            -total
-        );
-
-        // Wiederholung mit derselben Buchungs-ID ist idempotent.
-        assert_eq!(store.reverse_sale(&reverse_request).unwrap(), reversal);
-        // Andere Buchungs-ID für denselben Verkauf wird abgelehnt.
-        let second = ReverseSaleRequest {
-            request_id: "rev-2".into(),
-            sale_id: sale.sale_id,
-            reason: "nochmal".into(),
-        };
-        assert!(store.reverse_sale(&second).is_err());
-        // Ein Storno kann nicht storniert werden.
-        let reverse_reversal = ReverseSaleRequest {
-            request_id: "rev-3".into(),
-            sale_id: reversal.sale_id,
-            reason: "falsch".into(),
-        };
-        assert!(store.reverse_sale(&reverse_reversal).is_err());
-        // Fremde Buchungs-ID darf nicht als Storno wiederverwendet werden.
-        let conflicting = ReverseSaleRequest {
-            request_id: "sale-1".into(),
-            sale_id: sale.sale_id,
-            reason: "anderer Grund".into(),
-        };
-        assert!(store.reverse_sale(&conflicting).is_err());
-        // Unbekannter Verkauf und leere Begründung werden abgelehnt.
-        assert!(store
-            .reverse_sale(&ReverseSaleRequest {
-                request_id: "rev-unknown".into(),
-                sale_id: 999,
-                reason: "test".into(),
-            })
-            .is_err());
-        assert!(store
-            .reverse_sale(&ReverseSaleRequest {
-                request_id: "rev-empty".into(),
-                sale_id: sale.sale_id,
-                reason: "   ".into(),
-            })
-            .is_err());
-
-        // Genau zwei Verkäufe (Original + Storno) bleiben gespeichert.
-        let conn = Connection::open(&db.path).unwrap();
-        let count: i64 = conn
-            .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
-            .unwrap();
-        assert_eq!(count, 2);
-    }
-}
+#[path = "store_tests.rs"]
+mod tests;

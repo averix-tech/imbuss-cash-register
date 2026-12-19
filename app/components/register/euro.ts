@@ -1,7 +1,16 @@
-/** Parst eine Euro-Eingabe mit Komma oder Punkt in ganzzahlige Cent. */
+/**
+ * Parst eine Euro-Eingabe mit Komma oder Punkt in ganzzahlige Cent.
+ * Nur äußere Leerzeichen werden entfernt; sämtliche Binnenleerzeichen
+ * (auch geschützte Leerzeichen) und Steuer-/Formatzeichen werden abgelehnt.
+ */
 export function parseEuroToCents(input: string): number | null {
-  let normalized = input.trim().replace(/\s+/g, '').replace(',', '.')
-  if (normalized === '' || normalized === '.') return null
+  if (typeof input !== 'string') return null
+  const trimmed = input.trim()
+  if (trimmed === '') return null
+  if (/[\p{White_Space}\p{Z}\p{Cc}\p{Cf}]/u.test(trimmed)) return null
+
+  let normalized = trimmed.replace(',', '.')
+  if (normalized === '.') return null
   if (normalized.startsWith('.')) normalized = `0${normalized}`
   if (!/^\d+(?:\.\d{0,2})?$/.test(normalized)) return null
   const [euroPart = '0', fractionPart = ''] = normalized.split('.')

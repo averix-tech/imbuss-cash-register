@@ -1,0 +1,1916 @@
+//! Regressionstests für Speicher, Migration, Integrität und Erstattungen.
+
+use super::*;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::time::{SystemTime, UNIX_EPOCH};
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDb {
+    path: PathBuf,
+}
+
+impl TempDb {
+    fn new(name: &str) -> TempDb {
+        let nanos = SystemTime::now()
+            .duration_since(UNIX_EPOCH)
+            .unwrap()
+            .as_nanos();
+        let id = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!(
+            "imbuss-store-test-{}-{}-{}-{}.sqlite3",
+            std::process::id(),
+            name,
+            nanos,
+            id
+        ));
+        let _ = fs::remove_file(&path);
+        let _ = fs::remove_file(path.with_extension("sqlite3-wal"));
+        let _ = fs::remove_file(path.with_extension("sqlite3-shm"));
+        TempDb { path }
+    }
+}
+
+impl Drop for TempDb {
+    fn drop(&mut self) {
+        let _ = fs::remove_file(&self.path);
+        let _ = fs::remove_file(self.path.with_extension("sqlite3-wal"));
+        let _ = fs::remove_file(self.path.with_extension("sqlite3-shm"));
+    }
+}
+
+fn product_line(product_id: &str, line_id: &str, quantity: i64) -> SaleLine {
+    let product = catalog::product(product_id).expect("Testprodukt fehlt im Katalog");
+    SaleLine {
+        product_id: product.product_id,
+        name: product.name,
+        unit_price_cents: product.unit_price_cents,
+        quantity,
+        line_id: line_id.to_string(),
+        extras: Vec::new(),
+        note: String::new(),
+        vat_rate: product.vat_rate,
+    }
+}
+
+fn cash(amount_cents: i64, tendered_cents: i64) -> Payment {
+    Payment {
+        method: PaymentMethod::Cash,
+        amount_cents,
+        tendered_cents,
+        confirmed: true,
+    }
+}
+
+fn card(amount_cents: i64) -> Payment {
+    Payment {
+        method: PaymentMethod::Card,
+        amount_cents,
+        tendered_cents: amount_cents,
+        confirmed: true,
+    }
+}
+
+fn request(request_id: &str, lines: Vec<SaleLine>) -> SaleRequest {
+    SaleRequest {
+        request_id: request_id.to_string(),
+        lines,
+        note: String::new(),
+        discount_cents: 0,
+        payments: Vec::new(),
+        parked_order_id: None,
+    }
+}
+
+fn payable_request(request_id: &str, lines: Vec<SaleLine>) -> SaleRequest {
+    let total: i64 = lines
+        .iter()
+        .map(|line| {
+            (line.unit_price_cents + line.extras.iter().map(|e| e.price_cents).sum::<i64>())
+                * line.quantity
+        })
+        .sum();
+    let mut request = request(request_id, lines);
+    request.payments = vec![cash(total, total)];
+    request
+}
+
+fn sample_request(request_id: &str) -> SaleRequest {
+    payable_request(
+        request_id,
+        vec![
+            product_line("kaesekrainer", "l1", 2),
+            product_line("radler", "l2", 1),
+        ],
+    )
+}
+
+fn sample_total() -> i64 {
+    let p1 = catalog::product("kaesekrainer").unwrap();
+    let p2 = catalog::product("radler").unwrap();
+    p1.unit_price_cents * 2 + p2.unit_price_cents
+}
+
+#[test]
+fn store_is_send_and_sync() {
+    fn assert_send_sync<T: Send + Sync>() {}
+    assert_send_sync::<Store>();
+}
+
+#[test]
+fn dto_serializes_in_camel_case() {
+    let req = sample_request("req-json");
+    let json = serde_json::to_string(&req).unwrap();
+    assert!(json.contains("\"requestId\":\"req-json\""));
+    assert!(json.contains("\"unitPriceCents\":"));
+    assert!(json.contains("\"productId\":\"kaesekrainer\""));
+    assert!(json.contains("\"lineId\":\"l1\""));
+    assert!(json.contains("\"discountCents\":0"));
+    assert!(json.contains("\"method\":\"cash\""));
+
+    let parked = ParkedOrder {
+        id: "p1".into(),
+        name: "Tisch 1".into(),
+        lines: vec![product_line("bosna", "b1", 1)],
+        note: "ohne Zwiebel".into(),
+        discount_cents: 0,
+    };
+    let parked_json = serde_json::to_string(&parked).unwrap();
+    assert!(parked_json.contains("\"name\":\"Tisch 1\""));
+    assert!(parked_json.contains("\"discountCents\":0"));
+
+    let draft = OrderDraft {
+        lines: parked.lines.clone(),
+        note: "Notiz".into(),
+        discount_cents: 10,
+    };
+    let draft_json = serde_json::to_string(&draft).unwrap();
+    assert!(draft_json.contains("\"discountCents\":10"));
+
+    let result = SaleResult {
+        request_id: "req".into(),
+        sale_id: 7,
+        total_cents: 300,
+        change_cents: 50,
+    };
+    assert_eq!(
+        serde_json::to_string(&result).unwrap(),
+        r#"{"requestId":"req","saleId":7,"totalCents":300,"changeCents":50}"#
+    );
+}
+
+#[test]
+fn saves_sale_with_cash_change_and_vat_breakdown() {
+    let db = TempDb::new("total");
+    let store = Store::open(&db.path).unwrap();
+
+    let mut req = sample_request("req-1");
+    let total = req.payments[0].amount_cents;
+    req.payments = vec![cash(total, total + 200)];
+    let result = store.save_demo_sale(req).unwrap();
+    assert_eq!(result.sale_id, 1);
+    assert_eq!(result.total_cents, sample_total());
+    assert_eq!(result.change_cents, 200);
+
+    let conn = Connection::open(&db.path).unwrap();
+    let (total, is_demo, created_at, lines): (i64, i64, String, i64) = conn
+        .query_row(
+            "SELECT total_cents, is_demo_bar_sale, created_at, \
+             (SELECT COUNT(*) FROM sale_lines WHERE sale_id = sales.id) FROM sales WHERE id = 1",
+            [],
+            |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(total, sample_total());
+    assert_eq!(is_demo, 1);
+    assert!(!created_at.is_empty());
+    assert_eq!(lines, 2);
+
+    let line_sum: i64 = conn
+        .query_row(
+            "SELECT SUM(discounted_gross_cents) FROM sale_lines WHERE sale_id = 1",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(line_sum, sample_total());
+    let payment: (String, i64, i64, i64) = conn
+        .query_row(
+            "SELECT method, amount_cents, tendered_cents, change_cents FROM payments WHERE sale_id = 1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
+        )
+        .unwrap();
+    assert_eq!(
+        payment,
+        ("cash".into(), sample_total(), sample_total() + 200, 200)
+    );
+}
+
+#[test]
+fn rejects_empty_and_invalid_requests() {
+    let db = TempDb::new("invalid");
+    let store = Store::open(&db.path).unwrap();
+
+    assert!(store
+        .save_demo_sale(request("", vec![product_line("bosna", "a", 1)]))
+        .is_err());
+    assert!(store
+        .save_demo_sale(request("   ", vec![product_line("bosna", "a", 1)]))
+        .is_err());
+    assert!(store.save_demo_sale(request("req", vec![])).is_err());
+
+    let mut bad_line = product_line("bosna", "a", 1);
+    bad_line.line_id = "".into();
+    assert!(store
+        .save_demo_sale(request("req", vec![bad_line]))
+        .is_err());
+
+    let mut duplicate_line_id = product_line("bosna", "a", 1);
+    duplicate_line_id.product_id = "bosna".into();
+    let mut second = product_line("bosna", "a", 1);
+    second.product_id = "bosna".into();
+    assert!(store
+        .save_demo_sale(request("req", vec![duplicate_line_id, second]))
+        .is_err());
+
+    let mut bad_catalog = product_line("bosna", "a", 1);
+    bad_catalog.unit_price_cents += 1;
+    assert!(store
+        .save_demo_sale(request("req", vec![bad_catalog]))
+        .is_err());
+
+    let mut bad_extra = product_line("bosna", "a", 1);
+    bad_extra.extras.push(LineExtra {
+        id: "nicht-erlaubt".into(),
+        name: "Nicht erlaubt".into(),
+        price_cents: 100,
+    });
+    assert!(store
+        .save_demo_sale(request("req", vec![bad_extra]))
+        .is_err());
+
+    let mut bad_vat = product_line("bosna", "a", 1);
+    bad_vat.vat_rate += 1;
+    assert!(store.save_demo_sale(request("req", vec![bad_vat])).is_err());
+
+    // Ohne Zahlung ist ein neuer Verkauf ungültig.
+    assert!(store
+        .save_demo_sale(request("req", vec![product_line("bosna", "a", 1)]))
+        .is_err());
+
+    let mut zero_qty = product_line("bosna", "a", 1);
+    zero_qty.quantity = 0;
+    assert!(store
+        .save_demo_sale(request("req", vec![zero_qty]))
+        .is_err());
+
+    let mut negative_qty = product_line("bosna", "a", 1);
+    negative_qty.quantity = -2;
+    assert!(store
+        .save_demo_sale(request("req", vec![negative_qty]))
+        .is_err());
+
+    // Überlauf der Positions- und Gesamtsumme.
+    let mut expensive = product_line("bosna", "a", MAX_QUANTITY);
+    expensive.unit_price_cents = i64::MAX / 2;
+    assert!(store
+        .save_demo_sale(request("overflow-line", vec![expensive]))
+        .is_err());
+    let huge1 = SaleLine {
+        product_id: "bosna".into(),
+        name: "Bosna".into(),
+        unit_price_cents: i64::MAX / 2,
+        quantity: 1,
+        line_id: "a".into(),
+        extras: vec![],
+        note: String::new(),
+        vat_rate: 200,
+    };
+    let mut huge2 = huge1.clone();
+    huge2.line_id = "b".into();
+    assert!(store
+        .save_demo_sale(request("overflow-total", vec![huge1, huge2]))
+        .is_err());
+
+    // Zu lange oder mit Leerzeichen umgebene Kennungen.
+    assert!(store
+        .save_demo_sale(request(
+            &"x".repeat(MAX_REQUEST_ID_LEN + 1),
+            vec![product_line("bosna", "a", 1)]
+        ))
+        .is_err());
+    assert!(store
+        .save_demo_sale(request(" req ", vec![product_line("bosna", "a", 1)]))
+        .is_err());
+
+    // Nichts davon darf gespeichert worden sein.
+    let conn = Connection::open(&db.path).unwrap();
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+}
+
+#[test]
+fn validates_discount_and_payments_strictly() {
+    let db = TempDb::new("payments");
+    let store = Store::open(&db.path).unwrap();
+
+    let mut base = payable_request("req-discount", vec![product_line("bosna", "a", 1)]);
+    let total = base.payments[0].amount_cents;
+
+    let mut too_large = base.clone();
+    too_large.request_id = "discount-too-large".into();
+    too_large.discount_cents = total;
+    too_large.payments = vec![cash(0, 0)];
+    assert!(store.save_demo_sale(too_large).is_err());
+
+    let mut negative_discount = base.clone();
+    negative_discount.request_id = "discount-negative".into();
+    negative_discount.discount_cents = -1;
+    assert!(store.save_demo_sale(negative_discount).is_err());
+
+    let invalid_payments = vec![
+        ("no-payment", vec![]),
+        (
+            "card-unconfirmed",
+            vec![Payment {
+                method: PaymentMethod::Card,
+                amount_cents: total,
+                tendered_cents: total,
+                confirmed: false,
+            }],
+        ),
+        (
+            "card-tendered-too-high",
+            vec![Payment {
+                method: PaymentMethod::Card,
+                amount_cents: total,
+                tendered_cents: total + 1,
+                confirmed: true,
+            }],
+        ),
+        ("cash-under-tendered", vec![cash(total, total - 1)]),
+        ("zero-amount", vec![cash(0, 100)]),
+        ("negative-amount", vec![cash(-1, 100)]),
+        ("sum-too-high", vec![cash(total + 1, total + 1)]),
+        ("sum-too-low", vec![cash(total - 1, total)]),
+        (
+            "two-cash",
+            vec![cash(total / 2, total), cash(total - total / 2, total)],
+        ),
+        ("two-card", vec![card(total / 2), card(total - total / 2)]),
+    ];
+    for (id, payments) in invalid_payments {
+        let mut req = base.clone();
+        req.request_id = id.into();
+        req.payments = payments;
+        assert!(store.save_demo_sale(req).is_err(), "{id}");
+    }
+    let conn = Connection::open(&db.path).unwrap();
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 0);
+
+    // Splitzahlung: Baranteil plus bestätigter Kartenanteil.
+    let mut split = base.clone();
+    split.request_id = "split".into();
+    let cash_part = total / 2;
+    let card_part = total - cash_part;
+    split.payments = vec![cash(cash_part, cash_part + 150), card(card_part)];
+    let result = store.save_demo_sale(split).unwrap();
+    assert_eq!(result.total_cents, total);
+    assert_eq!(result.change_cents, 150);
+    let sales = store.list_sales().unwrap();
+    assert_eq!(sales.len(), 1);
+    assert_eq!(sales[0].payments.len(), 2);
+    assert_eq!(sales[0].payments[0].method, PaymentMethod::Cash);
+    assert_eq!(sales[0].payments[1].method, PaymentMethod::Card);
+    assert_eq!(sales[0].change_cents, 150);
+
+    // Eine reine bestätigte Kartenzahlung ist ebenfalls gültig.
+    base.request_id = "card-only".into();
+    base.payments = vec![card(total)];
+    let card_sale = store.save_demo_sale(base).unwrap();
+    assert_eq!(card_sale.change_cents, 0);
+}
+
+#[test]
+fn duplicate_request_is_idempotent_and_conflicts_are_rejected() {
+    let db = TempDb::new("duplicate");
+    let store = Store::open(&db.path).unwrap();
+
+    let first = store.save_demo_sale(sample_request("req-dup")).unwrap();
+    let second = store.save_demo_sale(sample_request("req-dup")).unwrap();
+    assert_eq!(first, second);
+
+    // Abweichende Positionen mit identischer request_id.
+    let other_lines = payable_request("req-dup", vec![product_line("kaesekrainer", "l1", 1)]);
+    let error = store.save_demo_sale(other_lines).unwrap_err();
+    assert!(error.contains("anderen Bestellung") || error.contains("Zahlungssumme"));
+    let malicious = sample_request("id\ngefälschter Eintrag");
+    let error = store.save_demo_sale(malicious).unwrap_err();
+    if !error.contains("Buchungs-ID") {
+        assert!(!error.contains("gefälschter"));
+    }
+
+    // Abweichende Zahlungsart/Wechselgeld bei gleicher Bestellung.
+    let mut other_payment = sample_request("req-dup");
+    let total = other_payment.payments[0].amount_cents;
+    other_payment.payments = vec![card(total)];
+    assert!(store.save_demo_sale(other_payment).is_err());
+
+    // Abweichende Notiz.
+    let mut other_note = sample_request("req-dup");
+    other_note.note = "anders".into();
+    assert!(store.save_demo_sale(other_note).is_err());
+
+    // Abweichender Name.
+    let mut other_name = sample_request("req-dup");
+    other_name.lines[0].name = "Käsekrainer Spezial".into();
+    assert!(store.save_demo_sale(other_name).is_err());
+
+    // Nur ein Verkauf und zwei Positionen wurden gespeichert.
+    let conn = Connection::open(&db.path).unwrap();
+    let sales: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    let lines: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sale_lines", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sales, 1);
+    assert_eq!(lines, 2);
+}
+
+#[test]
+fn failed_save_is_atomic_and_can_be_retried() {
+    let db = TempDb::new("atomic");
+    let store = Store::open(&db.path).unwrap();
+
+    let first = store.save_demo_sale(sample_request("req-first")).unwrap();
+    assert_eq!(first.sale_id, 1);
+
+    // Fehler beim Schreiben der Positionen erzwingen.
+    {
+        let conn = Connection::open(&db.path).unwrap();
+        conn.execute_batch(
+            "CREATE TRIGGER fail_sale_lines BEFORE INSERT ON sale_lines \
+             BEGIN SELECT RAISE(ABORT, 'simulierter Schreibfehler'); END;",
+        )
+        .unwrap();
+    }
+
+    let failed = store.save_demo_sale(sample_request("req-atomic"));
+    assert!(failed.is_err());
+
+    // Der Verkaufskopf darf nicht ohne Positionen zurückbleiben.
+    {
+        let conn = Connection::open(&db.path).unwrap();
+        let sales: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+            .unwrap();
+        let lines: i64 = conn
+            .query_row("SELECT COUNT(*) FROM sale_lines", [], |r| r.get(0))
+            .unwrap();
+        assert_eq!(sales, 1);
+        assert_eq!(lines, 2);
+
+        conn.execute_batch("DROP TRIGGER fail_sale_lines;").unwrap();
+    }
+
+    // Nach Behebung des Fehlers gelingt derselbe Request ohne Duplikat.
+    let retried = store.save_demo_sale(sample_request("req-atomic")).unwrap();
+    assert_eq!(retried.sale_id, 2);
+    assert_eq!(retried.total_cents, sample_total());
+
+    let again = store.save_demo_sale(sample_request("req-atomic")).unwrap();
+    assert_eq!(again, retried);
+
+    let conn = Connection::open(&db.path).unwrap();
+    let sales: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(sales, 2);
+}
+
+#[test]
+fn sales_survive_close_and_reopen() {
+    let db = TempDb::new("reopen");
+
+    let saved_first = {
+        let store = Store::open(&db.path).unwrap();
+        let first = store
+            .save_demo_sale(sample_request("req-persist-1"))
+            .unwrap();
+        let second_req = payable_request(
+            "req-persist-2",
+            vec![product_line("leberkaes-semmel", "l1", 3)],
+        );
+        let second = store.save_demo_sale(second_req).unwrap();
+        assert_eq!(first.sale_id, 1);
+        assert_eq!(second.sale_id, 2);
+        first
+    };
+
+    let store = Store::open(&db.path).unwrap();
+    let replay = store
+        .save_demo_sale(sample_request("req-persist-1"))
+        .unwrap();
+    assert_eq!(replay, saved_first);
+
+    // Abweichende Daten auch nach Neustart abgelehnt.
+    let mut changed = payable_request(
+        "req-persist-2",
+        vec![product_line("leberkaes-semmel", "l1", 4)],
+    );
+    changed.note = "geändert".into();
+    assert!(store.save_demo_sale(changed).is_err());
+
+    let conn = Connection::open(&db.path).unwrap();
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 2);
+    let payments: i64 = conn
+        .query_row("SELECT COUNT(*) FROM payments", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(payments, 2);
+    let vat_rows: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sale_vat", [], |r| r.get(0))
+        .unwrap();
+    assert!(vat_rows >= 1);
+}
+
+#[test]
+fn open_creates_missing_parent_directories() {
+    let db = TempDb::new("nested");
+    let nested_dir = db.path.with_extension("dir").join("sub");
+    let nested_path = nested_dir.join("kasse.sqlite3");
+
+    let store = Store::open(&nested_path).unwrap();
+    let result = store.save_demo_sale(sample_request("req-nested")).unwrap();
+    assert_eq!(result.total_cents, sample_total());
+
+    let _ = fs::remove_dir_all(db.path.with_extension("dir"));
+}
+
+#[test]
+fn migrates_phase_one_database_losslessly_and_idempotently() {
+    let db = TempDb::new("migration");
+    let food = catalog::product("kaesekrainer").unwrap();
+    let drink = catalog::product("radler").unwrap();
+    let legacy_total = food.unit_price_cents * 2 + drink.unit_price_cents;
+    {
+        let conn = Connection::open(&db.path).unwrap();
+        conn.execute_batch(MIGRATION_0001).unwrap();
+        conn.execute(
+            "INSERT INTO sales (request_id, created_at, is_demo_bar_sale, total_cents) \
+             VALUES ('legacy-req', '2026-01-01T10:00:00.000Z', 1, ?1)",
+            params![legacy_total],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sale_lines \
+             (sale_id, line_index, product_id, name, unit_price_cents, quantity, line_total_cents) \
+             VALUES (1, 0, ?1, ?2, ?3, 2, ?4)",
+            params![
+                food.product_id,
+                food.name,
+                food.unit_price_cents,
+                food.unit_price_cents * 2
+            ],
+        )
+        .unwrap();
+        conn.execute(
+            "INSERT INTO sale_lines \
+             (sale_id, line_index, product_id, name, unit_price_cents, quantity, line_total_cents) \
+             VALUES (1, 1, ?1, ?2, ?3, 1, ?3)",
+            params![drink.product_id, drink.name, drink.unit_price_cents],
+        )
+        .unwrap();
+    }
+    let store = Store::open(&db.path).unwrap();
+    let sales = store.list_sales().unwrap();
+    assert_eq!(sales.len(), 1);
+    assert_eq!(sales[0].request_id, "legacy-req");
+    assert_eq!(sales[0].total_cents, legacy_total);
+    assert_eq!(sales[0].lines.len(), 2);
+    assert_eq!(sales[0].lines[0].line_id, "legacy-0");
+    assert_eq!(sales[0].payments.len(), 1);
+    assert_eq!(sales[0].payments[0].method, PaymentMethod::Cash);
+    assert_eq!(sales[0].payments[0].amount_cents, legacy_total);
+    assert_eq!(
+        sales[0]
+            .vat_breakdown
+            .iter()
+            .map(|row| row.gross_cents)
+            .sum::<i64>(),
+        legacy_total
+    );
+    assert_eq!(sales[0].vat_breakdown.len(), 2);
+    drop(store);
+
+    // Wiederholtes Öffnen darf weder Daten noch Zahlungen duplizieren.
+    let store = Store::open(&db.path).unwrap();
+    let sales = store.list_sales().unwrap();
+    assert_eq!(sales.len(), 1);
+    assert_eq!(sales[0].payments.len(), 1);
+    // Neuer Verkauf setzt die Autoincrement-Reihenfolge fort.
+    let next = store
+        .save_demo_sale(sample_request("after-migration"))
+        .unwrap();
+    assert!(next.sale_id > 1);
+    // Alter Journalrequest wird mit der migrierten Buchung abgeglichen.
+    let legacy_json = serde_json::json!({
+        "requestId": "legacy-req",
+        "lines": [
+            {
+                "productId": food.product_id,
+                "name": food.name,
+                "unitPriceCents": food.unit_price_cents,
+                "quantity": 2
+            },
+            {
+                "productId": drink.product_id,
+                "name": drink.name,
+                "unitPriceCents": drink.unit_price_cents,
+                "quantity": 1
+            }
+        ]
+    });
+    let legacy = parse_journal_request(&legacy_json.to_string()).unwrap();
+    let result = store.status(&legacy).unwrap().unwrap();
+    assert_eq!(result.sale_id, 1);
+    assert_eq!(result.total_cents, legacy_total);
+    assert_eq!(result.change_cents, 0);
+}
+
+#[test]
+fn parks_multiple_named_orders_and_resumes_after_restart() {
+    let db = TempDb::new("parked");
+    let extra_product = catalog::product("bosna").unwrap();
+    let mut extra_line = SaleLine {
+        product_id: extra_product.product_id,
+        name: extra_product.name,
+        unit_price_cents: extra_product.unit_price_cents,
+        quantity: 1,
+        line_id: "bosna-1".into(),
+        extras: Vec::new(),
+        note: "mit extra scharf".into(),
+        vat_rate: extra_product.vat_rate,
+    };
+    // Ein konfiguriertes Extra verwenden, falls der Katalog eines enthält.
+    if let Some(extra) = extra_product.extras.first() {
+        extra_line.extras.push(extra.clone());
+    }
+    let first = ParkedOrder {
+        id: "park-1".into(),
+        name: "Tisch Fenster".into(),
+        lines: vec![product_line("kaesekrainer", "k1", 2)],
+        note: "ohne Senf".into(),
+        discount_cents: 50,
+    };
+    let second = ParkedOrder {
+        id: "park-2".into(),
+        name: "Mitnahme".into(),
+        lines: vec![extra_line.clone()],
+        note: String::new(),
+        discount_cents: 0,
+    };
+    {
+        let store = Store::open(&db.path).unwrap();
+        store.park_order(&first).unwrap();
+        store.park_order(&second).unwrap();
+        // Laden löscht nicht.
+        assert_eq!(
+            store.get_parked_order("park-1").unwrap(),
+            Some(first.clone())
+        );
+        assert_eq!(store.list_parked_orders().unwrap().len(), 2);
+    }
+
+    let store = Store::open(&db.path).unwrap();
+    assert_eq!(store.list_parked_orders().unwrap().len(), 2);
+    let loaded = store.get_parked_order("park-2").unwrap().unwrap();
+    assert_eq!(loaded, second);
+    assert_eq!(loaded.lines[0].note, "mit extra scharf");
+    assert_eq!(loaded.lines[0].extras, extra_line.extras);
+
+    // Aktualisierung derselben Park-ID ersetzt die Details.
+    let mut updated = first.clone();
+    updated.name = "Tisch Fenster neu".into();
+    updated.note = "mit Ketchup".into();
+    updated.lines[0].quantity = 3;
+    store.park_order(&updated).unwrap();
+    assert_eq!(store.get_parked_order("park-1").unwrap().unwrap(), updated);
+    assert_eq!(store.list_parked_orders().unwrap().len(), 2);
+
+    // Verkauf mit Park-ID entfernt sie erst mit erfolgreichem Verkauf.
+    let total =
+        (updated.lines[0].unit_price_cents * updated.lines[0].quantity) - updated.discount_cents;
+    let mut req = request("sale-from-park", updated.lines.clone());
+    req.note = updated.note.clone();
+    req.discount_cents = updated.discount_cents;
+    req.parked_order_id = Some("park-1".into());
+    req.payments = vec![cash(total, total)];
+
+    // Fehlerhafte Zahlung lässt die Parkbestellung bestehen.
+    let mut broken = req.clone();
+    broken.request_id = "sale-from-park-bad".into();
+    broken.payments = vec![cash(total - 1, total)];
+    assert!(store.save_demo_sale(broken).is_err());
+    assert!(store.get_parked_order("park-1").unwrap().is_some());
+
+    let sold = store.save_demo_sale(req.clone()).unwrap();
+    assert!(store.get_parked_order("park-1").unwrap().is_none());
+    assert_eq!(sold.total_cents, total);
+
+    // Identischer Wiederholungsversuch ist idempotent.
+    assert_eq!(store.save_demo_sale(req).unwrap(), sold);
+
+    // Eine neue Buchung mit derselben Park-ID wird abgelehnt.
+    let mut again = store
+        .get_parked_order("park-2")
+        .unwrap()
+        .map(|order| {
+            let line = &order.lines[0];
+            let total = (line.unit_price_cents
+                + line
+                    .extras
+                    .iter()
+                    .map(|extra| extra.price_cents)
+                    .sum::<i64>())
+                * line.quantity
+                - order.discount_cents;
+            let mut r = request("sale-from-park-2", order.lines.clone());
+            r.note = order.note.clone();
+            r.discount_cents = order.discount_cents;
+            r.parked_order_id = Some("park-2".into());
+            r.payments = vec![cash(total, total)];
+            r
+        })
+        .unwrap();
+    store.save_demo_sale(again.clone()).unwrap();
+    again.request_id = "sale-from-park-2-again".into();
+    again.parked_order_id = Some("park-2".into());
+    assert!(store.save_demo_sale(again).is_err());
+
+    // Auch eine neu angelegte Park-ID mit bereits verkaufter Kennung bleibt gesperrt.
+    let mut repeated = updated;
+    repeated.id = "park-1".into();
+    assert!(store.park_order(&repeated).is_err());
+    assert!(store.get_parked_order("park-1").unwrap().is_none());
+    let mut retry = request("sale-from-park-reused", repeated.lines.clone());
+    retry.note = repeated.note.clone();
+    retry.discount_cents = repeated.discount_cents;
+    retry.parked_order_id = Some("park-1".into());
+    let total =
+        (repeated.lines[0].unit_price_cents * repeated.lines[0].quantity) - repeated.discount_cents;
+    retry.payments = vec![cash(total, total)];
+    assert!(store.save_demo_sale(retry).is_err());
+}
+
+#[test]
+fn mixed_vat_and_discount_remainder_are_cent_accurate() {
+    // Reine Rechenprüfung unabhängig vom aktuellen Kataloginhalt.
+    let lines = vec![
+        SaleLine {
+            product_id: "a".into(),
+            name: "A".into(),
+            unit_price_cents: 100,
+            quantity: 1,
+            line_id: "a".into(),
+            extras: vec![],
+            note: String::new(),
+            vat_rate: 100,
+        },
+        SaleLine {
+            product_id: "b".into(),
+            name: "B".into(),
+            unit_price_cents: 100,
+            quantity: 1,
+            line_id: "b".into(),
+            extras: vec![],
+            note: String::new(),
+            vat_rate: 200,
+        },
+        SaleLine {
+            product_id: "c".into(),
+            name: "C".into(),
+            unit_price_cents: 100,
+            quantity: 1,
+            line_id: "c".into(),
+            extras: vec![],
+            note: String::new(),
+            vat_rate: 200,
+        },
+    ];
+    // 1 Cent Rabatt auf drei gleiche Positionen: Restcent trifft Index 0.
+    let discounts = allocate_discount(&[100, 100, 100], 300, 1).unwrap();
+    assert_eq!(discounts, vec![1, 0, 0]);
+
+    // 2 Cent auf 100/100/100: Restcents treffen Index 0 und 1.
+    let discounts = allocate_discount(&[100, 100, 100], 300, 2).unwrap();
+    assert_eq!(discounts, vec![1, 1, 0]);
+
+    // Unterschiedliche Reste: 5 Cent auf 200/100 (Rest 2/3 vs 1/3).
+    let discounts = allocate_discount(&[200, 100], 300, 5).unwrap();
+    // floor: 3 (Rest 1/3), 1 (Rest 2/3) -> Restcent an Index 1.
+    assert_eq!(discounts, vec![3, 2]);
+
+    // Gemischte Sätze mit Rabatt und kaufmännischer Rundung.
+    let validated = calculate_order(&lines, "Test", 7).unwrap();
+    assert_eq!(
+        validated
+            .lines
+            .iter()
+            .map(|l| l.discount_cents)
+            .sum::<i64>(),
+        7
+    );
+    assert_eq!(validated.total_cents, 293);
+    let by_rate: Vec<(i64, i64, i64, i64)> = validated
+        .vat_breakdown
+        .iter()
+        .map(|row| (row.vat_rate, row.gross_cents, row.net_cents, row.vat_cents))
+        .collect();
+    // Rabatt 7 auf 100/100/100: 3 (Index 0), 2 (Index 1), 2 (Index 2).
+    // 10 %: Brutto 97 -> USt 97*10/110 = 8,818 -> 9, Netto 88.
+    // 20 %: Brutto 196 -> USt 196*20/120 = 32,666 -> 33, Netto 163.
+    assert_eq!(by_rate, vec![(100, 97, 88, 9), (200, 196, 163, 33)]);
+    assert_eq!(contained_vat(100, 100).unwrap(), 9);
+    assert_eq!(contained_vat(100, 200).unwrap(), 17);
+    // Kaufmännische Rundung exakt bei 0,5 Cent: 55 * 10 / 110 = 5,0.
+    assert_eq!(contained_vat(55, 100).unwrap(), 5);
+    // 45 Cent * 10 / 110 = 4,0909 -> 4.
+    assert_eq!(contained_vat(45, 100).unwrap(), 4);
+
+    // End-to-End mit zwei unterschiedlichen Katalogprodukten, sofern der
+    // Katalog gemischte Steuersätze enthält.
+    let db = TempDb::new("mixed-vat");
+    let store = Store::open(&db.path).unwrap();
+    let mut food = product_line("kaesekrainer", "f", 2);
+    let mut drink = product_line("radler", "d", 1);
+    if let Some(extras) = catalog::product("kaesekrainer").map(|p| p.extras) {
+        if let Some(extra) = extras.first() {
+            food.extras.push(extra.clone());
+        }
+    }
+    if let Some(extras) = catalog::product("radler").map(|p| p.extras) {
+        if let Some(extra) = extras.first() {
+            drink.extras.push(extra.clone());
+        }
+    }
+    let gross = (food.unit_price_cents + food.extras.iter().map(|e| e.price_cents).sum::<i64>())
+        * food.quantity
+        + (drink.unit_price_cents + drink.extras.iter().map(|e| e.price_cents).sum::<i64>())
+            * drink.quantity;
+    let discount = 7.min(gross - 1);
+    let expected_total = gross - discount;
+    let mut req = request("mixed", vec![food, drink]);
+    req.discount_cents = discount;
+    req.payments = vec![cash(expected_total, expected_total)];
+    let result = store.save_demo_sale(req).unwrap();
+    assert_eq!(result.total_cents, expected_total);
+    let sales = store.list_sales().unwrap();
+    assert_eq!(
+        sales[0]
+            .vat_breakdown
+            .iter()
+            .map(|row| row.gross_cents)
+            .sum::<i64>(),
+        expected_total
+    );
+    assert_eq!(
+        sales[0].lines.iter().map(|l| l.discount_cents).sum::<i64>(),
+        discount
+    );
+}
+
+#[test]
+fn reversal_creates_linked_negative_booking_and_preserves_original() {
+    let db = TempDb::new("reversal");
+    let store = Store::open(&db.path).unwrap();
+    let mut req = payable_request(
+        "sale-1",
+        vec![
+            product_line("kaesekrainer", "l1", 2),
+            product_line("radler", "l2", 1),
+        ],
+    );
+    let gross: i64 = req
+        .lines
+        .iter()
+        .map(|l| l.unit_price_cents * l.quantity)
+        .sum();
+    let discount = 50;
+    let total = gross - discount;
+    req.discount_cents = discount;
+    req.note = "mit alles".into();
+    req.lines[0].note = "gut".into();
+    let cash_part = total / 2;
+    let card_part = total - cash_part;
+    req.payments = vec![cash(cash_part, cash_part + 300), card(card_part)];
+    let sale = store.save_demo_sale(req.clone()).unwrap();
+    assert_eq!(sale.total_cents, total);
+    assert_eq!(sale.change_cents, 300);
+
+    let before = store.list_sales().unwrap();
+    let original = &before[0];
+
+    let reverse_request = ReverseSaleRequest {
+        request_id: "rev-1".into(),
+        sale_id: sale.sale_id,
+        reason: "Kunde hat reklamiert".into(),
+    };
+    let reversal = store.reverse_sale(&reverse_request).unwrap();
+    assert_eq!(reversal.sale_id, sale.sale_id + 1);
+    assert_eq!(reversal.total_cents, -total);
+    assert_eq!(reversal.change_cents, -300);
+
+    let after = store.list_sales().unwrap();
+    assert_eq!(after.len(), 2);
+    let original_after = &after[0];
+    assert_eq!(original_after.total_cents, original.total_cents);
+    assert_eq!(original_after.lines, original.lines);
+    assert_eq!(original_after.payments, original.payments);
+    assert_eq!(original_after.vat_breakdown, original.vat_breakdown);
+    assert!(original_after.is_reversed);
+    assert_eq!(original_after.reversed_by_sale_id, Some(reversal.sale_id));
+
+    let storno = &after[1];
+    assert!(storno.is_reversal);
+    assert_eq!(storno.reversal_of_sale_id, Some(sale.sale_id));
+    assert_eq!(
+        storno.reversal_reason.as_deref(),
+        Some("Kunde hat reklamiert")
+    );
+    assert_eq!(storno.total_cents, -total);
+    assert_eq!(storno.discount_cents, -discount);
+    assert_eq!(storno.change_cents, -300);
+    assert!(!storno.is_reversed);
+    assert_eq!(storno.lines.len(), 2);
+    assert!(storno
+        .lines
+        .iter()
+        .all(|l| l.gross_cents < 0 && l.discounted_gross_cents < 0));
+    assert_eq!(
+        storno
+            .lines
+            .iter()
+            .map(|l| l.discounted_gross_cents)
+            .sum::<i64>(),
+        -total
+    );
+    assert_eq!(storno.payments.len(), 2);
+    assert_eq!(storno.payments[0].amount_cents, -cash_part);
+    assert_eq!(storno.payments[0].tendered_cents, -(cash_part + 300));
+    assert_eq!(storno.payments[1].amount_cents, -card_part);
+    assert_eq!(
+        storno
+            .vat_breakdown
+            .iter()
+            .map(|v| v.gross_cents)
+            .sum::<i64>(),
+        -total
+    );
+
+    // Wiederholung mit derselben Buchungs-ID ist idempotent.
+    assert_eq!(store.reverse_sale(&reverse_request).unwrap(), reversal);
+    // Andere Buchungs-ID für denselben Verkauf wird abgelehnt.
+    let second = ReverseSaleRequest {
+        request_id: "rev-2".into(),
+        sale_id: sale.sale_id,
+        reason: "nochmal".into(),
+    };
+    assert!(store.reverse_sale(&second).is_err());
+    // Ein Storno kann nicht storniert werden.
+    let reverse_reversal = ReverseSaleRequest {
+        request_id: "rev-3".into(),
+        sale_id: reversal.sale_id,
+        reason: "falsch".into(),
+    };
+    assert!(store.reverse_sale(&reverse_reversal).is_err());
+    // Fremde Buchungs-ID darf nicht als Storno wiederverwendet werden.
+    let conflicting = ReverseSaleRequest {
+        request_id: "sale-1".into(),
+        sale_id: sale.sale_id,
+        reason: "anderer Grund".into(),
+    };
+    assert!(store.reverse_sale(&conflicting).is_err());
+    // Unbekannter Verkauf und leere Begründung werden abgelehnt.
+    assert!(store
+        .reverse_sale(&ReverseSaleRequest {
+            request_id: "rev-unknown".into(),
+            sale_id: 999,
+            reason: "test".into(),
+        })
+        .is_err());
+    assert!(store
+        .reverse_sale(&ReverseSaleRequest {
+            request_id: "rev-empty".into(),
+            sale_id: sale.sale_id,
+            reason: "   ".into(),
+        })
+        .is_err());
+
+    // Genau zwei Verkäufe (Original + Storno) bleiben gespeichert.
+    let conn = Connection::open(&db.path).unwrap();
+    let count: i64 = conn
+        .query_row("SELECT COUNT(*) FROM sales", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(count, 2);
+}
+
+fn exec(db: &TempDb, sql: &str) {
+    Connection::open(&db.path)
+        .unwrap()
+        .execute_batch(sql)
+        .unwrap();
+}
+
+fn count(db: &TempDb, sql: &str) -> i64 {
+    Connection::open(&db.path)
+        .unwrap()
+        .query_row(sql, [], |row| row.get(0))
+        .unwrap()
+}
+
+fn split_request(request_id: &str) -> SaleRequest {
+    let mut req = sample_request(request_id);
+    let total = sample_total();
+    let cash_part = total / 3;
+    req.payments = vec![cash(cash_part, cash_part + 80), card(total - cash_part)];
+    req
+}
+
+fn parked(id: &str, name: &str) -> ParkedOrder {
+    ParkedOrder {
+        id: id.into(),
+        name: name.into(),
+        lines: vec![
+            product_line("kaesekrainer", "k1", 1),
+            product_line("radler", "r1", 2),
+        ],
+        note: "ohne Senf".into(),
+        discount_cents: 20,
+    }
+}
+
+fn parked_sale_request(request_id: &str, order: &ParkedOrder, split: bool) -> SaleRequest {
+    let gross: i64 = order
+        .lines
+        .iter()
+        .map(|line| line.unit_price_cents * line.quantity)
+        .sum();
+    let total = gross - order.discount_cents;
+    let mut req = request(request_id, order.lines.clone());
+    req.note = order.note.clone();
+    req.discount_cents = order.discount_cents;
+    req.parked_order_id = Some(order.id.clone());
+    req.payments = if split {
+        vec![cash(100, 200), card(total - 100)]
+    } else {
+        vec![cash(total, total)]
+    };
+    req
+}
+
+#[test]
+fn unconfirmed_cash_is_rejected_for_cash_and_split() {
+    let db = TempDb::new("unconfirmed-cash");
+    let store = Store::open(&db.path).unwrap();
+    store.park_order(&parked("park-cash", "Tisch 3")).unwrap();
+    let total = sample_total();
+
+    let mut cash_only = sample_request("cash-unconfirmed");
+    cash_only.payments[0].confirmed = false;
+    let error = store.save_demo_sale(cash_only).unwrap_err();
+    assert!(error.contains("Baranteil"), "{error}");
+
+    let mut split = split_request("split-cash-unconfirmed");
+    split.payments[0].confirmed = false;
+    assert!(store.save_demo_sale(split).is_err());
+
+    let mut split_card = split_request("split-card-unconfirmed");
+    split_card.payments[1].confirmed = false;
+    assert!(store.save_demo_sale(split_card).is_err());
+
+    // Auch aus einer Parkbestellung heraus wird nichts gebucht oder entfernt.
+    let mut from_park =
+        parked_sale_request("park-unconfirmed", &parked("park-cash", "Tisch 3"), true);
+    from_park.payments[0].confirmed = false;
+    assert!(store.save_demo_sale(from_park).is_err());
+    assert!(store.get_parked_order("park-cash").unwrap().is_some());
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM sales"), 0);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM payments"), 0);
+
+    // Bestätigte Anteile werden angenommen.
+    let mut ok = sample_request("cash-confirmed");
+    ok.payments = vec![cash(total, total + 10)];
+    assert_eq!(store.save_demo_sale(ok).unwrap().change_cents, 10);
+}
+
+#[test]
+fn every_positive_sale_is_flagged_as_tax_cash_sale_independent_of_payment() {
+    let db = TempDb::new("bar-flag");
+    let store = Store::open(&db.path).unwrap();
+    let total = sample_total();
+    store.save_demo_sale(sample_request("cash")).unwrap();
+    let mut card_only = sample_request("card");
+    card_only.payments = vec![card(total)];
+    store.save_demo_sale(card_only).unwrap();
+    store.save_demo_sale(split_request("split")).unwrap();
+
+    let sales = store.list_sales().unwrap();
+    assert_eq!(sales.len(), 3);
+    assert!(sales.iter().all(|sale| sale.is_demo_bar_sale));
+    // Zahlungsart und tatsächlicher Bargeldfluss bleiben getrennt erkennbar.
+    assert_eq!(sales[0].payments[0].method, PaymentMethod::Cash);
+    assert_eq!(sales[1].payments[0].method, PaymentMethod::Card);
+    assert_eq!(sales[1].change_cents, 0);
+    assert_eq!(sales[2].payments.len(), 2);
+    assert_eq!(sales[2].change_cents, 80);
+
+    // Auch die negative Gegenbuchung gehört zum steuerlichen Barumsatz.
+    let reversal = store
+        .reverse_sale(&ReverseSaleRequest {
+            request_id: "rev-card".into(),
+            sale_id: sales[1].sale_id,
+            reason: "Fehlbon".into(),
+        })
+        .unwrap();
+    let sales = store.list_sales().unwrap();
+    let storno = sales
+        .iter()
+        .find(|s| s.sale_id == reversal.sale_id)
+        .unwrap();
+    assert!(storno.is_demo_bar_sale);
+}
+
+#[test]
+fn journal_migration_accepts_only_exact_phase_one_shape() {
+    let food = catalog::product("kaesekrainer").unwrap();
+    let legacy_line = serde_json::json!({
+        "productId": food.product_id,
+        "name": food.name,
+        "unitPriceCents": food.unit_price_cents,
+        "quantity": 2
+    });
+    let legacy = serde_json::json!({ "requestId": "old", "lines": [legacy_line.clone()] });
+    let parsed = parse_journal_request(&legacy.to_string()).unwrap();
+    assert_eq!(parsed.payments.len(), 1);
+    assert_eq!(parsed.payments[0].method, PaymentMethod::Cash);
+    assert!(parsed.payments[0].confirmed);
+    assert_eq!(parsed.payments[0].amount_cents, food.unit_price_cents * 2);
+
+    let mut with_line_id = legacy_line.clone();
+    with_line_id["lineId"] = "l1".into();
+    let mut with_extras = legacy_line.clone();
+    with_extras["extras"] = serde_json::json!([]);
+    let mut with_vat = legacy_line.clone();
+    with_vat["vatRate"] = 20.into();
+    let mut missing_quantity = legacy_line.clone();
+    missing_quantity.as_object_mut().unwrap().remove("quantity");
+    let damaged = vec![
+        serde_json::json!({ "requestId": "x", "lines": [with_line_id] }),
+        serde_json::json!({ "requestId": "x", "lines": [with_extras] }),
+        serde_json::json!({ "requestId": "x", "lines": [with_vat] }),
+        serde_json::json!({ "requestId": "x", "lines": [missing_quantity] }),
+        serde_json::json!({ "requestId": "x", "lines": [] }),
+        serde_json::json!({ "requestId": "x", "lines": [legacy_line.clone()], "discountCents": 10 }),
+        serde_json::json!({ "requestId": "x", "lines": [legacy_line.clone()], "note": "" }),
+        serde_json::json!({ "requestId": "x", "lines": [legacy_line.clone()], "parkedOrderId": "p1" }),
+        serde_json::json!({ "requestId": "x", "lines": [legacy_line.clone()], "payments": [] }),
+        serde_json::json!({ "requestId": "x", "lines": [legacy_line.clone()], "payments": null }),
+        serde_json::json!({ "lines": [legacy_line.clone()] }),
+    ];
+    for value in damaged {
+        assert!(
+            parse_journal_request(&value.to_string()).is_err(),
+            "beschädigte Anfrage wurde akzeptiert: {value}"
+        );
+    }
+
+    // Beschädigter offener Phase-2-Kartenvorgang ohne Zahlungsdaten bleibt gesperrt.
+    let mut open_card = serde_json::to_value(split_request("open-card")).unwrap();
+    open_card.as_object_mut().unwrap().remove("payments");
+    let error = parse_journal_request(&open_card.to_string()).unwrap_err();
+    assert!(error.contains("Zahlungsdaten"), "{error}");
+
+    // Ein vollständiger Phase-2-Vorgang wird unverändert gelesen.
+    let complete = split_request("complete");
+    let parsed = parse_journal_request(&serde_json::to_string(&complete).unwrap()).unwrap();
+    assert_eq!(parsed, complete);
+}
+
+#[test]
+fn recovery_and_reversal_lock_inconsistent_stored_details() {
+    let tamperings = [
+        ("missing-vat", "DELETE FROM sale_vat WHERE sale_id = 1 AND vat_permille = (SELECT MIN(vat_permille) FROM sale_vat WHERE sale_id = 1)"),
+        ("vat-cent", "UPDATE sale_vat SET vat_cents = vat_cents + 1, net_cents = net_cents - 1 WHERE sale_id = 1"),
+        ("extra-vat-row", "INSERT INTO sale_vat (sale_id, vat_permille, gross_cents, net_cents, vat_cents) VALUES (1, 13, 0, 0, 0)"),
+        ("change-cent", "UPDATE payments SET change_cents = change_cents + 1 WHERE sale_id = 1 AND method = 'cash'"),
+        ("line-gross", "UPDATE sale_lines SET line_total_cents = line_total_cents + 1 WHERE sale_id = 1 AND line_index = 0"),
+        ("line-discount", "UPDATE sale_lines SET discount_cents = discount_cents + 1, discounted_gross_cents = discounted_gross_cents - 1 WHERE sale_id = 1 AND line_index = 0"),
+        ("line-vat-rate", "UPDATE sale_lines SET vat_permille = 130 WHERE sale_id = 1 AND line_index = 0"),
+        ("header-change", "UPDATE sales SET change_cents = change_cents + 1 WHERE id = 1"),
+        ("missing-payment", "DELETE FROM payments WHERE sale_id = 1 AND method = 'card'"),
+        ("unconfirmed-cash", "UPDATE payments SET confirmed = 0 WHERE sale_id = 1 AND method = 'cash'"),
+        ("missing-line", "DELETE FROM sale_lines WHERE sale_id = 1 AND line_index = 1"),
+        ("refund-on-original", "UPDATE payments SET refund_status = 'open' WHERE sale_id = 1 AND method = 'card'"),
+    ];
+    for (name, sql) in tamperings {
+        let db = TempDb::new(name);
+        let mut req = split_request("sale");
+        req.discount_cents = 7;
+        let total = sample_total() - 7;
+        let cash_part = total / 3;
+        req.payments = vec![cash(cash_part, cash_part + 80), card(total - cash_part)];
+        {
+            let store = Store::open(&db.path).unwrap();
+            store.save_demo_sale(req.clone()).unwrap();
+            assert!(store.status(&req).unwrap().is_some());
+        }
+        exec(&db, sql);
+        let store = Store::open(&db.path).unwrap();
+        assert!(store.status(&req).is_err(), "{name}: status bestätigt");
+        assert!(
+            store.save_demo_sale(req.clone()).is_err(),
+            "{name}: Wiederholung bestätigt"
+        );
+        let error = store
+            .reverse_sale(&ReverseSaleRequest {
+                request_id: format!("rev-{name}"),
+                sale_id: 1,
+                reason: "Prüfung".into(),
+            })
+            .unwrap_err();
+        assert!(error.contains("gesperrt"), "{name}: {error}");
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM sales"), 1, "{name}");
+    }
+}
+
+#[test]
+fn historical_sales_are_verified_with_stored_prices_and_rates() {
+    let db = TempDb::new("historic");
+    let req = sample_request("historic");
+    {
+        let store = Store::open(&db.path).unwrap();
+        store.save_demo_sale(req.clone()).unwrap();
+    }
+    // Historischer Snapshot mit einem Preis und Steuersatz, die vom heutigen
+    // Katalog abweichen, aber in sich vollständig konsistent sind.
+    let mut lines = req.lines.clone();
+    lines[0].unit_price_cents += 10;
+    lines[0].vat_rate = 130;
+    let recomputed = calculate_order(&lines, "", 0).unwrap();
+    {
+        let conn = Connection::open(&db.path).unwrap();
+        conn.execute(
+            "UPDATE sale_lines SET unit_price_cents = ?1, vat_permille = 130, line_total_cents = ?2, \
+             discounted_gross_cents = ?2 WHERE sale_id = 1 AND line_index = 0",
+            params![lines[0].unit_price_cents, recomputed.lines[0].gross_cents],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE sales SET total_cents = ?1 WHERE id = 1",
+            params![recomputed.total_cents],
+        )
+        .unwrap();
+        conn.execute(
+            "UPDATE payments SET amount_cents = ?1, tendered_cents = ?1 WHERE sale_id = 1",
+            params![recomputed.total_cents],
+        )
+        .unwrap();
+        conn.execute("DELETE FROM sale_vat WHERE sale_id = 1", [])
+            .unwrap();
+        for row in &recomputed.vat_breakdown {
+            conn.execute(
+                "INSERT INTO sale_vat (sale_id, vat_permille, gross_cents, net_cents, vat_cents) \
+                 VALUES (1, ?1, ?2, ?3, ?4)",
+                params![row.vat_rate, row.gross_cents, row.net_cents, row.vat_cents],
+            )
+            .unwrap();
+        }
+    }
+    let store = Store::open(&db.path).unwrap();
+    let rev = store
+        .reverse_sale(&ReverseSaleRequest {
+            request_id: "rev-historic".into(),
+            sale_id: 1,
+            reason: "Reklamation".into(),
+        })
+        .unwrap();
+    assert_eq!(rev.total_cents, -recomputed.total_cents);
+    let sales = store.list_sales().unwrap();
+    assert_eq!(sales[1].lines[0].vat_rate, 130);
+    assert_eq!(
+        sales[1]
+            .vat_breakdown
+            .iter()
+            .map(|v| v.gross_cents)
+            .sum::<i64>(),
+        -recomputed.total_cents
+    );
+}
+
+#[test]
+fn card_reversal_records_open_refund_until_confirmed() {
+    let db = TempDb::new("card-refund");
+    let total = sample_total();
+    let cash_part = total / 3;
+    let card_part = total - cash_part;
+    let reversal_request = ReverseSaleRequest {
+        request_id: "rev-split".into(),
+        sale_id: 1,
+        reason: "Falsche Bestellung".into(),
+    };
+    let reversal_id;
+    let original_before;
+    {
+        let store = Store::open(&db.path).unwrap();
+        store.save_demo_sale(split_request("split")).unwrap();
+        original_before = store.list_sales().unwrap()[0].clone();
+        reversal_id = store.reverse_sale(&reversal_request).unwrap().sale_id;
+
+        let sales = store.list_sales().unwrap();
+        let storno = &sales[1];
+        assert_eq!(storno.payments[0].method, PaymentMethod::Cash);
+        assert!(storno.payments[0].confirmed);
+        assert_eq!(storno.payments[1].method, PaymentMethod::Card);
+        assert_eq!(storno.payments[1].amount_cents, -card_part);
+        // Keine Bestätigung aus dem Original übernommen.
+        assert!(!storno.payments[1].confirmed);
+        let info = sales[0].reversal.clone().unwrap();
+        assert_eq!(info.sale_id, reversal_id);
+        assert_eq!(info.card_refund_cents, card_part);
+        assert!(!info.card_refund_confirmed);
+        assert_eq!(info.reason, "Falsche Bestellung");
+        assert_eq!(info.total_cents, -total);
+        assert_eq!(sales[0].payments, original_before.payments);
+    }
+
+    // Neustart: offene Erstattung bleibt sichtbar.
+    let store = Store::open(&db.path).unwrap();
+    let page = store.list_sales_page(None).unwrap();
+    let info = page.sales[0].reversal.clone().unwrap();
+    assert!(!info.card_refund_confirmed);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM payments WHERE refund_status = 'open'"
+        ),
+        1
+    );
+
+    // Fehler beim Bestätigen lässt die Erstattung offen und unverändert.
+    exec(
+        &db,
+        "CREATE TRIGGER fail_refund BEFORE UPDATE ON payments \
+         BEGIN SELECT RAISE(ABORT, 'simulierter Schreibfehler'); END;",
+    );
+    assert!(store.confirm_card_refund(reversal_id).is_err());
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM payments WHERE refund_status = 'open' AND confirmed = 0 AND refund_confirmed_at IS NULL"),
+        1
+    );
+    exec(&db, "DROP TRIGGER fail_refund;");
+    drop(store);
+
+    // Wiederaufnahme nach Neustart: Bestätigung gelingt genau einmal.
+    let store = Store::open(&db.path).unwrap();
+    // Nur gültige Gegenbuchungen mit Kartenanteil sind bestätigbar.
+    assert!(store.confirm_card_refund(1).is_err());
+    assert!(store.confirm_card_refund(999).is_err());
+    assert!(store.confirm_card_refund(0).is_err());
+    store.confirm_card_refund(reversal_id).unwrap();
+    let confirmed_at: String = Connection::open(&db.path)
+        .unwrap()
+        .query_row(
+            "SELECT refund_confirmed_at FROM payments WHERE sale_id = ?1 AND method = 'card'",
+            [reversal_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert!(!confirmed_at.is_empty());
+    store.confirm_card_refund(reversal_id).unwrap();
+    drop(store);
+
+    let store = Store::open(&db.path).unwrap();
+    let again: String = Connection::open(&db.path)
+        .unwrap()
+        .query_row(
+            "SELECT refund_confirmed_at FROM payments WHERE sale_id = ?1 AND method = 'card'",
+            [reversal_id],
+            |row| row.get(0),
+        )
+        .unwrap();
+    assert_eq!(again, confirmed_at);
+    let sales = store.list_sales().unwrap();
+    assert!(sales[0].reversal.as_ref().unwrap().card_refund_confirmed);
+    assert!(sales[1].payments[1].confirmed);
+    // Original bleibt unverändert, das Storno ist weiterhin idempotent.
+    assert_eq!(sales[0].payments, original_before.payments);
+    assert_eq!(sales[0].lines, original_before.lines);
+    assert_eq!(
+        store.reverse_sale(&reversal_request).unwrap().sale_id,
+        reversal_id
+    );
+
+    // Reines Bar-Storno hat keine Kartenerstattung.
+    store.save_demo_sale(sample_request("cash-only")).unwrap();
+    let cash_rev = store
+        .reverse_sale(&ReverseSaleRequest {
+            request_id: "rev-cash".into(),
+            sale_id: 3,
+            reason: "Irrtum".into(),
+        })
+        .unwrap();
+    assert!(store.confirm_card_refund(cash_rev.sale_id).is_err());
+    let page = store.list_sales_page(None).unwrap();
+    let info = page.sales[0].reversal.clone().unwrap();
+    assert_eq!(info.card_refund_cents, 0);
+    assert!(!info.card_refund_confirmed);
+}
+
+/// Baut eine Datenbank im Phase-2-Format (vor 0003) mit Bar-, Karten- und
+/// Splitverkauf sowie einem Kartenstorno, das die Bestätigung übernommen hat.
+fn build_phase_two_database(db: &TempDb) -> (i64, i64) {
+    let total = sample_total();
+    {
+        let store = Store::open(&db.path).unwrap();
+        store.save_demo_sale(sample_request("p2-cash")).unwrap();
+        let mut card_only = sample_request("p2-card");
+        card_only.payments = vec![card(total)];
+        store.save_demo_sale(card_only).unwrap();
+        store.save_demo_sale(split_request("p2-split")).unwrap();
+        store
+            .reverse_sale(&ReverseSaleRequest {
+                request_id: "p2-rev".into(),
+                sale_id: 3,
+                reason: "Alt-Storno".into(),
+            })
+            .unwrap();
+    }
+    exec(
+        db,
+        "UPDATE sales SET is_demo_bar_sale = 0 WHERE request_id IN ('p2-card', 'p2-split', 'p2-rev'); \
+         UPDATE payments SET confirmed = 1 WHERE sale_id = 4 AND method = 'card'; \
+         ALTER TABLE payments DROP COLUMN refund_confirmed_at; \
+         ALTER TABLE payments DROP COLUMN refund_status; \
+         PRAGMA user_version = 0;",
+    );
+    (3, 4)
+}
+
+#[test]
+fn migrates_phase_two_flags_and_card_reversals_conservatively() {
+    let db = TempDb::new("phase-two");
+    let (original_id, reversal_id) = build_phase_two_database(&db);
+    let original_payments_before = count(
+        &db,
+        "SELECT SUM(amount_cents * 10 + confirmed) FROM payments WHERE sale_id = 3",
+    );
+
+    for _ in 0..2 {
+        let store = Store::open(&db.path).unwrap();
+        let sales = store.list_sales().unwrap();
+        assert_eq!(sales.len(), 4);
+        assert!(sales.iter().all(|sale| sale.is_demo_bar_sale));
+        let storno = sales.iter().find(|s| s.sale_id == reversal_id).unwrap();
+        let card_refund = storno
+            .payments
+            .iter()
+            .find(|p| p.method == PaymentMethod::Card)
+            .unwrap();
+        assert!(!card_refund.confirmed);
+        let info = sales
+            .iter()
+            .find(|s| s.sale_id == original_id)
+            .unwrap()
+            .reversal
+            .clone()
+            .unwrap();
+        assert!(!info.card_refund_confirmed);
+        assert!(info.card_refund_cents > 0);
+        assert_eq!(
+            count(
+                &db,
+                "SELECT COUNT(*) FROM payments WHERE refund_status = 'unknown'"
+            ),
+            1
+        );
+        assert_eq!(count(&db, "PRAGMA user_version"), 4);
+        assert_eq!(
+            count(
+                &db,
+                "SELECT SUM(amount_cents * 10 + confirmed) FROM payments WHERE sale_id = 3"
+            ),
+            original_payments_before
+        );
+    }
+
+    let store = Store::open(&db.path).unwrap();
+    store.confirm_card_refund(reversal_id).unwrap();
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM payments WHERE refund_status = 'confirmed' AND refund_confirmed_at IS NOT NULL"),
+        1
+    );
+}
+
+#[test]
+fn failed_migration_leaves_database_unchanged_and_can_be_retried() {
+    let db = TempDb::new("migration-fail");
+    build_phase_two_database(&db);
+    exec(
+        &db,
+        "CREATE TRIGGER fail_migration BEFORE UPDATE ON sales \
+         BEGIN SELECT RAISE(ABORT, 'simulierter Migrationsabbruch'); END;",
+    );
+    assert!(Store::open(&db.path).is_err());
+    // Nichts teilweise migriert: keine neuen Spalten, alte Werte und Version.
+    let conn = Connection::open(&db.path).unwrap();
+    assert!(!table_has_column(&conn, "payments", "refund_status").unwrap());
+    drop(conn);
+    assert_eq!(count(&db, "PRAGMA user_version"), 0);
+    assert_eq!(
+        count(&db, "SELECT COUNT(*) FROM sales WHERE is_demo_bar_sale = 0"),
+        3
+    );
+    assert_eq!(
+        count(
+            &db,
+            "SELECT confirmed FROM payments WHERE sale_id = 4 AND method = 'card'"
+        ),
+        1
+    );
+
+    exec(&db, "DROP TRIGGER fail_migration;");
+    let store = Store::open(&db.path).unwrap();
+    assert_eq!(store.list_sales().unwrap().len(), 4);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM payments WHERE refund_status = 'unknown' AND confirmed = 0"
+        ),
+        1
+    );
+}
+
+#[test]
+fn park_names_and_reversal_reasons_need_visible_text() {
+    let db = TempDb::new("visible");
+    let store = Store::open(&db.path).unwrap();
+    store.save_demo_sale(sample_request("sale")).unwrap();
+    let invisible = [
+        "",
+        "   ",
+        "\t\n",
+        "\u{200B}",
+        "\u{FEFF}",
+        "\u{200D}",
+        " \u{200B}\u{200D}\u{FEFF} ",
+        "\u{0301}",
+        "\u{0301}\u{0308}",
+        "\u{2060}",
+        "\u{00AD}",
+        "\u{3000}",
+        "\u{E000}",
+        "\u{0007}",
+    ];
+    for value in invisible {
+        assert!(
+            store.park_order(&parked("p-invisible", value)).is_err(),
+            "Parkname {value:?} angenommen"
+        );
+        assert!(
+            store
+                .reverse_sale(&ReverseSaleRequest {
+                    request_id: "rev-invisible".into(),
+                    sale_id: 1,
+                    reason: value.into(),
+                })
+                .is_err(),
+            "Stornogrund {value:?} angenommen"
+        );
+    }
+    assert!(store.list_parked_orders().unwrap().is_empty());
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM sales"), 1);
+
+    store
+        .park_order(&parked("p-ok", "e\u{0301} Tisch"))
+        .unwrap();
+    store
+        .park_order(&parked("p-emoji", "👨\u{200D}🍳"))
+        .unwrap();
+    store
+        .reverse_sale(&ReverseSaleRequest {
+            request_id: "rev-ok".into(),
+            sale_id: 1,
+            reason: "  Kunde storniert  ".into(),
+        })
+        .unwrap();
+    let sales = store.list_sales().unwrap();
+    assert_eq!(sales[1].reversal_reason.as_deref(), Some("Kunde storniert"));
+}
+
+#[test]
+fn discard_parked_order_removes_only_unpaid_order() {
+    let db = TempDb::new("discard");
+    let store = Store::open(&db.path).unwrap();
+    let keep = parked("keep", "Bleibt");
+    let drop_me = parked("drop", "Weg");
+    let sold = parked("sold", "Bezahlt");
+    store.park_order(&keep).unwrap();
+    store.park_order(&drop_me).unwrap();
+    store.park_order(&sold).unwrap();
+    store
+        .save_demo_sale(parked_sale_request("sale-sold", &sold, false))
+        .unwrap();
+    let sales_before = store.list_sales().unwrap();
+
+    store.discard_parked_order("drop").unwrap();
+    // Idempotent: erneutes Verwerfen ist ohne Wirkung.
+    store.discard_parked_order("drop").unwrap();
+    // Eine bereits abgerechnete Park-ID verändert keine Verkäufe.
+    store.discard_parked_order("sold").unwrap();
+    assert!(store.discard_parked_order("").is_err());
+    assert!(store.discard_parked_order("  ").is_err());
+    assert!(store.discard_parked_order("a\u{0000}b").is_err());
+    drop(store);
+
+    let store = Store::open(&db.path).unwrap();
+    let remaining = store.list_parked_orders().unwrap();
+    assert_eq!(remaining, vec![keep]);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM parked_order_lines WHERE parked_id = 'drop'"
+        ),
+        0
+    );
+    assert_eq!(store.list_sales().unwrap(), sales_before);
+    // Verworfene Parkbestellung kann nicht mehr abgerechnet werden.
+    assert!(store
+        .save_demo_sale(parked_sale_request("sale-dropped", &drop_me, false))
+        .is_err());
+}
+
+#[test]
+fn sales_page_is_bounded_stable_and_resolves_reversals() {
+    let db = TempDb::new("page");
+    let store = Store::open(&db.path).unwrap();
+    for index in 0..65 {
+        store
+            .save_demo_sale(sample_request(&format!("sale-{index}")))
+            .unwrap();
+    }
+    // Storno des ältesten Verkaufs (Seite 3) und eines neuen (Seite 1).
+    let old_rev = store
+        .reverse_sale(&ReverseSaleRequest {
+            request_id: "rev-old".into(),
+            sale_id: 1,
+            reason: "Alt".into(),
+        })
+        .unwrap();
+    store
+        .reverse_sale(&ReverseSaleRequest {
+            request_id: "rev-new".into(),
+            sale_id: 65,
+            reason: "Neu".into(),
+        })
+        .unwrap();
+
+    let first = store.list_sales_page(None).unwrap();
+    assert_eq!(first.sales.len(), SALES_PAGE_SIZE);
+    assert!(first.has_more);
+    assert_eq!(first.sales[0].sale_id, 65);
+    assert!(first.sales.iter().all(|sale| !sale.is_reversal));
+    assert!(first.sales.windows(2).all(|w| w[0].sale_id > w[1].sale_id));
+    assert_eq!(first.sales[0].reversal.as_ref().unwrap().reason, "Neu");
+
+    // Ein neuer Verkauf zwischen den Seiten verschiebt die Fortsetzung nicht.
+    store.save_demo_sale(sample_request("sale-late")).unwrap();
+    let second = store
+        .list_sales_page(Some(first.sales.last().unwrap().sale_id))
+        .unwrap();
+    assert_eq!(second.sales.len(), SALES_PAGE_SIZE);
+    assert!(second.has_more);
+    assert_eq!(second.sales[0].sale_id, 35);
+    let third = store
+        .list_sales_page(Some(second.sales.last().unwrap().sale_id))
+        .unwrap();
+    assert_eq!(third.sales.len(), 5);
+    assert!(!third.has_more);
+    let oldest = third.sales.last().unwrap();
+    assert_eq!(oldest.sale_id, 1);
+    let info = oldest.reversal.as_ref().unwrap();
+    assert_eq!(info.sale_id, old_rev.sale_id);
+    assert_eq!(info.total_cents, -sample_total());
+    assert!(oldest.is_reversed);
+    assert_eq!(oldest.reversed_by_sale_id, Some(old_rev.sale_id));
+    assert!(store.list_sales_page(Some(1)).unwrap().sales.is_empty());
+
+    let json = serde_json::to_value(&third).unwrap();
+    assert!(json.get("hasMore").is_some());
+    let reversal = &json["sales"][4]["reversal"];
+    for key in [
+        "saleId",
+        "createdAt",
+        "totalCents",
+        "reason",
+        "cardRefundCents",
+        "cardRefundConfirmed",
+    ] {
+        assert!(reversal.get(key).is_some(), "{key} fehlt");
+    }
+    assert!(json["sales"][0]["reversal"].is_null());
+}
+
+#[test]
+fn interrupted_park_update_keeps_previous_version_after_restart() {
+    let db = TempDb::new("park-abort");
+    let original = parked("park", "Tisch 7");
+    {
+        let store = Store::open(&db.path).unwrap();
+        store.park_order(&original).unwrap();
+    }
+    exec(
+        &db,
+        "CREATE TRIGGER fail_park BEFORE INSERT ON parked_order_lines WHEN NEW.line_index = 1 \
+         BEGIN SELECT RAISE(ABORT, 'simulierter Abbruch'); END;",
+    );
+    let mut updated = original.clone();
+    updated.name = "Tisch 7 neu".into();
+    updated.lines[0].quantity = 4;
+    {
+        let store = Store::open(&db.path).unwrap();
+        assert!(store.park_order(&updated).is_err());
+    }
+    let store = Store::open(&db.path).unwrap();
+    assert_eq!(store.get_parked_order("park").unwrap(), Some(original));
+    exec(&db, "DROP TRIGGER fail_park;");
+    store.park_order(&updated).unwrap();
+    store.park_order(&updated).unwrap();
+    assert_eq!(store.list_parked_orders().unwrap(), vec![updated]);
+}
+
+#[test]
+fn interrupted_split_sale_and_park_removal_roll_back_and_retry_once() {
+    for (name, trigger) in [
+        (
+            "split-part",
+            "CREATE TRIGGER fail_step BEFORE INSERT ON payments WHEN NEW.payment_index = 1 \
+             BEGIN SELECT RAISE(ABORT, 'simulierter Abbruch'); END;",
+        ),
+        (
+            "park-removal",
+            "CREATE TRIGGER fail_step BEFORE DELETE ON parked_orders \
+             BEGIN SELECT RAISE(ABORT, 'simulierter Abbruch'); END;",
+        ),
+        (
+            "vat-write",
+            "CREATE TRIGGER fail_step BEFORE INSERT ON sale_vat \
+             BEGIN SELECT RAISE(ABORT, 'simulierter Abbruch'); END;",
+        ),
+    ] {
+        let db = TempDb::new(name);
+        let order = parked("park-split", "Tisch 9");
+        let req = parked_sale_request("split-sale", &order, true);
+        {
+            let store = Store::open(&db.path).unwrap();
+            store.park_order(&order).unwrap();
+        }
+        exec(&db, trigger);
+        {
+            let store = Store::open(&db.path).unwrap();
+            assert!(store.save_demo_sale(req.clone()).is_err(), "{name}");
+        }
+        // Neustart: kein halber Verkauf, Parkbestellung vollständig erhalten.
+        let store = Store::open(&db.path).unwrap();
+        assert!(store.status(&req).unwrap().is_none(), "{name}");
+        for table in ["sales", "sale_lines", "payments", "sale_vat"] {
+            assert_eq!(
+                count(&db, &format!("SELECT COUNT(*) FROM {table}")),
+                0,
+                "{name} {table}"
+            );
+        }
+        assert_eq!(
+            store.get_parked_order("park-split").unwrap(),
+            Some(order.clone())
+        );
+
+        exec(&db, "DROP TRIGGER fail_step;");
+        let first = store.save_demo_sale(req.clone()).unwrap();
+        let again = store.save_demo_sale(req.clone()).unwrap();
+        assert_eq!(first, again, "{name}");
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM sales"), 1, "{name}");
+        assert_eq!(count(&db, "SELECT COUNT(*) FROM payments"), 2, "{name}");
+        assert!(store.get_parked_order("park-split").unwrap().is_none());
+    }
+}
+
+#[test]
+fn interrupted_reversal_preserves_original_and_retries_once() {
+    for (name, trigger) in [
+        (
+            "rev-vat",
+            "CREATE TRIGGER fail_rev BEFORE INSERT ON sale_vat WHEN NEW.gross_cents < 0 \
+             BEGIN SELECT RAISE(ABORT, 'simulierter Abbruch'); END;",
+        ),
+        (
+            "rev-card",
+            "CREATE TRIGGER fail_rev BEFORE INSERT ON payments WHEN NEW.amount_cents < 0 AND NEW.method = 'card' \
+             BEGIN SELECT RAISE(ABORT, 'simulierter Abbruch'); END;",
+        ),
+    ] {
+        let db = TempDb::new(name);
+        let request = ReverseSaleRequest {
+            request_id: "rev".into(),
+            sale_id: 1,
+            reason: "Abbruchtest".into(),
+        };
+        let original = {
+            let store = Store::open(&db.path).unwrap();
+            store.save_demo_sale(split_request("sale")).unwrap();
+            store.list_sales().unwrap()
+        };
+        exec(&db, trigger);
+        {
+            let store = Store::open(&db.path).unwrap();
+            assert!(store.reverse_sale(&request).is_err(), "{name}");
+        }
+        let store = Store::open(&db.path).unwrap();
+        assert_eq!(store.list_sales().unwrap(), original, "{name}");
+        assert_eq!(store.reversal_id(1).unwrap(), None);
+
+        exec(&db, "DROP TRIGGER fail_rev;");
+        let reversal = store.reverse_sale(&request).unwrap();
+        assert_eq!(store.reverse_sale(&request).unwrap(), reversal);
+        let sales = store.list_sales().unwrap();
+        assert_eq!(sales.len(), 2, "{name}");
+        let storno = &sales[1];
+        assert_eq!(storno.lines.len(), original[0].lines.len());
+        assert_eq!(storno.payments.len(), 2);
+        assert_eq!(storno.vat_breakdown.len(), original[0].vat_breakdown.len());
+        assert_eq!(sales[0].payments, original[0].payments);
+        assert_eq!(sales[0].lines, original[0].lines);
+    }
+}
+
+#[test]
+fn takeaway_vat_and_ayran_are_exact_through_discount_and_reversal() {
+    let db = TempDb::new("takeaway");
+    let store = Store::open(&db.path).unwrap();
+    let bread = product_line("kornspitz", "b", 1);
+    let milk = product_line("ayran", "a", 1);
+    assert_eq!((bread.vat_rate, milk.vat_rate), (49, 100));
+    let mut service = bread.clone();
+    service
+        .extras
+        .push(catalog::product("kornspitz").unwrap().extras[0].clone());
+    assert!(catalog::check_lines(&[service.clone()]).is_err());
+    service.vat_rate = 100;
+    catalog::check_lines(&[service]).unwrap();
+    let mut order = payable_request("reduced", vec![bread, milk, product_line("cola", "c", 1)]);
+    assert_eq!(
+        parse_journal_request(&serde_json::to_string(&order).unwrap()).unwrap(),
+        order
+    );
+    for discount in [0, 76] {
+        order.request_id = format!("original-{discount}");
+        order.discount_cents = discount;
+        order.payments = vec![cash(760 - discount, 1000)];
+        let sale = store.save_demo_sale(order.clone()).unwrap();
+        store
+            .reverse_sale(&ReverseSaleRequest {
+                request_id: format!("reverse-{discount}"),
+                sale_id: sale.sale_id,
+                reason: "Retour".into(),
+            })
+            .unwrap();
+        let rows = store.list_sales().unwrap();
+        let taxes = |i: usize| {
+            rows[i]
+                .vat_breakdown
+                .iter()
+                .map(|g| g.vat_cents)
+                .collect::<Vec<_>>()
+        };
+        let expected = if discount == 0 {
+            vec![10, 23, 48]
+        } else {
+            vec![9, 20, 44]
+        };
+        assert_eq!(taxes(rows.len() - 2), expected);
+        assert_eq!(
+            taxes(rows.len() - 1),
+            expected.iter().map(|v| -v).collect::<Vec<_>>()
+        );
+    }
+}

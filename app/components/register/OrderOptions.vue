@@ -45,8 +45,14 @@ const calculation = computed<{ discountCents: number, error: string }>(() => {
   }
   if (mode.value === 'percent') {
     const raw = percentInput.value.trim()
-    if (!/^\d{1,2}$/.test(raw)) {
+    if (raw === '') {
+      return { discountCents: 0, error: 'Bitte geben Sie einen Prozentsatz ein.' }
+    }
+    if (!/^\d+$/.test(raw)) {
       return { discountCents: 0, error: 'Bitte geben Sie einen ganzen Prozentsatz von 0 bis 99 ein.' }
+    }
+    if (BigInt(raw) > 99n) {
+      return { discountCents: 0, error: 'Der Rabatt darf höchstens 99 Prozent betragen.' }
     }
     try {
       const discountCents = calculatePercentageDiscount(props.subtotalCents, Number(raw))
@@ -55,15 +61,14 @@ const calculation = computed<{ discountCents: number, error: string }>(() => {
       return { discountCents: 0, error: errorMessage(error) }
     }
   }
-  const raw = euroInput.value.trim()
-  if (raw === '') {
+  if (euroInput.value.trim() === '') {
     return { discountCents: 0, error: 'Bitte geben Sie einen Eurobetrag ein.' }
   }
-  const cents = parseEuroToCents(raw)
+  const cents = parseEuroToCents(euroInput.value)
   if (cents === null) {
     return {
       discountCents: 0,
-      error: 'Bitte geben Sie einen gültigen Eurobetrag mit höchstens zwei Nachkommastellen ein.',
+      error: 'Bitte geben Sie einen gültigen Eurobetrag mit höchstens zwei Nachkommastellen und ohne Leerzeichen im Betrag ein.',
     }
   }
   try {
@@ -207,7 +212,7 @@ onUnmounted(() => {
                 v-model="percentInput"
                 type="text"
                 inputmode="numeric"
-                maxlength="2"
+                autocomplete="off"
                 placeholder="z. B. 10"
                 :disabled="locked"
               >
@@ -245,11 +250,14 @@ onUnmounted(() => {
           </div>
         </section>
 
-        <p v-if="calculation.error" class="notice notice--error" role="alert">
-          {{ calculation.error }}
+      </div>
+
+      <div class="dialog-summary">
+        <p v-if="calculation.error" class="notice notice--error" role="alert">{{ calculation.error }}</p>
+        <p v-else-if="mode === 'percent'" class="hint percent-hint" role="note">
+          Der Rabatt von {{ formatEuro(calculation.discountCents) }} wird als fester Eurobetrag gespeichert und bleibt bei späteren Mengenänderungen unverändert.
         </p>
         <p v-if="error" class="notice notice--error" role="alert">{{ error }}</p>
-
         <dl class="preview" aria-live="polite">
           <div>
             <dt>Zwischensumme</dt>
@@ -298,7 +306,7 @@ onUnmounted(() => {
 .dialog-card {
   width: min(560px, 100%);
   max-height: calc(100dvh - 32px);
-  overflow-y: auto;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   border-radius: 18px;
@@ -312,6 +320,7 @@ onUnmounted(() => {
 .dialog-card * { box-sizing: border-box; }
 .dialog-card :is(h2, h3, p, dl, dd) { margin: 0; }
 .dialog-head {
+  flex: 0 0 auto;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -329,6 +338,10 @@ onUnmounted(() => {
 }
 h2 { font-size: 1.35rem; letter-spacing: -.03em; }
 .dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 18px 22px;
   display: flex;
   flex-direction: column;
@@ -429,12 +442,22 @@ button.icon-button {
 .preview dt { color: var(--muted, #53687f); font-size: .92rem; }
 .preview dd { font-weight: 700; text-align: right; }
 .preview .preview-total { font-size: 1.25rem; font-weight: 800; }
+.dialog-summary {
+  flex: 0 0 auto;
+  padding: 10px 22px 0;
+  border-top: 1px solid var(--line, #dde4ed);
+  background: white;
+}
+.dialog-summary p { padding-bottom: 6px; }
+.dialog-summary + .dialog-actions { border-top: none; padding-top: 10px; }
 .dialog-actions {
+  flex: 0 0 auto;
   display: flex;
   justify-content: flex-end;
   gap: 10px;
   padding: 14px 22px 20px;
   border-top: 1px solid var(--line, #dde4ed);
+  background: white;
 }
 .secondary-button,
 .primary-button {
@@ -447,7 +470,7 @@ button.icon-button {
 .secondary-button { border: 1px solid #cfdbea; background: white; }
 .primary-button { border: none; background: var(--primary, #175cd3); color: white; }
 @media (max-width: 520px) {
-  .dialog-head, .dialog-body, .dialog-actions { padding-inline: 16px; }
+  .dialog-head, .dialog-body, .dialog-summary, .dialog-actions { padding-inline: 16px; }
   .dialog-actions { flex-direction: column-reverse; }
 }
 </style>

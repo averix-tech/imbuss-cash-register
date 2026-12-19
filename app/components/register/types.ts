@@ -1,4 +1,4 @@
-import type { ParkedOrder, Payment, ProductExtra, SaleLine, SaleResult, VatBreakdown } from '../../domain/register'
+import type { ParkedOrder, Payment, ProductExtra, SaleLine, SaleRequest, SaleResult, VatBreakdown } from '../../domain/register'
 
 export type LineUpdate = {
   lineId: string
@@ -16,6 +16,15 @@ export type StornoPayload = {
   reason: string
 }
 
+export type SaleReversal = {
+  saleId: number
+  createdAt: string
+  totalCents: number
+  reason: string
+  cardRefundCents: number
+  cardRefundConfirmed: boolean
+}
+
 export type SaleHistoryEntry = {
   saleId: number
   requestId?: string
@@ -28,21 +37,35 @@ export type SaleHistoryEntry = {
   changeCents?: number
   reversed?: boolean
   reversalReason?: string
-  reversal?: { saleId: number, timestamp: string, totalCents: number }
+  reversal?: SaleReversal | null
   vatBreakdown?: VatBreakdown[]
 }
 
 export type SaleRecord = Omit<SaleHistoryEntry, 'timestamp' | 'reversed' | 'reversalReason' | 'reversal'> & {
   createdAt: string
+  isDemoBarSale?: boolean
+  parkedOrderId?: string | null
   isReversal: boolean
+  reversalOfSaleId?: number | null
   isReversed: boolean
   reversalReason: string | null
   reversedBySaleId: number | null
+  reversal?: SaleReversal | null
+}
+
+export type SalePage = {
+  sales: SaleRecord[]
+  hasMore: boolean
 }
 
 export type RegisterStorage = {
+  reserve: (request: SaleRequest, previousId: string | null) => Promise<string>
+  confirmCard: (requestId: string) => Promise<void>
+  release: (requestId: string) => Promise<string | null>
   park: (order: ParkedOrder) => Promise<ParkedOrder>
   listParked: () => Promise<ParkedOrder[]>
-  listSales: () => Promise<SaleRecord[]>
+  discard: (id: string) => Promise<void>
+  listSales: (beforeId?: number) => Promise<SalePage>
   reverse: (requestId: string, payload: StornoPayload) => Promise<SaleResult>
+  confirmRefund: (reversalSaleId: number) => Promise<void>
 }

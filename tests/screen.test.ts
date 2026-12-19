@@ -6,10 +6,21 @@ import { createSaleRequest, createSaleResult, type SaleRequest, type SaleResult,
 
 enableAutoUnmount(afterEach)
 
+function ledger() {
+  return {
+    reserve: vi.fn(async (r: SaleRequest) => r.requestId),
+    confirmCard: vi.fn(), release: vi.fn(), park: vi.fn(), listParked: vi.fn(),
+    listSales: vi.fn(), reverse: vi.fn(), confirmRefund: vi.fn(), discard: vi.fn(),
+  }
+}
+
+
 async function cash(screen: ReturnType<typeof setup>['screen'], twice = false) {
   await screen.get('.checkout-button').trigger('click')
   await screen.get('.quick-button').trigger('click')
-  const confirm = screen.get('.confirm-button')
+  await screen.get('.confirm-button').trigger('click')
+  await flushPromises()
+  const confirm = screen.get('.settle')
   await Promise.all([confirm.trigger('click'), twice && confirm.trigger('click')])
 }
 
@@ -20,7 +31,7 @@ const bosna = createSaleRequest([{
 
 function setup() {
   const saveSale = vi.fn<(request: SaleRequest) => Promise<SaleResult>>()
-  const screen = mount(RegisterScreen, { props: { saveSale } })
+  const screen = mount(RegisterScreen, { props: { storage: ledger(), saveSale } })
   const checkout = screen.get('button.checkout-button')
   const add = (name: string) => screen.get(`[aria-label^="${name} hinzufügen"]`).trigger('click')
   const total = () => screen.get('.total-value').text().replace(/\s/g, '')
@@ -80,7 +91,7 @@ it('erhält bei Fehlern Bestellung und Buchungs-ID bis zur nächsten Änderung',
 it('sperrt den Verkauf bis zur erfolgreichen Speicherprüfung und zeigt Tauri-Fehlertexte', async () => {
   const recoverCheckout = vi.fn().mockRejectedValueOnce('Schreibrechte prüfen.').mockResolvedValue(null)
   const saveSale = vi.fn().mockRejectedValue('Die Datenbank ist gesperrt.')
-  const screen = mount(RegisterScreen, { props: { saveSale, recoverCheckout } })
+  const screen = mount(RegisterScreen, { props: { storage: ledger(), saveSale, recoverCheckout } })
   expect(screen.find('.workspace').exists()).toBe(false)
   await flushPromises()
   expect(screen.get('[role="alertdialog"]').text()).toContain('Schreibrechte prüfen.')
@@ -93,6 +104,10 @@ it('sperrt den Verkauf bis zur erfolgreichen Speicherprüfung und zeigt Tauri-Fe
   expect(screen.find('.workspace').exists()).toBe(false)
   await screen.get('.retry').trigger('click')
   await flushPromises()
+  expect(screen.get('[role="alertdialog"]').text()).toContain('Gesicherte Zahlung fehlt')
+  recoverCheckout.mockResolvedValueOnce({ request: saveSale.mock.calls[0][0], result: null })
+  await screen.get('.retry').trigger('click')
+  await flushPromises()
   expect(screen.get('.order-line').text()).toContain('Käsekrainer')
 })
 
@@ -100,7 +115,7 @@ it('setzt nach Neuladen ausschließlich den offenen Vorgang mit seiner ID fort',
   const request = bosna
   const saveSale = vi.fn().mockResolvedValue(createSaleResult(request, 1))
   const recoverCheckout = vi.fn().mockResolvedValue({ request, result: null })
-  const screen = mount(RegisterScreen, { props: { saveSale, recoverCheckout } })
+  const screen = mount(RegisterScreen, { props: { storage: ledger(), saveSale, recoverCheckout } })
   await flushPromises()
   expect(screen.get('.product-button').attributes('disabled')).toBeDefined()
   expect(screen.get('.clear-button').attributes('disabled')).toBeDefined()
@@ -114,7 +129,7 @@ it('setzt nach Neuladen ausschließlich den offenen Vorgang mit seiner ID fort',
 it('zeigt eine verlorene Bestätigung nach Neuladen ohne erneute Buchung', async () => {
   const saveSale = vi.fn().mockReturnValueOnce(new Promise(() => {}))
   const recoverCheckout = vi.fn().mockResolvedValueOnce(null)
-  const props = { saveSale, recoverCheckout }
+  const props = { storage: ledger(), saveSale, recoverCheckout }
   const screen = mount(RegisterScreen, { props })
   await flushPromises()
   await screen.get('.product-button').trigger('click')
@@ -140,7 +155,7 @@ it('behält bei fremder Bestätigung die eigene Bestellung und setzt nur deren Z
   const recoverCheckout = vi.fn().mockResolvedValueOnce(null).mockResolvedValue(foreign)
   const saveSale = vi.fn().mockResolvedValueOnce(foreign.result)
     .mockImplementation((request: SaleRequest) => Promise.resolve(createSaleResult(request, 13)))
-  const screen = mount(RegisterScreen, { props: { saveSale, recoverCheckout } })
+  const screen = mount(RegisterScreen, { props: { storage: ledger(), saveSale, recoverCheckout } })
   await flushPromises()
   await screen.get('.product-button').trigger('click')
   await cash(screen)
@@ -160,7 +175,7 @@ it('behält bei fremder Bestätigung die eigene Bestellung und setzt nur deren Z
 it('akzeptiert bei gleicher ID keine abweichende Zahlung aus dem Journal', async () => {
   const recoverCheckout = vi.fn().mockResolvedValueOnce(null)
   const saveSale = vi.fn().mockRejectedValue('Abbruch')
-  const screen = mount(RegisterScreen, { props: { saveSale, recoverCheckout } })
+  const screen = mount(RegisterScreen, { props: { storage: ledger(), saveSale, recoverCheckout } })
   await flushPromises()
   await screen.get('.product-button').trigger('click')
   await cash(screen)
@@ -180,6 +195,7 @@ it('akzeptiert bei gleicher ID keine abweichende Zahlung aus dem Journal', async
 it('parkt Varianten, lädt neu und sichert Änderungen vor einer geteilten Zahlung', async () => {
   const db = new Map<string, ParkedOrder>()
   const storage = {
+    ...ledger(),
     park: vi.fn(async (order: ParkedOrder) => { db.set(order.id, order); return order }),
     listParked: async () => [...db.values()],
     listSales: vi.fn(), reverse: vi.fn(),
@@ -219,9 +235,13 @@ it('parkt Varianten, lädt neu und sichert Änderungen vor einer geteilten Zahlu
   expect(db.size).toBe(1)
   await second.get('[data-mode="split"]').trigger('click')
   await second.get('#payment-card-amount').setValue('3,50')
-  await second.get('#payment-card-confirmed').setValue(true)
   await second.get('#payment-cash-given').setValue('20')
   await second.get('.confirm-button').trigger('click')
+  await flushPromises()
+  expect(second.get('.settle').attributes('disabled')).toBeDefined()
+  await second.get('#payment-card-confirmed').setValue(true)
+  await flushPromises()
+  await second.get('.settle').trigger('click')
   await flushPromises()
   const request = saveSale.mock.calls[0]![0]
   expect(request.parkedOrderId).toBe([...db.keys()][0])
@@ -240,9 +260,10 @@ it('zeigt eine Gegenbuchung beim Original und lässt die aktuelle Bestellung bei
     reversalReason: 'Falsch erfasst', createdAt: '2026-04-04T10:03:00Z',
   }
   const storage = {
+    ...ledger(),
     listParked: vi.fn(), park: vi.fn(),
-    listSales: vi.fn().mockResolvedValueOnce([sale]).mockResolvedValue([reversed, reversal]),
-    reverse: vi.fn().mockResolvedValue(reversal),
+    listSales: vi.fn().mockResolvedValueOnce({ sales: [sale], hasMore: false }).mockResolvedValue({ sales: [reversed, reversal], hasMore: false }),
+    reverse: vi.fn(async (requestId: string) => ({ ...reversal, requestId })),
   }
   const screen = mount(RegisterScreen, { props: { storage, saveSale: vi.fn() } })
   await screen.get('.product-button').trigger('click')
@@ -262,4 +283,161 @@ it('zeigt eine Gegenbuchung beim Original und lässt die aktuelle Bestellung bei
   expect(info).toContain('StornoNr.2')
   expect(info).toContain('-€4,90')
   expect(info).toContain('Falscherfasst')
+})
+
+it('gleicht eine verlorene Parkantwort vor der nächsten Zahlung anhand der gebundenen ID ab', async () => {
+  const storage = ledger()
+  let saved: ParkedOrder
+  storage.park.mockImplementation(async (order: ParkedOrder) => {
+    saved = { ...order, lines: order.lines.map(line => Object.fromEntries(Object.entries(line).reverse()) as typeof line) }
+    throw new Error('Antwort verloren')
+  })
+  storage.listParked.mockResolvedValueOnce([]).mockRejectedValueOnce('Lesefehler').mockImplementation(async () => [saved])
+  const saveSale = vi.fn(async (request: SaleRequest) => createSaleResult(request, 5))
+  const screen = mount(RegisterScreen, { props: { storage, saveSale } })
+  await screen.get('.product-button').trigger('click')
+  await screen.get('.park').trigger('click')
+  await flushPromises()
+  await screen.get('#parked-order-name').setValue('Anton')
+  await screen.get('.park-form').trigger('submit')
+  await flushPromises()
+  expect(screen.find('.workspace').exists()).toBe(false)
+  await screen.get('.retry').trigger('click')
+  await flushPromises()
+  expect(screen.find('.workspace').exists()).toBe(false)
+  await screen.get('.retry').trigger('click')
+  await flushPromises()
+  await cash(screen)
+  expect(saveSale.mock.calls[0]![0].parkedOrderId).toBe(saved!.id)
+  expect(storage.reserve.mock.calls[0]![0].parkedOrderId).toBe(saved!.id)
+})
+
+it('sichert den Kartenbetrag vor Terminalzahlung und erlaubt Änderungen nur nach Klärung', async () => {
+  const storage = ledger()
+  const saveSale = vi.fn()
+  const screen = mount(RegisterScreen, { props: { storage, saveSale } })
+  await screen.get('.product-button').trigger('click')
+  await screen.get('.checkout-button').trigger('click')
+  await screen.get('[data-mode="card"]').trigger('click')
+  await screen.get('.confirm-button').trigger('click')
+  await flushPromises()
+  const req = storage.reserve.mock.calls[0]![0]
+  expect(req.payments[0]).toMatchObject({ method: 'card', confirmed: false, amountCents: 450 })
+  await screen.get('#payment-card-confirmed').setValue(true)
+  await flushPromises()
+  expect(storage.confirmCard).toHaveBeenCalledWith(req.requestId)
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  await flushPromises()
+  expect(screen.text()).toContain('rückerstatten')
+  expect(screen.find('[data-mode="cash"]').exists()).toBe(false)
+  expect(screen.get('.product-button').attributes('disabled')).toBeDefined()
+  expect(screen.get('.release').attributes('disabled')).toBeDefined()
+  screen.unmount()
+  const recoverCheckout = async () => ({ request: req, result: null, reserved: true, cardConfirmed: true })
+  const restart = mount(RegisterScreen, { props: { storage, saveSale, recoverCheckout } })
+  await flushPromises()
+  expect(restart.text()).toContain('Terminalzahlung bestätigt')
+  await restart.get('.resolve').trigger('click')
+  await restart.get('input[type="checkbox"]').setValue(true)
+  await restart.get('.release').trigger('click')
+  await flushPromises()
+  expect(storage.release).toHaveBeenCalledWith(req.requestId)
+  expect(saveSale).not.toHaveBeenCalled()
+  expect(restart.get('.order-line').text()).toContain('Käsekrainer')
+})
+
+it('behält nach Storno-Antwortverlust die Buchungs-ID und prüft die Gegenbuchungssumme', async () => {
+  const storage = ledger()
+  storage.listSales.mockResolvedValue({ sales: [{ ...bosna, ...createSaleResult(bosna, 1), createdAt: '2026-04-04T10:00:00Z' }], hasMore: false })
+  storage.reverse.mockRejectedValueOnce('Übertragung').mockImplementationOnce(async (requestId: string) =>
+    ({ requestId, saleId: 2, totalCents: -491, changeCents: 0 }))
+    .mockImplementation(async (requestId: string) => ({ requestId, saleId: 2, totalCents: -490, changeCents: 0 }))
+  const screen = mount(RegisterScreen, { props: { storage, saveSale: vi.fn() } })
+  await screen.get('.history').trigger('click')
+  await flushPromises()
+  await screen.get('.storno-button').trigger('click')
+  await screen.get('#storno-reason').setValue('Fehler')
+  await screen.get('.confirm-storno').trigger('click')
+  await flushPromises()
+  expect(screen.get('[role="alertdialog"]').text()).toContain('Stornobestätigung')
+  await screen.get('.confirm-storno').trigger('click')
+  await flushPromises()
+  expect(new Set(storage.reverse.mock.calls.map(args => args[0])).size).toBe(1)
+  expect(screen.get('[role="status"]').text()).toContain('Gegenbuchung Nr. 2')
+})
+
+it('liest den Verlauf seitenweise und aktualisiert nach einer Kartenerstattung dieselbe Seite', async () => {
+  const storage = ledger()
+  let confirmed = false
+  const sale = {
+    ...bosna, ...createSaleResult(bosna, 1), createdAt: '2026-04-04T10:00:00Z',
+    payments: [{ ...bosna.payments[0], method: 'card' }],
+  }
+  storage.listSales.mockImplementation(async (before?: number) => before === undefined
+    ? { sales: [{ ...sale, saleId: 31, isReversed: false }], hasMore: true }
+    : {
+        sales: [{ ...sale, isReversed: true, reversedBySaleId: 32, reversal: {
+          saleId: 32, createdAt: sale.createdAt, reason: 'Retour', totalCents: -490,
+          cardRefundCents: 490, cardRefundConfirmed: confirmed,
+        } }],
+        hasMore: false,
+      })
+  storage.confirmRefund.mockRejectedValueOnce('Fehler').mockImplementation(async () => { confirmed = true })
+  const screen = mount(RegisterScreen, { props: { storage, saveSale: vi.fn() } })
+  await screen.get('.history').trigger('click')
+  await flushPromises()
+  await screen.get('.pager-next').trigger('click')
+  await flushPromises()
+  expect(storage.listSales).toHaveBeenLastCalledWith(31)
+  await screen.get('.refund-button').trigger('click')
+  await screen.get('.refund-check input').setValue(true)
+  await screen.get('.confirm-refund').trigger('click')
+  await flushPromises()
+  expect(screen.get('.refund-card').text()).toContain('Fehler')
+  await screen.get('.confirm-refund').trigger('click')
+  await flushPromises()
+  expect(storage.confirmRefund).toHaveBeenLastCalledWith(32)
+  expect(storage.listSales).toHaveBeenLastCalledWith(31)
+  expect(screen.find('.refund-state--done').exists()).toBe(true)
+  await screen.get('.pager-previous').trigger('click')
+  await flushPromises()
+  expect(screen.get('.sale-card').text()).toContain('Nr. 31')
+})
+
+it('entfernt die aktuell geladene Parkbestellung nach Bestätigung ohne Verkauf', async () => {
+  const storage = ledger()
+  storage.listParked.mockResolvedValue([{ ...bosna, name: 'Test', id: 'test-1' }])
+  const saveSale = vi.fn()
+  const screen = mount(RegisterScreen, { props: { storage, saveSale } })
+  await screen.get('.park').trigger('click')
+  await flushPromises()
+  await screen.get('.resume-button').trigger('click')
+  await screen.get('.park').trigger('click')
+  await flushPromises()
+  await screen.get('.discard-button').trigger('click')
+  expect(storage.discard).not.toHaveBeenCalled()
+  await screen.get('.confirm-discard-button').trigger('click')
+  await flushPromises()
+  expect(storage.discard).toHaveBeenCalledExactlyOnceWith('test-1')
+  expect(screen.find('.order-line').exists()).toBe(false)
+  expect(saveSale).not.toHaveBeenCalled()
+})
+
+it('zeigt vor erfolgreicher Reservierung bei Journalfehler keine Zahlungsbestätigung', async () => {
+  const storage = ledger()
+  storage.reserve.mockRejectedValue(new Error('Journal gesperrt'))
+  const saveSale = vi.fn()
+  const screen = mount(RegisterScreen, { props: { storage, saveSale, recoverCheckout: async () => null } })
+  await flushPromises()
+  await screen.get('.product-button').trigger('click')
+  await screen.get('.checkout-button').trigger('click')
+  await screen.get('[data-mode="card"]').trigger('click')
+  await screen.get('.confirm-button').trigger('click')
+  await flushPromises()
+  expect(screen.get('[role="alertdialog"]').text()).toContain('Journal gesperrt')
+  expect(screen.find('#payment-card-confirmed').exists()).toBe(false)
+  expect(saveSale).not.toHaveBeenCalled()
+  await screen.get('.retry').trigger('click')
+  await flushPromises()
+  expect(screen.get('.order-line').text()).toContain('Käsekrainer')
 })

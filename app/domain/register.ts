@@ -1,3 +1,4 @@
+import { hasVisibleContent } from './visibleText'
 import { PRODUCTS, type Product, type ProductExtra, type VatRate } from './catalog'
 
 export type { ProductExtra, VatRate } from './catalog'
@@ -46,7 +47,7 @@ export type SaleResult = {
   changeCents: number
 }
 
-export type Checkout = { request: SaleRequest, result: SaleResult | null, reversedBySaleId?: number | null }
+export type Checkout = { reserved?: boolean, cardConfirmed?: boolean, request: SaleRequest, result: SaleResult | null, reversedBySaleId?: number | null }
 
 export type VatBreakdown = {
   vatRate: VatRate
@@ -135,8 +136,8 @@ function assertQuantity(quantity: number, allowZero = false): void {
 }
 
 function assertVatRate(vatRate: number): asserts vatRate is VatRate {
-  if (vatRate !== 10 && vatRate !== 20) {
-    throw new RangeError('Steuersatz muss 10 oder 20 Prozent betragen.')
+  if (vatRate !== 4.9 && vatRate !== 10 && vatRate !== 20) {
+    throw new RangeError('Steuersatz muss 4,9, 10 oder 20 Prozent betragen.')
   }
 }
 
@@ -234,7 +235,13 @@ function cloneExtra(extra: ProductExtra): ProductExtra {
 
 function cloneLine(line: SaleLine): SaleLine {
   return {
-    ...line,
+    lineId: line.lineId,
+    productId: line.productId,
+    name: line.name,
+    unitPriceCents: line.unitPriceCents,
+    quantity: line.quantity,
+    note: line.note,
+    vatRate: line.vatRate,
     extras: (Array.isArray(line.extras) ? line.extras : []).map(cloneExtra),
   }
 }
@@ -359,6 +366,10 @@ export function formatEuro(cents: number): string {
  * Grundposition wird zusammengefasst; Extras oder Notizen erzeugen eigene
  * Positionen mit eigener lineId.
  */
+export function rateForSelection(product: Product, extras: readonly ProductExtra[]): VatRate {
+  return product.vatRate === 4.9 && extras.length ? 10 : product.vatRate
+}
+
 export function addProduct(
   lines: readonly SaleLine[],
   product: Product,
@@ -416,7 +427,7 @@ export function addProduct(
     quantity: 1,
     extras,
     note,
-    vatRate: product.vatRate,
+    vatRate: rateForSelection(product, extras),
   })
   return nextLines
 }
@@ -618,11 +629,11 @@ export function calculateOrderSummary(draft: OrderDraft): OrderSummary {
   }
 
   const vatGroups: VatBreakdown[] = []
-  for (const vatRate of [10, 20] as const) {
+  for (const vatRate of [4.9, 10, 20] as const) {
     const gross = groups.get(vatRate)
     if (gross === undefined) continue
-    const rate = BigInt(vatRate)
-    const denominator = 100n + rate
+    const rate = vatRate === 4.9 ? 49n : BigInt(vatRate) * 10n
+    const denominator = 1000n + rate
     const numerator = gross * rate
     const vat = (2n * numerator + denominator) / (2n * denominator)
     const net = gross - vat
@@ -677,7 +688,7 @@ export function createParkedOrder(
   name: string,
 ): ParkedOrder {
   assertId(id, 'Bestell-ID fehlt.')
-  assertText(name, 'Name der geparkten Bestellung fehlt.')
+  if (!hasVisibleContent(name)) throw new Error('Name der geparkten Bestellung fehlt.')
   if (name.length > MAX_ORDER_NAME_LENGTH) {
     throw new RangeError(`Name der geparkten Bestellung darf höchstens ${MAX_ORDER_NAME_LENGTH} Zeichen lang sein.`)
   }
@@ -749,6 +760,7 @@ export function validatePayments(
       if (payment.tenderedCents < payment.amountCents) {
         throw new RangeError('Bar gegeben muss mindestens dem Baranteil entsprechen.')
       }
+      if (!payment.confirmed) throw new Error('Baranteil muss bestätigt werden.')
       cashCents += payment.amountCents
       changeCents += payment.tenderedCents - payment.amountCents
     }

@@ -1,6 +1,6 @@
 <script setup lang="ts">
-import { Clock3, RotateCcw, Save, X } from '@lucide/vue'
-import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
+import { Clock3, RotateCcw, Save, Trash2, X } from '@lucide/vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   calculateOrderSummary,
   formatEuro,
@@ -8,6 +8,7 @@ import {
   type OrderDraft,
   type ParkedOrder,
 } from '../../domain/register'
+import { trimVisibleText } from '../../domain/visibleText'
 
 const props = defineProps<{
   draft: OrderDraft
@@ -21,6 +22,7 @@ const props = defineProps<{
 const emit = defineEmits<{
   park: [name: string]
   resume: [order: ParkedOrder]
+  discard: [id: string]
   close: []
 }>()
 
@@ -28,8 +30,11 @@ const dialog = ref<HTMLElement>()
 const nameInput = ref(props.currentName ?? '')
 const nameError = ref('')
 const pendingResume = ref<ParkedOrder | null>(null)
+const pendingDiscard = ref<ParkedOrder | null>(null)
+const discardSubmitted = ref(false)
 
 const locked = computed(() => props.disabled === true || props.busy === true)
+const discardLocked = computed(() => locked.value || discardSubmitted.value)
 const hasOpenOrder = computed(() => props.draft.lines.length > 0)
 const currentItemCount = computed(() => props.draft.lines.reduce((sum, line) => sum + line.quantity, 0))
 
@@ -51,9 +56,9 @@ function parkCurrent(): void {
     nameError.value = 'Es gibt keine offene Bestellung zum Parken.'
     return
   }
-  const name = nameInput.value.trim()
-  if (name === '') {
-    nameError.value = 'Bitte geben Sie einen Namen für die Bestellung ein.'
+  const name = trimVisibleText(nameInput.value)
+  if (name === null) {
+    nameError.value = 'Bitte geben Sie einen sichtbaren Namen für die Bestellung ein.'
     return
   }
   if (name.length > MAX_ORDER_NAME_LENGTH) {
@@ -85,20 +90,63 @@ function confirmDiscardAndResume(): void {
   emit('resume', order)
 }
 
-function close(): void {
+function requestDiscard(order: ParkedOrder): void {
+  if (locked.value) return
+  pendingDiscard.value = order
+  discardSubmitted.value = false
+}
+
+function cancelDiscard(): void {
   if (props.busy) return
+  pendingDiscard.value = null
+  discardSubmitted.value = false
+}
+
+function confirmDiscard(): void {
+  if (discardLocked.value || !pendingDiscard.value) return
+  const order = pendingDiscard.value
+  discardSubmitted.value = true
+  emit('discard', order.id)
+}
+
+function close(): void {
+  if (props.busy || discardSubmitted.value) return
   emit('close')
 }
 
 function onKeydown(event: KeyboardEvent): void {
   if (event.key !== 'Escape') return
   event.stopPropagation()
-  if (pendingResume.value) {
+  if (pendingDiscard.value) {
+    cancelDiscard()
+  } else if (pendingResume.value) {
     cancelConflict()
   } else {
     close()
   }
 }
+
+watch(() => props.busy, (busy, wasBusy) => {
+  if (busy) {
+    discardSubmitted.value = true
+  } else if (wasBusy) {
+    discardSubmitted.value = false
+  }
+})
+
+watch(() => props.error, (error) => {
+  if (error) discardSubmitted.value = false
+})
+
+watch(() => props.orders, (orders) => {
+  if (pendingDiscard.value && !orders.some(order => order.id === pendingDiscard.value?.id)) {
+    pendingDiscard.value = null
+    discardSubmitted.value = false
+  }
+  if (pendingResume.value && !orders.some(order => order.id === pendingResume.value?.id)) {
+    pendingResume.value = null
+  }
+})
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
@@ -118,6 +166,7 @@ onUnmounted(() => {
       role="dialog"
       aria-modal="true"
       aria-labelledby="parked-orders-title"
+      :inert="!!pendingDiscard"
       tabindex="-1"
     >
       <header class="dialog-head">
@@ -210,28 +259,90 @@ onUnmounted(() => {
                   <p class="parked-lines">{{ parkedLinesText(order) }}</p>
                   <p v-if="order.note.trim()" class="parked-note">Notiz: {{ order.note }}</p>
                 </div>
-                <button
-                  type="button"
-                  class="resume-button"
-                  :disabled="locked"
-                  :aria-label="`Bestellung ${order.name} wiederaufnehmen`"
-                  @click="requestResume(order)"
-                >
-                  <RotateCcw :size="18" aria-hidden="true" />
-                  Wiederaufnehmen
-                </button>
+                <div class="parked-actions">
+                  <button
+                    type="button"
+                    class="resume-button"
+                    :disabled="locked"
+                    :aria-label="`Bestellung ${order.name} wiederaufnehmen`"
+                    @click="requestResume(order)"
+                  >
+                    <RotateCcw :size="18" aria-hidden="true" />
+                    Wiederaufnehmen
+                  </button>
+                  <button
+                    type="button"
+                    class="discard-button"
+                    :disabled="locked"
+                    :aria-label="`Bestellung ${order.name} löschen`"
+                    @click="requestDiscard(order)"
+                  >
+                    <Trash2 :size="18" aria-hidden="true" />
+                    Löschen
+                  </button>
+                </div>
               </li>
             </ul>
           </section>
         </template>
       </div>
 
-      <footer v-if="!pendingResume" class="dialog-actions">
+      <footer v-if="!pendingResume && !pendingDiscard" class="dialog-actions">
         <button type="button" class="secondary-button" :disabled="busy" @click="close">
           Schließen
         </button>
       </footer>
     </section>
+
+    <div v-if="pendingDiscard" class="discard-backdrop">
+      <section
+        class="discard-card"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="parked-discard-title"
+        aria-describedby="parked-discard-hint"
+        tabindex="-1"
+      >
+        <div class="discard-head">
+          <Trash2 :size="22" aria-hidden="true" />
+          <h3 id="parked-discard-title">Unbezahlte Parkbestellung löschen?</h3>
+        </div>
+        <p id="parked-discard-hint" class="discard-hint">
+          Die Bestellung „{{ pendingDiscard.name }}“ über
+          {{ formatEuro(calculateOrderSummary(pendingDiscard).totalCents) }} wird endgültig gelöscht.
+          Das kann nicht rückgängig gemacht werden.
+        </p>
+        <dl class="discard-facts">
+          <div>
+            <dt>Name</dt>
+            <dd>{{ pendingDiscard.name }}</dd>
+          </div>
+          <div>
+            <dt>Betrag</dt>
+            <dd>{{ formatEuro(calculateOrderSummary(pendingDiscard).totalCents) }}</dd>
+          </div>
+        </dl>
+        <p v-if="error" class="notice notice--error" role="alert">{{ error }}</p>
+        <div class="discard-actions">
+          <button
+            type="button"
+            class="secondary-button cancel-discard"
+            :disabled="busy"
+            @click="cancelDiscard"
+          >
+            Abbrechen
+          </button>
+          <button
+            type="button"
+            class="danger-button confirm-discard-button"
+            :disabled="discardLocked"
+            @click="confirmDiscard"
+          >
+            {{ busy ? 'Wird gelöscht …' : 'Endgültig löschen' }}
+          </button>
+        </div>
+      </section>
+    </div>
   </div>
 </template>
 
@@ -248,7 +359,7 @@ onUnmounted(() => {
 .dialog-card {
   width: min(760px, 100%);
   max-height: calc(100dvh - 32px);
-  overflow-y: auto;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   border-radius: 18px;
@@ -262,6 +373,7 @@ onUnmounted(() => {
 .dialog-card * { box-sizing: border-box; }
 .dialog-card :is(h2, h3, p, ul) { margin: 0; }
 .dialog-head {
+  flex: 0 0 auto;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -279,6 +391,10 @@ onUnmounted(() => {
 }
 h2 { font-size: 1.35rem; letter-spacing: -.03em; }
 .dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 18px 22px;
   display: flex;
   flex-direction: column;
@@ -325,7 +441,8 @@ button.icon-button {
 .primary-button,
 .secondary-button,
 .danger-button,
-.resume-button {
+.resume-button,
+.discard-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -339,6 +456,14 @@ button.icon-button {
 .secondary-button { border: 1px solid #cfdbea; background: white; }
 .danger-button { border: none; background: #b42318; color: white; }
 .resume-button { border: 1px solid #b9d5fa; background: #edf4ff; color: #164eb2; white-space: nowrap; }
+.discard-button { border: 1px solid #f0b8b4; background: white; color: #a1251d; white-space: nowrap; }
+.parked-actions {
+  display: flex;
+  align-items: center;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 6px;
+}
 .hint { color: var(--muted, #53687f); font-size: .88rem; }
 .notice { padding: 10px 12px; border-radius: 10px; font-size: .92rem; font-weight: 600; }
 .notice--error { background: #ffebeb; color: #942627; }
@@ -412,14 +537,65 @@ button.icon-button {
   margin-top: 4px;
 }
 .dialog-actions {
+  flex: 0 0 auto;
   display: flex;
   justify-content: flex-end;
   padding: 14px 22px 20px;
   border-top: 1px solid var(--line, #dde4ed);
+  background: white;
+}
+.discard-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 60;
+  display: grid;
+  place-items: center;
+  padding: 16px;
+  background: rgb(18 40 64 / .55);
+}
+.discard-card {
+  width: min(500px, 100%);
+  max-height: calc(100dvh - 32px);
+  overflow-y: auto;
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 20px;
+  border-radius: 18px;
+  background: white;
+  color: var(--ink, #122840);
+  box-shadow: 0 20px 60px rgb(18 40 64 / .32);
+  font-family: 'DM Sans Variable', system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+}
+.discard-card * { box-sizing: border-box; }
+.discard-card :is(h3, p, dl, dd) { margin: 0; }
+.discard-head { display: flex; align-items: center; gap: 8px; color: #9c1c14; }
+.discard-head h3 { font-size: 1.12rem; color: var(--ink, #122840); }
+.discard-hint { color: var(--muted, #53687f); font-size: .92rem; line-height: 1.45; }
+.discard-facts {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: #f3f7fc;
+}
+.discard-facts div { display: flex; justify-content: space-between; gap: 12px; }
+.discard-facts dt { color: var(--muted, #53687f); font-size: .88rem; }
+.discard-facts dd { font-weight: 750; text-align: right; overflow-wrap: anywhere; }
+.discard-actions {
+  display: flex;
+  justify-content: flex-end;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
 }
 @media (max-width: 600px) {
   .dialog-head, .dialog-body, .dialog-actions { padding-inline: 16px; }
   .park-row, .parked-order { flex-direction: column; align-items: stretch; }
-  .resume-button { width: 100%; }
+  .parked-actions { flex-direction: column; align-items: stretch; }
+  .resume-button, .discard-button { width: 100%; }
+  .discard-actions { flex-direction: column-reverse; }
 }
 </style>

@@ -44,17 +44,35 @@ sind in dieser Phase deaktiviert.
    Eine zweite Bestellung unter einem anderen Namen parken und die App neu starten.
    Beide Bestellungen sind dort wieder abrufbar. Beim Öffnen bleibt die gespeicherte
    Fassung erhalten. „Aktualisieren“ oder „Kassieren“ sichert Änderungen.
-   Erst die erfolgreiche Buchung entfernt den Eintrag aus der Parkliste.
+   Der erfolgreiche Verkauf entfernt den Eintrag. Abgesagte Aufträge unter
+   „Parken & öffnen“ mit „Löschen“ verwerfen und die Rückfrage bestätigen.
 3. Erste Bestellung öffnen. „Kassieren“ zeigt die enthaltene USt je Satz.
-   Bei „Bar + Karte“ 2,56 € als Kartenanteil eintragen. Im Demomodus den
-   erfolgreichen Terminalvorgang simulieren und bestätigen. Bei 10 € gegeben
-   beträgt das Rückgeld 5 €. „Zahlung bestätigen“ speichert beide Anteile.
+   Bei „Bar + Karte“ 2,56 € als Kartenanteil und 10 € vorgesehenes Bargeld
+   eintragen. „Zahlung vorbereiten“ sichert den Vorgang. Erst jetzt im
+   Demomodus die Terminalzahlung simulieren und bestätigen. Bei 5 € Baranteil
+   sind 5 € Rückgeld fällig. Mit „Bargeld erhalten & buchen“ abschließen.
 4. Bei der zweiten Bestellung „Bar“ und „Passend“ oder „Karte“ wählen.
    Kartenumsätze und Erstattungen werden extern abgewickelt. Die App speichert
    die bestätigten Beträge und führt keine Terminalaktionen durch.
 5. Über „Verlauf“ einen Verkauf stornieren und den Grund angeben.
    Die Gegenbuchung erhält eine eigene Nummer und verweist auf das Original.
    Zahlungsanteile, Umsatz und Steuer werden mit umgekehrtem Vorzeichen erfasst.
+   Die Kartenerstattung bleibt offen. Terminalstatus prüfen und die Erstattung
+   nach erfolgreicher Rückzahlung im Verlauf gesondert bestätigen.
+
+## Steuerbeispiele
+
+Für den Demo-Kornspitz nehmen wir eine nach KN 1905 90 30 begünstigte Rezeptur
+und eine Lieferung zum Mitnehmen ab 1. Juli 2026 an. Die konkrete Einstufung
+ist vor einem echten Einsatz anhand der Produktdaten zu prüfen. Das Beispiel
+verwendet 4,9 % für das unbelegte Gebäck und 10 % bei „Service vor Ort“
+(Restaurationsleistung) oder der Variante mit Butter. Die Auswahl erfolgt am
+Stift der Position. Siehe [BMF zur Lebensmittellieferung](https://www.bmf.gv.at/rechtsnews/steuern-rechtsnews/aktuelle-infos-und-erlaesse/fachinformationen---umsatzsteuer/umsatzsteuersenkung-auf-ausgewaehlte-nahrungsmittel.html).
+Für einfachen Ayran als Joghurtgetränk sind 10 % hinterlegt
+([UStR Rz 1173d](https://findok.bmf.gv.at/findok/resources/pdf/e13778e5-c8ce-460d-87cb-fbf73d461300/19969.22.1.pdf#page=381)).
+SQLite speichert Steuersätze in Promille. Das Kennzeichen `is_demo_bar_sale`
+umfasst auch Kartenumsätze nach [§ 131b BAO](https://www.ris.bka.gv.at/NormDokument.wxe?Abfrage=Bundesnormen&Gesetzesnummer=10003940&Paragraf=131b).
+Die Bargeldbewegung ergibt sich aus den verbuchten Anteilen mit `method='cash'`.
 
 Die lokale Datenbank liegt unter Linux standardmäßig in
 `~/.local/share/at.imbuss-bude.kasse/demo.sqlite3`. Die erste Öffnung
@@ -69,7 +87,7 @@ Die folgenden Abfragen zeigen Verkäufe und Positionen in einem SQLite-Client.
 ```sql
 SELECT id, created_at, total_cents, reversal_of_sale_id, reversal_reason FROM sales ORDER BY id DESC;
 SELECT sale_id, method, amount_cents, tendered_cents, change_cents FROM payments;
-SELECT sale_id, vat_rate, gross_cents, net_cents, vat_cents FROM sale_vat;
+SELECT sale_id, vat_permille, gross_cents, net_cents, vat_cents FROM sale_vat;
 SELECT sale_id, name, quantity, unit_price_cents, line_total_cents
 FROM sale_lines ORDER BY sale_id DESC, line_index;
 ```
@@ -82,6 +100,12 @@ wie `demo.sqlite3`. Beide Dateien gehören zusammen. Beim Start und nach
 einem Speicherfehler gleicht die Kasse den letzten Vorgang mit den
 gespeicherten Verkäufen ab.
 
+- Eine fehlende oder abweichende Datenbank sperrt den Start. Für die Wiederherstellung
+  einen gemeinsamen konsistenten Stand beider Datenbanken verwenden.
+- „Zahlung abgleichen“ zeigt den vorbereiteten Betrag und eine gegebenenfalls
+  gespeicherte Terminalbestätigung. Vor dem Fortsetzen die tatsächlich erhaltenen
+  Beträge prüfen. Über „Zahlung klären“ nur nach Ausschluss einer Zahlung oder
+  vollständiger Rückzahlung zur Bearbeitung zurückkehren.
 - Bei „Buchungsstatus ungeklärt“ das Speicherproblem beheben und „Erneut prüfen“ wählen.
 - Bei einer offenen Buchung mit „Verkauf fortsetzen“ die unveränderte Buchung abschließen. Keine erneute Zahlung anfordern.
 - Bei einem bereits gespeicherten Verkauf die angezeigte Nummer und den Betrag prüfen.

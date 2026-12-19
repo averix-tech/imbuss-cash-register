@@ -114,3 +114,99 @@ it('meldet Fehler, Busy-Zustand und Schließen', async () => {
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
   expect(wrapper.emitted('close')).toHaveLength(2)
 })
+
+it.each([
+  ['Nullbreite-Leerzeichen', '​'],
+  ['BOM', '﻿'],
+  ['ZWJ', '‍'],
+  ['geschützte Leerzeichen', '  '],
+  ['Steuerzeichen', '\u0007\u0000'],
+  ['kombinierendes Zeichen', '́'],
+  ['Mischung', ' ​ ﻿ '],
+])('lehnt unsichtbare Parknamen ab: %s', async (_label, value) => {
+  const wrapper = mount(ParkedOrders, {
+    props: { draft: makeDraft(), orders: [] },
+  })
+  await wrapper.get('#parked-order-name').setValue(value)
+  await wrapper.get('.park-form').trigger('submit')
+  expect(wrapper.emitted('park')).toBeUndefined()
+  expect(wrapper.get('[role="alert"]').text()).toContain('sichtbaren Namen')
+})
+
+it('erhält normale deutsche Parknamen unverändert', async () => {
+  const wrapper = mount(ParkedOrders, {
+    props: { draft: makeDraft(), orders: [] },
+  })
+  await wrapper.get('#parked-order-name').setValue(' Abholung Jörg Müßig ')
+  await wrapper.get('.park-form').trigger('submit')
+  expect(wrapper.emitted('park')).toEqual([['Abholung Jörg Müßig']])
+})
+
+it('löscht eine unbezahlte Parkbestellung erst nach ausdrücklicher Bestätigung mit Name und Betrag', async () => {
+  const orders = [makeParked('p-1', 'Tisch 3'), makeParked('p-2', 'Abholung Müller')]
+  const wrapper = mount(ParkedOrders, {
+    props: { draft: makeDraft(), orders },
+  })
+
+  await wrapper.get('[aria-label="Bestellung Abholung Müller löschen"]').trigger('click')
+  expect(wrapper.emitted('discard')).toBeUndefined()
+  const confirm = wrapper.get('.discard-card')
+  expect(confirm.attributes('role')).toBe('alertdialog')
+  const text = normalize(confirm.text())
+  expect(text).toContain('Abholung Müller')
+  expect(text).toContain('€ 11,00')
+  expect(text).toContain('endgültig gelöscht')
+  expect(wrapper.get('.dialog-card').attributes('inert')).toBeDefined()
+
+  await wrapper.get('.confirm-discard-button').trigger('click')
+  expect(wrapper.emitted('discard')).toEqual([['p-2']])
+  expect(wrapper.get('.confirm-discard-button').attributes('disabled')).toBeDefined()
+  await wrapper.get('.confirm-discard-button').trigger('click')
+  expect(wrapper.emitted('discard')).toHaveLength(1)
+
+  await wrapper.setProps({ busy: true })
+  expect(wrapper.get('.confirm-discard-button').text()).toContain('Wird gelöscht')
+  expect(wrapper.get('.cancel-discard').attributes('disabled')).toBeDefined()
+  await wrapper.setProps({ busy: false, orders: [orders[0]] })
+  expect(wrapper.find('.discard-card').exists()).toBe(false)
+  expect(wrapper.findAll('.parked-order')).toHaveLength(1)
+  expect(wrapper.emitted('resume')).toBeUndefined()
+})
+
+it('bricht das Löschen ohne Datenänderung ab und erlaubt nach Fehler einen neuen Versuch', async () => {
+  const orders = [makeParked('p-1', 'Tisch 3')]
+  const wrapper = mount(ParkedOrders, {
+    props: { draft: makeDraft(), orders },
+  })
+
+  await wrapper.get('.discard-button').trigger('click')
+  await wrapper.get('.cancel-discard').trigger('click')
+  expect(wrapper.find('.discard-card').exists()).toBe(false)
+  expect(wrapper.emitted('discard')).toBeUndefined()
+  expect(wrapper.findAll('.parked-order')).toHaveLength(1)
+
+  await wrapper.get('.discard-button').trigger('click')
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  await wrapper.vm.$nextTick()
+  expect(wrapper.find('.discard-card').exists()).toBe(false)
+  expect(wrapper.emitted('discard')).toBeUndefined()
+  expect(wrapper.emitted('close')).toBeUndefined()
+
+  await wrapper.get('.discard-button').trigger('click')
+  await wrapper.get('.confirm-discard-button').trigger('click')
+  await wrapper.setProps({ busy: true })
+  await wrapper.setProps({ busy: false, error: 'Löschen fehlgeschlagen.' })
+  expect(wrapper.get('.discard-card [role="alert"]').text()).toContain('Löschen fehlgeschlagen.')
+  expect(wrapper.get('.confirm-discard-button').attributes('disabled')).toBeUndefined()
+  await wrapper.get('.confirm-discard-button').trigger('click')
+  expect(wrapper.emitted('discard')).toEqual([['p-1'], ['p-1']])
+})
+
+it('sperrt Löschen während einer laufenden Speicherung', async () => {
+  const wrapper = mount(ParkedOrders, {
+    props: { draft: makeDraft(), orders: [makeParked('p-1', 'Tisch 3')], busy: true },
+  })
+  expect(wrapper.get('.discard-button').attributes('disabled')).toBeDefined()
+  await wrapper.get('.discard-button').trigger('click')
+  expect(wrapper.find('.discard-card').exists()).toBe(false)
+})

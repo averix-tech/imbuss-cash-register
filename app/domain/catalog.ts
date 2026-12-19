@@ -2,8 +2,8 @@ import products from './products.json'
 
 export type CategoryId = 'speisen' | 'getraenke' | 'snacks'
 
-/** Österreichischer Umsatzsteuersatz in ganzen Prozentpunkten. */
-export type VatRate = 10 | 20
+/** Österreichischer Umsatzsteuersatz in Prozent. */
+export type VatRate = 4.9 | 10 | 20
 
 /** Auswählbares Extra eines Produkts mit eigenem Preis in ganzzahligen Cent. */
 export type ProductExtra = {
@@ -48,7 +48,7 @@ function validateExtra(productName: string, extra: ProductExtra): ProductExtra {
 export const PRODUCTS: readonly Product[] = products.map(product => {
   const category = PRODUCT_CATEGORIES.find(entry => entry.id === product.categoryId)
   if (!category) throw new Error(`Unbekannte Warengruppe für ${product.name}`)
-  if (product.vatRate !== 10 && product.vatRate !== 20) {
+  if (product.vatRate !== 4.9 && product.vatRate !== 10 && product.vatRate !== 20) {
     throw new RangeError(`Ungültiger Steuersatz für ${product.name}`)
   }
   const extras = product.extras.map(extra => validateExtra(product.name, extra))

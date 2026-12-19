@@ -36,7 +36,7 @@ const ayran: Product = {
   name: 'Ayran',
   unitPriceCents: 250,
   categoryId: 'getraenke',
-  vatRate: 20,
+  vatRate: 10,
   extras: [],
 }
 
@@ -76,10 +76,10 @@ describe('Artikelkatalog', () => {
 
   it('enthält für jedes Produkt ganzzahlige Steuersätze 10 oder 20', () => {
     for (const product of PRODUCTS) {
-      expect([10, 20]).toContain(product.vatRate)
+      expect([4.9, 10, 20]).toContain(product.vatRate)
     }
     expect(PRODUCTS.find(product => product.productId === 'kaesekrainer')?.vatRate).toBe(10)
-    expect(PRODUCTS.find(product => product.productId === 'ayran')?.vatRate).toBe(20)
+    expect(PRODUCTS.find(product => product.productId === 'ayran')?.vatRate).toBe(10)
   })
 
   it('bietet passende Extras für mehrere Speisen an', () => {
@@ -142,7 +142,7 @@ describe('Bestellpositionen', () => {
 
     expect(order).toHaveLength(2)
     expect(order.map(item => item.productId)).toEqual(['kaesekrainer', 'ayran'])
-    expect(order.map(item => item.vatRate)).toEqual([10, 20])
+    expect(order.map(item => item.vatRate)).toEqual([10, 10])
   })
 
   it('ändert Mengen und berechnet die Summe sofort neu', () => {
@@ -560,4 +560,19 @@ describe('Verkaufsanfrage und Buchungs-ID', () => {
     expect(nextRequestId('', generate)).toBe('neu-2')
     expect(generated).toBe(2)
   })
+})
+
+it('rechnet begünstigtes Mitnahmegebäck, Service und Joghurtgetränke in drei Gruppen', async () => {
+  const { calculateOrderSummary, validatePayments } = await import('../app/domain/register')
+  const bread = PRODUCTS.find(p => p.productId === 'kornspitz')!
+  const drink = PRODUCTS.find(p => p.productId === 'ayran')!
+  const cola = PRODUCTS.find(p => p.productId === 'cola')!
+  const lines = [bread, drink, cola].reduce((order, p) => addProduct(order, p), [] as SaleLine[])
+  const taxes = (discountCents: number) => calculateOrderSummary({ lines, note: '', discountCents }).vatGroups.map(g => g.vatCents)
+  expect(taxes(0)).toEqual([10, 23, 48])
+  expect(taxes(76)).toEqual([9, 20, 44])
+  for (const extra of bread.extras) expect(addProduct([], bread, { extras: [extra] })[0]!.vatRate).toBe(10)
+  const cash = { method: 'cash' as const, amountCents: 490, tenderedCents: 490, confirmed: false }
+  expect(() => validatePayments([cash], 490)).toThrow(/bestätigt/)
+  expect(() => validatePayments([{ ...cash, method: 'card', confirmed: true }, cash], 980)).toThrow(/bestätigt/)
 })

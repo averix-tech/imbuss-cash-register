@@ -127,7 +127,7 @@ watch(
         <div class="line-title">
           <strong>{{ line.name }}</strong>
           <span v-if="lineVatRate(line) !== null" class="vat-rate">
-            {{ lineVatRate(line) }} % USt
+            {{ lineVatRate(line)?.toLocaleString('de-AT') }} % USt
           </span>
         </div>
         <span class="line-total">{{ formatEuro(lineTotalCents(line)) }}</span>

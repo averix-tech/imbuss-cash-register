@@ -5,7 +5,7 @@ mod checkout;
 mod store;
 
 use checkout::{Checkout, Register, UNAVAILABLE};
-use store::{ParkedOrder, ReverseSaleRequest, SaleRecord, SaleRequest, SaleResult};
+use store::{ParkedOrder, ReverseSaleRequest, SaleRequest, SaleResult, SalesPage};
 use tauri::{Manager, State};
 
 fn data_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
@@ -62,8 +62,55 @@ fn get_parked_order(
 fn list_sales(
     app: tauri::AppHandle,
     register: State<'_, Register>,
-) -> Result<Vec<SaleRecord>, String> {
-    register.list_sales(&data_dir(&app)?)
+    before_id: Option<i64>,
+) -> Result<SalesPage, String> {
+    register.list_sales(&data_dir(&app)?, before_id)
+}
+
+#[tauri::command(async)]
+fn reserve_payment(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    request: SaleRequest,
+    previous_id: Option<String>,
+) -> Result<String, String> {
+    register.reserve(&data_dir(&app)?, request, previous_id)
+}
+
+#[tauri::command(async)]
+fn confirm_card(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    request_id: String,
+) -> Result<(), String> {
+    register.confirm_card(&data_dir(&app)?, &request_id)
+}
+
+#[tauri::command(async)]
+fn release_payment(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    request_id: String,
+) -> Result<Option<String>, String> {
+    register.release(&data_dir(&app)?, &request_id)
+}
+
+#[tauri::command(async)]
+fn discard_parked_order(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    id: String,
+) -> Result<(), String> {
+    register.discard(&data_dir(&app)?, &id)
+}
+
+#[tauri::command(async)]
+fn confirm_card_refund(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    reversal_sale_id: i64,
+) -> Result<(), String> {
+    register.refund(&data_dir(&app)?, reversal_sale_id)
 }
 
 #[tauri::command(async)]
@@ -153,6 +200,11 @@ fn main() {
             list_parked_orders,
             get_parked_order,
             list_sales,
+            reserve_payment,
+            confirm_card,
+            release_payment,
+            discard_parked_order,
+            confirm_card_refund,
             reverse_sale
         ])
         .run(tauri::generate_context!())

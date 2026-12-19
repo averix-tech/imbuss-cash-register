@@ -4,7 +4,32 @@ use crate::store::SaleLine;
 use serde::Deserialize;
 use std::sync::LazyLock;
 
-pub(crate) const DEFAULT_VAT_RATE: i64 = 20;
+pub(crate) const DEFAULT_VAT_RATE: i64 = 200;
+
+// JSON verwendet Prozent, SQLite und alle Berechnungen ganzzahlige Promille.
+pub mod rate {
+    use serde::{Deserialize, Deserializer, Serializer};
+    pub fn deserialize<'de, D: Deserializer<'de>>(d: D) -> Result<i64, D::Error> {
+        let n = serde_json::Number::deserialize(d)?;
+        match n.to_string().as_str() {
+            "4.9" => Ok(49),
+            _ => n
+                .as_i64()
+                .filter(|v| (0..=100).contains(v))
+                .map(|v| v * 10)
+                .ok_or_else(|| serde::de::Error::custom("Ungültiger Steuersatz")),
+        }
+    }
+    pub fn serialize<S: Serializer>(value: &i64, s: S) -> Result<S::Ok, S::Error> {
+        if *value == 49 {
+            s.serialize_f64(4.9)
+        } else if *value % 10 == 0 {
+            s.serialize_i64(value / 10)
+        } else {
+            Err(serde::ser::Error::custom("Ungültiger Steuersatz"))
+        }
+    }
+}
 
 fn default_vat_rate() -> i64 {
     DEFAULT_VAT_RATE
@@ -24,7 +49,7 @@ struct Product {
     product_id: String,
     name: String,
     unit_price_cents: i64,
-    #[serde(default = "default_vat_rate")]
+    #[serde(default = "default_vat_rate", with = "rate")]
     vat_rate: i64,
     #[serde(default)]
     extras: Vec<ProductExtra>,
@@ -85,7 +110,11 @@ pub fn check_lines(lines: &[SaleLine]) -> Result<(), String> {
         };
         if entry.name != line.name
             || entry.unit_price_cents != line.unit_price_cents
-            || entry.vat_rate != line.vat_rate
+            || (if entry.vat_rate == 49 && !line.extras.is_empty() {
+                100
+            } else {
+                entry.vat_rate
+            }) != line.vat_rate
         {
             return Err("Die Bestellung stimmt nicht mit dem Artikelsortiment überein.".into());
         }

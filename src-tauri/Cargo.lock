@@ -1398,6 +1398,7 @@ version = "0.1.0"
 dependencies = [
  "gtk",
  "libc",
+ "regex",
  "rusqlite",
  "serde",
  "serde_json",

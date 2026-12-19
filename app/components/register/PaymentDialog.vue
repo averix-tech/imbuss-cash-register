@@ -19,7 +19,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  confirm: [payments: Payment[]]
+  reserve: [payments: Payment[]]
   cancel: []
 }>()
 
@@ -27,7 +27,6 @@ const dialog = ref<HTMLElement>()
 const mode = ref<PaymentMode>('cash')
 const cashGivenInput = ref('')
 const cardAmountInput = ref('')
-const cardConfirmed = ref(false)
 const submitted = ref(false)
 const localError = ref('')
 
@@ -79,7 +78,7 @@ const cashGivenCents = computed<number | null>(() => {
 const previewOpenCents = computed<number | null>(() => {
   if (mode.value === 'card') {
     if (!validTotal.value) return null
-    return cardConfirmed.value ? 0 : props.totalCents
+    return props.totalCents
   }
   if (cashDueCents.value === null) return null
   if (cashGivenCents.value === null) return cashDueCents.value
@@ -100,19 +99,11 @@ const canConfirm = computed(() => {
       && cashDueCents.value !== null
       && cashGivenCents.value >= cashDueCents.value
   }
-  if (mode.value === 'card') return cardConfirmed.value
+  if (mode.value === 'card') return true
   return splitCardCents.value !== null
-    && cardConfirmed.value
     && cashGivenCents.value !== null
     && cashDueCents.value !== null
     && cashGivenCents.value >= cashDueCents.value
-})
-
-const confirmLabel = computed(() => {
-  if (props.busy) return 'Wird gespeichert …'
-  if (mode.value === 'cash') return 'Barzahlung bestätigen'
-  if (mode.value === 'card') return 'Kartenzahlung bestätigen'
-  return 'Zahlung bestätigen'
 })
 
 function selectMode(nextMode: PaymentMode): void {
@@ -141,7 +132,6 @@ function buildPayments(): Payment[] | null {
     }]
   }
   if (mode.value === 'card') {
-    if (!cardConfirmed.value) return null
     return [{
       method: 'card',
       amountCents: props.totalCents,
@@ -180,7 +170,7 @@ function confirm(): void {
   }
   localError.value = ''
   submitted.value = true
-  emit('confirm', payments)
+  emit('reserve', payments.map(p => ({ ...p, confirmed: false })))
 }
 
 function cancel(): void {
@@ -196,29 +186,22 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 watch(mode, () => {
-  cardConfirmed.value = false
   submitted.value = false
   localError.value = ''
 })
 
 watch(cardAmountInput, () => {
-  cardConfirmed.value = false
   submitted.value = false
   localError.value = ''
 })
 
 watch(() => props.totalCents, () => {
-  cardConfirmed.value = false
   submitted.value = false
   localError.value = ''
 })
 
 watch(cashGivenInput, () => {
   submitted.value = false
-  localError.value = ''
-})
-
-watch(cardConfirmed, () => {
   localError.value = ''
 })
 
@@ -331,15 +314,6 @@ onUnmounted(() => {
                 <span class="suffix">€</span>
               </div>
             </div>
-            <label class="confirm-row" for="payment-card-confirmed">
-              <input
-                id="payment-card-confirmed"
-                v-model="cardConfirmed"
-                type="checkbox"
-                :disabled="locked || (mode === 'split' && splitCardCents === null)"
-              >
-              <span>Kartenzahlung am Terminal erfolgreich bestätigt</span>
-            </label>
           </section>
 
           <section v-if="mode !== 'card'" class="payment-section" aria-labelledby="payment-cash-heading">
@@ -351,7 +325,7 @@ onUnmounted(() => {
               <strong>{{ cashDueCents === null ? '—' : formatEuro(cashDueCents) }}</strong>
             </p>
             <div class="field">
-              <label for="payment-cash-given">Bargeld gegeben in Euro</label>
+              <label for="payment-cash-given">Vorgesehenes Bargeld in Euro</label>
               <div class="input-row">
                 <input
                   id="payment-cash-given"
@@ -402,11 +376,9 @@ onUnmounted(() => {
 
           <dl class="payment-preview" aria-live="polite">
             <template v-if="mode === 'card'">
-              <div :class="cardConfirmed ? 'change-row' : 'open-row'">
-                <dt>{{ cardConfirmed ? 'Kartenzahlung bestätigt' : 'Noch offen' }}</dt>
-                <dd :class="cardConfirmed ? 'change-amount' : 'open-amount'">
-                  {{ formatEuro(totalCents) }}
-                </dd>
+              <div class="open-row">
+                <dt>Noch offen</dt>
+                <dd class="open-amount">{{ formatEuro(totalCents) }}</dd>
               </div>
             </template>
             <template v-else>
@@ -424,7 +396,7 @@ onUnmounted(() => {
               </div>
               <div v-if="mode === 'split'" class="card-status-row">
                 <dt>Karte</dt>
-                <dd>{{ cardConfirmed ? 'bestätigt' : 'noch nicht bestätigt' }}</dd>
+                <dd>noch offen</dd>
               </div>
             </template>
           </dl>
@@ -442,7 +414,7 @@ onUnmounted(() => {
               </thead>
               <tbody>
                 <tr v-for="group in vatGroups" :key="group.vatRate">
-                  <th scope="row">{{ group.vatRate }} %</th>
+                  <th scope="row">{{ group.vatRate.toLocaleString('de-AT') }} %</th>
                   <td>{{ formatEuro(group.grossCents) }}</td>
                   <td>{{ formatEuro(group.netCents) }}</td>
                   <td>{{ formatEuro(group.vatCents) }}</td>
@@ -451,8 +423,9 @@ onUnmounted(() => {
             </table>
             <p v-else class="hint">Keine Umsatzsteuerangaben verfügbar.</p>
           </section>
-          <p v-if="mode !== 'cash'" class="terminal-info">
-            Bitte die Zahlung am externen Terminal abschließen. Die Kasse erfasst keine Kartendaten.
+          <p class="terminal-info">
+            Erst nach dem Speichern Geld annehmen<span v-if="mode !== 'cash'"> oder am externen Terminal kassieren</span>.
+            <span v-if="mode !== 'cash'"> Die Kasse erfasst keine Kartendaten.</span>
           </p>
         </aside>
       </div>
@@ -472,7 +445,7 @@ onUnmounted(() => {
           :disabled="!canConfirm"
           @click="confirm"
         >
-          {{ confirmLabel }}
+          {{ busy ? 'Wird gespeichert …' : 'Zahlung vorbereiten' }}
         </button>
       </footer>
     </section>
@@ -625,27 +598,6 @@ button.icon-button {
   color: #27496f;
   font-size: .86rem;
   line-height: 1.4;
-}
-.confirm-row {
-  display: flex;
-  align-items: flex-start;
-  gap: 9px;
-  min-height: 46px;
-  padding: 8px 10px;
-  border: 1px solid #cfdbea;
-  border-radius: 11px;
-  background: white;
-  font-size: .92rem;
-  font-weight: 650;
-  line-height: 1.35;
-  cursor: pointer;
-}
-.confirm-row input {
-  width: 22px;
-  height: 22px;
-  margin: 0;
-  flex: none;
-  accent-color: var(--primary, #175cd3);
 }
 .due-line { font-size: .92rem; color: var(--muted, #53687f); }
 .due-line strong { color: var(--ink, #122840); font-size: 1rem; }

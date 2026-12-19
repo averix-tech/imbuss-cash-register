@@ -2,6 +2,9 @@
 import {
   AlertTriangle,
   Banknote,
+  CheckCircle2,
+  ChevronLeft,
+  ChevronRight,
   Clock3,
   CreditCard,
   History,
@@ -14,17 +17,25 @@ import {
   calculateLineTotalCents,
   formatEuro,
   MAX_NOTE_LENGTH,
+  type Payment,
 } from '../../domain/register'
+import { trimVisibleText } from '../../domain/visibleText'
+import { formatViennaTime } from './history'
 import type { SaleHistoryEntry, StornoPayload } from './types'
 
 const props = defineProps<{
   sales: readonly SaleHistoryEntry[]
   busy?: boolean
   error?: string
+  hasMore?: boolean
+  hasPrevious?: boolean
 }>()
 
 const emit = defineEmits<{
   reverse: [payload: StornoPayload]
+  confirmRefund: [reversalSaleId: number]
+  nextPage: []
+  previousPage: []
   close: []
 }>()
 
@@ -34,14 +45,59 @@ const pendingSaleId = ref<number | null>(null)
 const reason = ref('')
 const submitted = ref(false)
 const localError = ref('')
+const pendingRefundSaleId = ref<number | null>(null)
+const refundChecked = ref(false)
+const refundSubmitted = ref(false)
 
-const locked = computed(() => props.busy === true || submitted.value)
+const locked = computed(() => props.busy === true || submitted.value || refundSubmitted.value)
 const pendingSale = computed(() =>
   pendingSaleId.value === null
     ? undefined
     : props.sales.find(sale => sale.saleId === pendingSaleId.value),
 )
-const reasonValid = computed(() => reason.value.trim() !== '')
+const pendingRefundSale = computed(() =>
+  pendingRefundSaleId.value === null
+    ? undefined
+    : props.sales.find(sale => sale.reversal?.saleId === pendingRefundSaleId.value),
+)
+const reasonValid = computed(() => trimVisibleText(reason.value) !== null)
+const overlayOpen = computed(() => !!pendingSale.value || !!pendingRefundSale.value)
+
+/** Tatsächlich verbuchte Anteile je Zahlungsart, immer aus amountCents (nie tenderedCents). */
+function paymentShares(payments: readonly Payment[]): { cashCents: number, cardCents: number } {
+  let cashCents = 0
+  let cardCents = 0
+  for (const payment of payments) {
+    if (payment.method === 'cash') cashCents += payment.amountCents
+    else if (payment.method === 'card') cardCents += payment.amountCents
+  }
+  return { cashCents, cardCents }
+}
+
+const pendingShares = computed(() =>
+  pendingSale.value ? paymentShares(pendingSale.value.payments) : { cashCents: 0, cardCents: 0 },
+)
+
+function refundOpen(sale: SaleHistoryEntry): boolean {
+  return !!sale.reversal && sale.reversal.cardRefundCents > 0 && !sale.reversal.cardRefundConfirmed
+}
+
+function refundDone(sale: SaleHistoryEntry): boolean {
+  return !!sale.reversal && sale.reversal.cardRefundCents > 0 && sale.reversal.cardRefundConfirmed
+}
+
+function resetStorno(): void {
+  pendingSaleId.value = null
+  reason.value = ''
+  submitted.value = false
+  localError.value = ''
+}
+
+function resetRefund(): void {
+  pendingRefundSaleId.value = null
+  refundChecked.value = false
+  refundSubmitted.value = false
+}
 
 function openStorno(sale: SaleHistoryEntry): void {
   if (locked.value || sale.reversed) return
@@ -54,17 +110,14 @@ function openStorno(sale: SaleHistoryEntry): void {
 
 function cancelStorno(): void {
   if (props.busy) return
-  pendingSaleId.value = null
-  reason.value = ''
-  submitted.value = false
-  localError.value = ''
+  resetStorno()
 }
 
 function confirmStorno(): void {
   if (locked.value || pendingSaleId.value === null) return
-  const trimmed = reason.value.trim()
-  if (trimmed === '') {
-    localError.value = 'Bitte geben Sie einen Stornogrund an.'
+  const trimmed = trimVisibleText(reason.value)
+  if (trimmed === null) {
+    localError.value = 'Bitte geben Sie einen sichtbaren Stornogrund an.'
     return
   }
   if (trimmed.length > MAX_NOTE_LENGTH) {
@@ -74,6 +127,34 @@ function confirmStorno(): void {
   localError.value = ''
   submitted.value = true
   emit('reverse', { saleId: pendingSaleId.value, reason: trimmed })
+}
+
+function openRefund(sale: SaleHistoryEntry): void {
+  if (locked.value || !refundOpen(sale) || !sale.reversal) return
+  pendingRefundSaleId.value = sale.reversal.saleId
+  refundChecked.value = false
+  refundSubmitted.value = false
+}
+
+function cancelRefund(): void {
+  if (props.busy) return
+  resetRefund()
+}
+
+function confirmRefund(): void {
+  if (locked.value || !refundChecked.value || pendingRefundSaleId.value === null) return
+  refundSubmitted.value = true
+  emit('confirmRefund', pendingRefundSaleId.value)
+}
+
+function goNext(): void {
+  if (locked.value || !props.hasMore) return
+  emit('nextPage')
+}
+
+function goPrevious(): void {
+  if (locked.value || !props.hasPrevious) return
+  emit('previousPage')
 }
 
 function close(): void {
@@ -86,6 +167,8 @@ function onKeydown(event: KeyboardEvent): void {
   event.stopPropagation()
   if (pendingSaleId.value !== null) {
     cancelStorno()
+  } else if (pendingRefundSaleId.value !== null) {
+    cancelRefund()
   } else {
     close()
   }
@@ -99,26 +182,28 @@ watch(reason, () => {
 watch(() => props.sales, () => {
   if (pendingSaleId.value !== null) {
     const sale = props.sales.find(entry => entry.saleId === pendingSaleId.value)
-    if (!sale || sale.reversed) {
-      pendingSaleId.value = null
-      reason.value = ''
-      submitted.value = false
-      localError.value = ''
-    }
+    if (!sale || sale.reversed) resetStorno()
+  }
+  if (pendingRefundSaleId.value !== null) {
+    const sale = props.sales.find(entry => entry.reversal?.saleId === pendingRefundSaleId.value)
+    if (!sale || !refundOpen(sale)) resetRefund()
   }
 })
 
 watch(() => props.busy, (busy, wasBusy) => {
   if (busy) {
-    submitted.value = true
+    if (pendingSaleId.value !== null) submitted.value = true
+    if (pendingRefundSaleId.value !== null) refundSubmitted.value = true
   } else if (wasBusy) {
     submitted.value = false
+    refundSubmitted.value = false
   }
 })
 
 watch(() => props.error, (error) => {
   if (error) {
     submitted.value = false
+    refundSubmitted.value = false
     localError.value = ''
   }
 })
@@ -137,7 +222,7 @@ onUnmounted(() => {
   <div class="dialog-backdrop">
     <section
       ref="dialog"
-      :inert="!!pendingSale"
+      :inert="overlayOpen"
       class="dialog-card"
       role="dialog"
       aria-modal="true"
@@ -243,14 +328,36 @@ onUnmounted(() => {
             </section>
 
             <p v-for="group in sale.vatBreakdown" :key="group.vatRate" class="sale-extra">
-              {{ group.vatRate }} % USt · {{ formatEuro(group.vatCents) }} in {{ formatEuro(group.grossCents) }} brutto
+              {{ group.vatRate.toLocaleString('de-AT') }} % USt · {{ formatEuro(group.vatCents) }} in {{ formatEuro(group.grossCents) }} brutto
             </p>
-            <p v-if="sale.reversed" class="reversal-info" role="note">
-              <span v-if="sale.reversal">
-                Storno Nr. {{ sale.reversal.saleId }} · {{ sale.reversal.timestamp }} · {{ formatEuro(sale.reversal.totalCents) }}<br>
-              </span>
-              {{ sale.reversalReason ? `Grund: ${sale.reversalReason}` : 'Kein Grund gespeichert.' }}
-            </p>
+            <div v-if="sale.reversed" class="reversal-info" role="note">
+              <p v-if="sale.reversal">
+                Storno Nr. {{ sale.reversal.saleId }} · {{ formatViennaTime(sale.reversal.createdAt) }}
+                · {{ formatEuro(sale.reversal.totalCents) }}
+              </p>
+              <p>{{ sale.reversalReason ? `Grund: ${sale.reversalReason}` : 'Kein Grund gespeichert.' }}</p>
+              <p v-if="sale.reversal && refundOpen(sale)" class="refund-state refund-state--open">
+                <AlertTriangle :size="15" aria-hidden="true" />
+                Kartenerstattung offen: {{ formatEuro(sale.reversal.cardRefundCents) }}
+                – am Terminal noch nicht bestätigt.
+              </p>
+              <p v-else-if="sale.reversal && refundDone(sale)" class="refund-state refund-state--done">
+                <CheckCircle2 :size="15" aria-hidden="true" />
+                Kartenerstattung erledigt: {{ formatEuro(sale.reversal.cardRefundCents) }}
+                am Terminal bestätigt.
+              </p>
+            </div>
+            <footer v-if="sale.reversed && refundOpen(sale)" class="sale-actions">
+              <button
+                type="button"
+                class="refund-button"
+                :disabled="locked"
+                :aria-label="`Kartenerstattung zu Verkauf Nr. ${sale.saleId} bestätigen`"
+                @click="openRefund(sale)"
+              >
+                <CreditCard :size="17" aria-hidden="true" /> Kartenerstattung bestätigen
+              </button>
+            </footer>
 
             <footer v-if="!sale.reversed" class="sale-actions">
               <button
@@ -268,6 +375,24 @@ onUnmounted(() => {
       </div>
 
       <footer class="dialog-actions">
+        <div v-if="hasPrevious || hasMore" class="pager" role="group" aria-label="Seiten im Verkaufsverlauf">
+          <button
+            type="button"
+            class="secondary-button pager-previous"
+            :disabled="locked || !hasPrevious"
+            @click="goPrevious"
+          >
+            <ChevronLeft :size="18" aria-hidden="true" /> Neuere
+          </button>
+          <button
+            type="button"
+            class="secondary-button pager-next"
+            :disabled="locked || !hasMore"
+            @click="goNext"
+          >
+            Ältere <ChevronRight :size="18" aria-hidden="true" />
+          </button>
+        </div>
         <button type="button" class="secondary-button" :disabled="locked" @click="close">
           Schließen
         </button>
@@ -290,12 +415,25 @@ onUnmounted(() => {
         <p id="storno-hint" class="storno-hint">
           Die Stornierung wird als verknüpfte Gegenbuchung gespeichert. Der ursprüngliche
           Verkauf und seine Zahlungshistorie bleiben erhalten.
-          <strong v-if="pendingSale.payments.some(p => p.method === 'card')">
-            Bitte erstatten Sie den Kartenanteil separat am Terminal.
-          </strong>
         </p>
-        <p class="storno-total">
-          Betrag: <strong>{{ formatEuro(pendingSale.totalCents) }}</strong>
+        <dl class="storno-shares" aria-label="Zu erstattende Beträge">
+          <div class="storno-share storno-share--cash">
+            <dt><Banknote :size="16" aria-hidden="true" /> Bar zurückgeben</dt>
+            <dd>{{ formatEuro(pendingShares.cashCents) }}</dd>
+          </div>
+          <div class="storno-share storno-share--card">
+            <dt><CreditCard :size="16" aria-hidden="true" /> Karte am Terminal erstatten</dt>
+            <dd>{{ formatEuro(pendingShares.cardCents) }}</dd>
+          </div>
+          <div class="storno-share storno-share--total">
+            <dt>Gesamt</dt>
+            <dd>{{ formatEuro(pendingSale.totalCents) }}</dd>
+          </div>
+        </dl>
+        <p v-if="pendingShares.cardCents > 0" class="notice notice--warning storno-card-warning">
+          Die Gegenbuchung allein bestätigt keine Terminalerstattung. Erstatten Sie
+          {{ formatEuro(pendingShares.cardCents) }} separat am Kartenterminal und bestätigen Sie
+          dies danach im Verlauf.
         </p>
 
         <label for="storno-reason">Stornogrund (Pflichtfeld)</label>
@@ -334,6 +472,53 @@ onUnmounted(() => {
         </div>
       </section>
     </div>
+
+    <div v-if="pendingRefundSale && pendingRefundSale.reversal" class="storno-backdrop">
+      <section
+        class="storno-card refund-card"
+        role="alertdialog"
+        aria-modal="true"
+        aria-labelledby="refund-title"
+        aria-describedby="refund-hint"
+        tabindex="-1"
+      >
+        <div class="storno-head refund-head">
+          <CreditCard :size="24" aria-hidden="true" />
+          <h3 id="refund-title">Kartenerstattung bestätigen</h3>
+        </div>
+        <p id="refund-hint" class="storno-hint">
+          Storno Nr. {{ pendingRefundSale.reversal.saleId }} zu Verkauf Nr. {{ pendingRefundSale.saleId }}.
+          Prüfen Sie zuerst am Kartenterminal, dass die Erstattung erfolgreich durchgeführt wurde.
+        </p>
+        <p class="refund-amount">
+          Erstatteter Kartenbetrag: <strong>{{ formatEuro(pendingRefundSale.reversal.cardRefundCents) }}</strong>
+        </p>
+        <label class="refund-check">
+          <input v-model="refundChecked" type="checkbox" :disabled="locked">
+          Ich habe am Terminal geprüft: {{ formatEuro(pendingRefundSale.reversal.cardRefundCents) }}
+          wurden erfolgreich auf die Karte erstattet.
+        </label>
+        <p v-if="error" class="notice notice--error" role="alert">{{ error }}</p>
+        <div class="storno-actions">
+          <button
+            type="button"
+            class="secondary-button cancel-refund"
+            :disabled="busy"
+            @click="cancelRefund"
+          >
+            Abbrechen
+          </button>
+          <button
+            type="button"
+            class="primary-button confirm-refund"
+            :disabled="locked || !refundChecked"
+            @click="confirmRefund"
+          >
+            {{ busy ? 'Wird gespeichert …' : 'Erstattung bestätigen' }}
+          </button>
+        </div>
+      </section>
+    </div>
   </div>
 </template>
 
@@ -350,7 +535,7 @@ onUnmounted(() => {
 .dialog-card {
   width: min(820px, 100%);
   max-height: calc(100dvh - 24px);
-  overflow-y: auto;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   border-radius: 18px;
@@ -365,6 +550,7 @@ onUnmounted(() => {
 .storno-card * { box-sizing: border-box; }
 .dialog-card :is(h2, h3, h4, p, ul, dl) { margin: 0; }
 .dialog-head {
+  flex: 0 0 auto;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -384,6 +570,10 @@ onUnmounted(() => {
 }
 h2 { font-size: 1.3rem; letter-spacing: -.03em; }
 .dialog-body {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 16px 22px;
   display: flex;
   flex-direction: column;
@@ -521,6 +711,9 @@ button.icon-button {
 .payment-details li svg { flex: none; margin-top: 1px; color: #175cd3; }
 .muted { color: var(--muted, #53687f); font-size: .86rem; }
 .reversal-info {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
   padding: 8px 10px;
   border-radius: 9px;
   background: #fde8e7;
@@ -529,7 +722,29 @@ button.icon-button {
   font-weight: 650;
   overflow-wrap: anywhere;
 }
+.refund-state {
+  display: flex;
+  align-items: flex-start;
+  gap: 5px;
+  padding: 5px 8px;
+  border-radius: 7px;
+}
+.refund-state svg { flex: none; margin-top: 2px; }
+.refund-state--open { background: #fff1d6; color: #7a4100; }
+.refund-state--done { background: #e3f6ea; color: #17603a; }
 .sale-actions { display: flex; justify-content: flex-end; }
+.refund-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 13px;
+  border: 1px solid #b9d5fa;
+  border-radius: 10px;
+  background: #edf4ff;
+  color: #164eb2;
+  font-weight: 700;
+}
 .storno-button {
   display: inline-flex;
   align-items: center;
@@ -544,15 +759,24 @@ button.icon-button {
 }
 .notice { padding: 9px 11px; border-radius: 10px; font-size: .9rem; font-weight: 600; }
 .notice--error { background: #ffebeb; color: #942627; }
+.notice--warning { background: #fff1d6; color: #7a4100; line-height: 1.4; }
 .hint { color: var(--muted, #53687f); font-size: .84rem; }
 .dialog-actions {
+  flex: 0 0 auto;
   display: flex;
-  justify-content: flex-end;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: 8px;
   padding: 12px 22px 18px;
   border-top: 1px solid var(--line, #dde4ed);
+  background: white;
 }
+.dialog-actions > .secondary-button:last-child { margin-left: auto; }
+.pager { display: flex; gap: 8px; }
+.pager .secondary-button { display: inline-flex; align-items: center; gap: 4px; }
 .secondary-button,
-.danger-button {
+.danger-button,
+.primary-button {
   min-height: 50px;
   padding: 0 17px;
   border-radius: 12px;
@@ -561,6 +785,7 @@ button.icon-button {
 }
 .secondary-button { border: 1px solid #cfdbea; background: white; }
 .danger-button { border: none; background: #b42318; color: white; }
+.primary-button { border: none; background: var(--primary, #175cd3); color: white; }
 .storno-backdrop {
   position: fixed;
   inset: 0;
@@ -588,7 +813,34 @@ button.icon-button {
 .storno-head { display: flex; align-items: center; gap: 8px; color: #9c1c14; }
 .storno-head h3 { font-size: 1.15rem; color: var(--ink, #122840); }
 .storno-hint { color: var(--muted, #53687f); font-size: .9rem; line-height: 1.45; }
-.storno-total { font-size: .95rem; }
+.storno-card :is(h3, p, dl, dd) { margin: 0; }
+.storno-shares {
+  display: flex;
+  flex-direction: column;
+  gap: 5px;
+  padding: 10px 12px;
+  border-radius: 11px;
+  background: #f3f7fc;
+}
+.storno-share { display: flex; justify-content: space-between; gap: 12px; font-size: .93rem; }
+.storno-share dt { display: inline-flex; align-items: center; gap: 6px; color: var(--muted, #53687f); }
+.storno-share dd { font-weight: 750; white-space: nowrap; }
+.storno-share--total { padding-top: 5px; border-top: 1px solid #dde4ed; font-size: 1rem; }
+.storno-share--total dt { color: var(--ink, #122840); font-weight: 750; }
+.refund-head { color: #175cd3; }
+.refund-amount { font-size: .98rem; }
+.refund-check {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 10px 12px;
+  border: 1px solid #cfdbea;
+  border-radius: 12px;
+  font-size: .92rem;
+  font-weight: 650;
+  line-height: 1.4;
+}
+.refund-check input { flex: none; width: 24px; height: 24px; margin: 0; }
 .storno-card label { font-size: .92rem; font-weight: 700; margin-top: 2px; }
 .storno-card textarea {
   width: 100%;

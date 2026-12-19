@@ -1,12 +1,11 @@
 //! Ein unabhängiges Journal übersteht auch eine Schreibsperre der Verkaufsdatenbank.
 //! Erst die nächste Bestellung ersetzt einen bestätigten Vorgang. Ein verlorener
 //! IPC-Rückgabewert lässt sich deshalb auch nach einem Prozessabbruch abgleichen.
-use crate::{
-    catalog,
-    store::{
-        open_database, parse_journal_request, ParkedOrder, ReverseSaleRequest, SaleRecord,
-        SaleRequest, SaleResult, Store,
-    },
+#[cfg(test)]
+use crate::catalog;
+use crate::store::{
+    open_database, parse_journal_request, ParkedOrder, PaymentMethod, ReverseSaleRequest,
+    SaleRequest, SaleResult, SalesPage, Store,
 };
 use rusqlite::{Connection, OptionalExtension};
 use serde::Serialize;
@@ -25,6 +24,9 @@ const LOCKED: &str = "Die Datenbank ist gesperrt. Schließen Sie andere Zugriffe
 #[derive(Debug, Serialize)]
 pub struct Checkout {
     request: SaleRequest,
+    reserved: bool,
+    #[serde(rename = "cardConfirmed")]
+    card_confirmed: bool,
     result: Option<SaleResult>,
     #[serde(rename = "reversedBySaleId")]
     reversed_by_sale_id: Option<i64>,
@@ -59,10 +61,29 @@ impl Register {
         Ok(current)
     }
 
+    pub fn reserve(
+        &self,
+        dir: &Path,
+        request: SaleRequest,
+        previous_id: Option<String>,
+    ) -> Result<String, String> {
+        self.with_session(dir, false, |session| {
+            session.reserve(request, previous_id.as_deref())
+        })
+    }
+
+    pub fn confirm_card(&self, dir: &Path, id: &str) -> Result<(), String> {
+        self.with_session(dir, false, |session| session.confirm_card(id))
+    }
+
+    pub fn release(&self, dir: &Path, id: &str) -> Result<Option<String>, String> {
+        self.with_session(dir, false, |session| session.release(id))
+    }
+
     pub fn save(
         &self,
         request: SaleRequest,
-        previous_id: Option<String>,
+        _previous_id: Option<String>,
     ) -> Result<SaleResult, String> {
         let mut state = self.0.lock().map_err(|_| UNAVAILABLE)?;
         // Bei jedem Fehler bleibt die Kasse bis zum erfolgreichen Abgleich gesperrt.
@@ -73,10 +94,15 @@ impl Register {
         }
         .ok_or(UNKNOWN)?;
         let outcome = session
-            .prepare(&request, previous_id.as_deref())
+            .prepare(&request)
             .and_then(|()| session.store.save_demo_sale(request).map_err(storage_error));
         match outcome {
             Ok(result) => {
+                // Vor Rückmeldung die Verkaufsnummer im unabhängigen Journal verankern.
+                if session.acknowledge(&result).is_err() {
+                    state.blocked = true;
+                    return Err(UNKNOWN.into());
+                }
                 state.session = Some(session);
                 Ok(result)
             }
@@ -126,9 +152,30 @@ impl Register {
         })
     }
 
-    pub fn list_sales(&self, dir: &Path) -> Result<Vec<SaleRecord>, String> {
+    pub fn list_sales(&self, dir: &Path, before: Option<i64>) -> Result<SalesPage, String> {
         self.with_session(dir, false, |session| {
-            session.store.list_sales().map_err(financial_error)
+            session
+                .store
+                .list_sales_page(before)
+                .map_err(financial_error)
+        })
+    }
+
+    pub fn discard(&self, dir: &Path, id: &str) -> Result<(), String> {
+        self.with_session(dir, true, |session| {
+            session
+                .store
+                .discard_parked_order(id)
+                .map_err(financial_error)
+        })
+    }
+
+    pub fn refund(&self, dir: &Path, id: i64) -> Result<(), String> {
+        self.with_session(dir, true, |session| {
+            session
+                .store
+                .confirm_card_refund(id)
+                .map_err(financial_error)
         })
     }
 
@@ -198,24 +245,152 @@ impl Session {
                 .map_err(|_| "Die Kasse ist bereits geöffnet. Schließen Sie das andere Fenster.")?;
             *guard = Some(lock);
         }
-        let store = Store::open(&dir.join("demo.sqlite3")).map_err(|_| UNAVAILABLE)?;
-        let journal = open_database(&dir.join("checkout.sqlite3")).map_err(|_| UNAVAILABLE)?;
+        let sales_path = dir.join("demo.sqlite3");
+        let journal_path = dir.join("checkout.sqlite3");
+        let exists = sales_path.try_exists().map_err(|_| UNAVAILABLE)?;
+        let marker = dir.join("register.initialized");
+        if exists != journal_path.try_exists().map_err(|_| UNAVAILABLE)?
+            || (!exists && marker.exists())
+            || (exists
+                && [&sales_path, &journal_path]
+                    .iter()
+                    .any(|p| p.metadata().map_or(true, |m| m.len() == 0)))
+        {
+            return Err(PAIR.into());
+        }
+        let store = Store::open(&sales_path).map_err(|_| UNAVAILABLE)?;
+        let journal = open_database(&journal_path).map_err(|_| UNAVAILABLE)?;
         journal
-            .execute_batch(
-                "PRAGMA synchronous=EXTRA;
-             CREATE TABLE IF NOT EXISTS checkout (
-                 slot INTEGER PRIMARY KEY CHECK(slot=1), request TEXT NOT NULL
-             );",
+            .busy_timeout(std::time::Duration::from_secs(2))
+            .map_err(|_| UNAVAILABLE)?;
+        journal
+            .execute(
+                "ATTACH DATABASE ?1 AS ledger",
+                [sales_path.to_str().ok_or(UNAVAILABLE)?],
             )
             .map_err(|_| UNAVAILABLE)?;
-        Ok(Self { store, journal })
+        journal
+            .execute_batch("PRAGMA main.synchronous=EXTRA; PRAGMA ledger.synchronous=FULL;")
+            .map_err(|_| UNAVAILABLE)?;
+        let paired:i64=journal.query_row("SELECT (SELECT count(*) FROM main.sqlite_master WHERE name='register_pair') + (SELECT count(*) FROM ledger.sqlite_master WHERE name='register_pair')",[],|row|row.get(0)).map_err(|_|PAIR)?;
+        if paired == 0 && !marker.exists() {
+            if exists {
+                // Alte Installationen nur mit vorhandenem Journal übernehmen.
+                let known:bool=journal.query_row("SELECT EXISTS(SELECT 1 FROM main.checkout) OR NOT EXISTS(SELECT 1 FROM ledger.sales)",[],|r|r.get(0)).map_err(|_|PAIR)?;
+                if !known {
+                    return Err(PAIR.into());
+                }
+            }
+            journal.execute_batch("BEGIN IMMEDIATE;
+             CREATE TABLE IF NOT EXISTS main.checkout(slot INTEGER PRIMARY KEY CHECK(slot=1), request TEXT NOT NULL);
+             CREATE TABLE main.reservation(slot INTEGER PRIMARY KEY CHECK(slot=1),request TEXT NOT NULL, card_confirmed INTEGER NOT NULL DEFAULT 0 CHECK(card_confirmed IN (0,1)));
+             CREATE TABLE main.released(request_id TEXT PRIMARY KEY,request TEXT NOT NULL,card_confirmed INTEGER NOT NULL,cleared_at TEXT NOT NULL);
+             CREATE TABLE main.register_pair(slot INTEGER PRIMARY KEY CHECK(slot=1),token TEXT NOT NULL);
+             CREATE TABLE ledger.register_pair(slot INTEGER PRIMARY KEY CHECK(slot=1),token TEXT NOT NULL);
+             INSERT INTO main.register_pair VALUES(1,hex(randomblob(16)));
+             INSERT INTO ledger.register_pair SELECT * FROM main.register_pair;
+             COMMIT;").map_err(|_|UNAVAILABLE)?;
+        } else if paired != 2 {
+            return Err(PAIR.into());
+        }
+        let session = Self { store, journal };
+        session.check_pair()?;
+        session
+            .journal
+            .execute_batch(
+                "CREATE TABLE IF NOT EXISTS checkout_anchor (
+             slot INTEGER PRIMARY KEY CHECK(slot=1), request_id TEXT NOT NULL, sale_id INTEGER
+             );",
+            )
+            .map_err(|_| UNKNOWN)?;
+        if !marker.exists() {
+            File::create_new(marker)
+                .and_then(|f| f.sync_all())
+                .map_err(|_| UNAVAILABLE)?;
+        }
+        Ok(session)
+    }
+
+    fn check_pair(&self) -> Result<(), String> {
+        let matched:bool=self.journal.query_row("SELECT EXISTS(SELECT 1 FROM main.register_pair j JOIN ledger.register_pair s ON j.token=s.token WHERE j.slot=1 AND s.slot=1)",[],|r|r.get(0)).map_err(|_|PAIR)?;
+        if matched {
+            Ok(())
+        } else {
+            Err(PAIR.into())
+        }
+    }
+
+    fn acknowledge(&self, result: &SaleResult) -> Result<(), String> {
+        self.journal
+            .execute(
+                "INSERT OR REPLACE INTO checkout_anchor(slot,request_id,sale_id) VALUES(1,?1,?2)",
+                rusqlite::params![result.request_id, result.sale_id],
+            )
+            .map_err(|_| UNKNOWN)?;
+        Ok(())
     }
 
     fn current(&self) -> Result<Option<Checkout>, String> {
+        let current = self.read_checkout()?;
+        let anchor: Option<(String, Option<i64>)> = self
+            .journal
+            .query_row(
+                "SELECT request_id,sale_id FROM checkout_anchor WHERE slot=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| UNKNOWN)?;
+        if let Some((id, sale)) = anchor {
+            let c = current.as_ref().ok_or(PAIR)?;
+            if c.request.request_id != id
+                || sale.is_some_and(|s| Some(s) != c.result.as_ref().map(|r| r.sale_id))
+            {
+                return Err(PAIR.into());
+            }
+        }
+        Ok(current)
+    }
+
+    fn read_checkout(&self) -> Result<Option<Checkout>, String> {
+        self.check_pair()?;
+        let reserved: Option<(String, bool)> = self
+            .journal
+            .query_row(
+                "SELECT request,card_confirmed FROM reservation WHERE slot=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| UNKNOWN)?;
+        if let Some((json, card_confirmed)) = reserved {
+            let request: SaleRequest = serde_json::from_str(&json).map_err(|_| UNKNOWN)?;
+            if request.payments.iter().any(|p| p.confirmed)
+                || (card_confirmed && !has_card(&request))
+                || self
+                    .store
+                    .status(&planned(&request))
+                    .map_err(storage_error)?
+                    .is_some()
+            {
+                return Err(UNKNOWN.into());
+            }
+            return Ok(Some(Checkout {
+                request,
+                reserved: true,
+                card_confirmed,
+                result: None,
+                reversed_by_sale_id: None,
+            }));
+        }
+        self.last_checkout()
+    }
+
+    fn last_checkout(&self) -> Result<Option<Checkout>, String> {
         let json: Option<String> = self
             .journal
-            .query_row("SELECT request FROM checkout WHERE slot=1", [], |row| {
-                row.get(0)
+            .query_row("SELECT request FROM main.checkout WHERE slot=1", [], |r| {
+                r.get(0)
             })
             .optional()
             .map_err(|_| UNKNOWN)?;
@@ -231,6 +406,8 @@ impl Session {
         };
         Ok(Some(Checkout {
             request,
+            reserved: false,
+            card_confirmed: false,
             result,
             reversed_by_sale_id,
         }))
@@ -245,28 +422,129 @@ impl Session {
         Ok(())
     }
 
-    fn prepare(&self, request: &SaleRequest, previous_id: Option<&str>) -> Result<(), String> {
-        catalog::check_lines(&request.lines)?;
-        // Prüft auch Menge, Buchungs-ID, Zahlungen und Konflikte mit älteren Verkäufen.
-        let saved = self.store.status(request).map_err(storage_error)?.is_some();
+    // Beide Dateien tragen dieselbe Generation. Bei auseinanderlaufenden
+    // Sicherungen oder unterbrochenem Dateipaar-Commit bleibt die Kasse gesperrt.
+    fn rotate(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
+        tx.execute_batch(
+            "UPDATE main.register_pair SET token=hex(randomblob(16));
+            UPDATE ledger.register_pair SET token=(SELECT token FROM main.register_pair);",
+        )
+        .map_err(|_| UNKNOWN.into())
+    }
+
+    fn reserve(&self, request: SaleRequest, previous_id: Option<&str>) -> Result<String, String> {
+        if request.payments.iter().any(|p| p.confirmed) {
+            return Err(UNKNOWN.into());
+        }
         match self.current()? {
-            Some(current) if &current.request == request => return Ok(()),
-            _ if saved => return Err(UNKNOWN.into()),
-            Some(current)
-                if current.result.is_some()
-                    && previous_id == Some(current.request.request_id.as_str()) => {}
+            Some(c) if c.reserved && c.request == request => return Ok(request.request_id),
+            Some(c) if c.result.is_some() && previous_id == Some(c.request.request_id.as_str()) => {
+            }
             None if previous_id.is_none() => {}
             _ => return Err(UNKNOWN.into()),
         }
-        let json = serde_json::to_string(request).map_err(|_| UNKNOWN)?;
-        self.journal
-            .execute(
-                "INSERT OR REPLACE INTO checkout(slot, request) VALUES(1, ?1)",
-                [json],
+        if self.store.status(&planned(&request))?.is_some() {
+            return Err(UNKNOWN.into());
+        }
+        let json = serde_json::to_string(&request).map_err(|_| UNKNOWN)?;
+        let tx = self.journal.unchecked_transaction().map_err(|_| UNKNOWN)?;
+        let inserted=tx.execute("INSERT INTO main.reservation(slot,request) SELECT 1,?1 WHERE NOT EXISTS(SELECT 1 FROM released WHERE request_id=?2)",rusqlite::params![json,request.request_id]).map_err(|_|UNKNOWN)?;
+        if inserted != 1 {
+            return Err(UNKNOWN.into());
+        }
+        tx.execute(
+            "INSERT OR REPLACE INTO checkout_anchor(slot,request_id) VALUES(1,?1)",
+            [&request.request_id],
+        )
+        .map_err(|_| UNKNOWN)?;
+        Self::rotate(&tx)?;
+        tx.commit().map_err(|_| UNKNOWN)?;
+        Ok(request.request_id)
+    }
+
+    fn confirm_card(&self, id: &str) -> Result<(), String> {
+        let c = self.current()?.ok_or(UNKNOWN)?;
+        if !c.reserved || c.request.request_id != id || !has_card(&c.request) {
+            return Err(UNKNOWN.into());
+        }
+        let tx = self.journal.unchecked_transaction().map_err(|_| UNKNOWN)?;
+        tx.execute(
+            "UPDATE main.reservation SET card_confirmed=1 WHERE slot=1",
+            [],
+        )
+        .map_err(|_| UNKNOWN)?;
+        Self::rotate(&tx)?;
+        tx.commit().map_err(|_| UNKNOWN.into())
+    }
+
+    fn release(&self, id: &str) -> Result<Option<String>, String> {
+        let c = self.current()?.ok_or(UNKNOWN)?;
+        if !c.reserved || c.request.request_id != id {
+            return Err(UNKNOWN.into());
+        }
+        let previous = self.last_checkout()?.and_then(|c| c.result);
+        let tx = self.journal.unchecked_transaction().map_err(|_| UNKNOWN)?;
+        tx.execute("INSERT INTO released SELECT ?1,request,card_confirmed,datetime('now') FROM reservation WHERE slot=1",[id]).map_err(|_|UNKNOWN)?;
+        tx.execute("DELETE FROM reservation WHERE slot=1", [])
+            .map_err(|_| UNKNOWN)?;
+        tx.execute("DELETE FROM checkout_anchor", [])
+            .map_err(|_| UNKNOWN)?;
+        if let Some(sale) = &previous {
+            tx.execute(
+                "INSERT INTO checkout_anchor(slot,request_id,sale_id) VALUES(1,?1,?2)",
+                rusqlite::params![sale.request_id, sale.sale_id],
             )
             .map_err(|_| UNKNOWN)?;
-        Ok(())
+        }
+        Self::rotate(&tx)?;
+        tx.commit().map_err(|_| UNKNOWN)?;
+        Ok(previous.map(|r| r.request_id))
     }
+
+    fn prepare(&self, request: &SaleRequest) -> Result<(), String> {
+        let current = self.current()?.ok_or(UNKNOWN)?;
+        if !current.reserved {
+            return if current.request == *request {
+                Ok(())
+            } else {
+                Err(UNKNOWN.into())
+            };
+        }
+        if planned(&current.request) != *request || (has_card(request) && !current.card_confirmed) {
+            return Err(UNKNOWN.into());
+        }
+        let json = serde_json::to_string(request).map_err(|_| UNKNOWN)?;
+        // Nur das Journal schreiben. Bei gesperrtem Verkaufsbestand kann
+        // die bestätigte Zahlung danach mit derselben ID fortgesetzt werden.
+        let tx = self.journal.unchecked_transaction().map_err(|_| UNKNOWN)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO main.checkout(slot,request) VALUES(1,?1)",
+            [json],
+        )
+        .map_err(|_| UNKNOWN)?;
+        tx.execute("DELETE FROM main.reservation", [])
+            .map_err(|_| UNKNOWN)?;
+        tx.commit().map_err(|_| UNKNOWN.into())
+    }
+}
+
+const PAIR:&str="Verkaufsdaten und Zahlungsjournal fehlen oder gehören nicht zusammen. Bitte beide Dateien aus derselben Sicherung wiederherstellen.";
+
+fn has_card(request: &SaleRequest) -> bool {
+    request
+        .payments
+        .iter()
+        .any(|p| p.method == PaymentMethod::Card)
+}
+
+// Ausschließlich zur Prüfung der Aufteilung vor Geldannahme. Die Reservierung
+// selbst bleibt unbestätigt, bis eine getrennte Bestätigung eintrifft.
+fn planned(request: &SaleRequest) -> SaleRequest {
+    let mut copy = request.clone();
+    for payment in &mut copy.payments {
+        payment.confirmed = true;
+    }
+    copy
 }
 
 #[cfg(test)]
@@ -320,6 +598,12 @@ mod tests {
         }
     }
 
+    fn reserve_cash(register: &Register, path: &Path, id: &str, previous: Option<String>) {
+        let mut req = bosna(id);
+        req.payments[0].confirmed = false;
+        register.reserve(path, req, previous).unwrap();
+    }
+
     #[cfg(unix)]
     #[test]
     fn restricts_new_and_existing_data_directories() {
@@ -332,6 +616,9 @@ mod tests {
             }
             let register = Register::default();
             register.recover(&dir).unwrap();
+            if !existing {
+                reserve_cash(&register, &dir, "test", None);
+            }
             register.save(bosna("test"), None).unwrap();
             for name in [
                 "demo.sqlite3",
@@ -362,6 +649,7 @@ mod tests {
         assert!(register.save(bosna("one"), None).is_err());
         fs::remove_file(&dir).unwrap();
         assert!(register.recover(&dir).unwrap().is_none());
+        reserve_cash(&register, &dir, "one", None);
         register.save(bosna("one"), None).unwrap();
     }
 
@@ -376,6 +664,7 @@ mod tests {
             CREATE TABLE fault (id INTEGER REFERENCES sales(id) DEFERRABLE INITIALLY DEFERRED);
             CREATE TRIGGER fail_commit AFTER INSERT ON sales BEGIN INSERT INTO fault VALUES(-1); END;
         ").unwrap();
+        reserve_cash(&register, &dir.0, "a", None);
         assert_eq!(register.save(bosna("a"), None).unwrap_err(), UNKNOWN);
         assert!(Register::default().recover(&dir.0).is_err());
         conn.execute_batch("DROP TRIGGER fail_commit").unwrap();
@@ -402,6 +691,7 @@ mod tests {
         let register = Register::default();
         register.recover(&dir.0).unwrap();
         assert!(Register::default().recover(&dir.0).is_err());
+        reserve_cash(&register, &dir.0, "lost", None);
         let first = register.save(bosna("lost"), None).unwrap();
         assert_eq!(
             register.recover(&dir.0).unwrap().unwrap().result,
@@ -415,6 +705,7 @@ mod tests {
         assert_eq!(restarted.save(bosna("lost"), None).unwrap(), first);
         assert!(restarted.save(bosna("stale"), None).is_err());
         restarted.recover(&dir.0).unwrap();
+        reserve_cash(&restarted, &dir.0, "new", Some("lost".into()));
         let next = restarted.save(bosna("new"), Some("lost".into())).unwrap();
         assert_eq!(next.sale_id, first.sale_id + 1);
         assert!(restarted.save(bosna("lost"), Some("new".into())).is_err());
@@ -429,6 +720,7 @@ mod tests {
         let dir = Directory::new();
         let register = Register::default();
         register.recover(&dir.0).unwrap();
+        reserve_cash(&register, &dir.0, "full", None);
         let first = register.save(bosna("full"), None).unwrap();
 
         // Gleiche ID, gleiche Positionen und Summe, aber andere Zahlungsart.
@@ -530,8 +822,14 @@ mod tests {
         );
         assert_eq!(register.list_parked_orders(&dir.0).unwrap().len(), 1);
 
+        reserve_cash(&register, &dir.0, "sale", None);
         let sale = register.save(bosna("sale"), None).unwrap();
-        assert!(register.list_sales(&dir.0).unwrap()[0].payments.len() == 1);
+        assert!(
+            register.list_sales(&dir.0, None).unwrap().sales[0]
+                .payments
+                .len()
+                == 1
+        );
         let reversal = register
             .reverse_sale(
                 &dir.0,
@@ -551,5 +849,91 @@ mod tests {
                 .reversed_by_sale_id,
             Some(reversal.sale_id)
         );
+    }
+
+    #[test]
+    fn reservations_block_changes_and_survive_journal_failure() {
+        let dir = Directory::new();
+        let register = Register::default();
+        register.recover(&dir.0).unwrap();
+        let mut req = bosna("card");
+        req.payments[0].method = PaymentMethod::Card;
+        req.payments[0].confirmed = false;
+        register.reserve(&dir.0, req.clone(), None).unwrap();
+        assert!(register.reserve(&dir.0, bosna("another"), None).is_err());
+        assert!(register.discard(&dir.0, "other").is_err());
+        assert!(register.save(planned(&req), None).is_err());
+        let open = register.recover(&dir.0).unwrap().unwrap();
+        assert!(open.reserved && !open.card_confirmed);
+        register.confirm_card(&dir.0, "card").unwrap();
+        let lock = Connection::open(dir.0.join("checkout.sqlite3")).unwrap();
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        assert!(register.save(planned(&req), None).is_err());
+        drop(lock);
+        drop(register);
+        let restarted = Register::default();
+        let open = restarted.recover(&dir.0).unwrap().unwrap();
+        assert!(open.reserved && open.card_confirmed);
+        assert_eq!(open.request, req);
+        let sale = restarted.save(planned(&req), None).unwrap();
+        assert_eq!(sale, restarted.save(planned(&req), None).unwrap());
+    }
+
+    #[test]
+    fn only_explicit_clearance_releases_reserved_order() {
+        let dir = Directory::new();
+        let register = Register::default();
+        register.recover(&dir.0).unwrap();
+        reserve_cash(&register, &dir.0, "reserved", None);
+        assert!(register.release(&dir.0, "other").is_err());
+        assert!(register.recover(&dir.0).unwrap().unwrap().reserved);
+        register.release(&dir.0, "reserved").unwrap();
+        assert!(register.recover(&dir.0).unwrap().is_none());
+        assert!(register.save(bosna("reserved"), None).is_err());
+    }
+
+    #[test]
+    fn missing_mixed_and_stale_database_pairs_are_blocked() {
+        let dir = Directory::new();
+        let path = dir.0.join("checkout.sqlite3");
+        let sales = dir.0.join("demo.sqlite3");
+        Register::default().recover(&dir.0).unwrap();
+        for file in [&path, &sales] {
+            let backup = dir.0.join("backup");
+            fs::rename(file, &backup).unwrap();
+            assert!(Register::default().recover(&dir.0).is_err());
+            assert!(!file.exists());
+            fs::rename(backup, file).unwrap();
+        }
+        let other = dir.0.join("another");
+        Register::default().recover(&other).unwrap();
+        let backup = dir.0.join("earlier");
+        fs::copy(&path, &backup).unwrap();
+        let r = Register::default();
+        r.recover(&dir.0).unwrap();
+        reserve_cash(&r, &dir.0, "later", None);
+        drop(r);
+        for source in [backup, other.join("checkout.sqlite3")] {
+            fs::copy(source, &path).unwrap();
+            assert_eq!(Register::default().recover(&dir.0).unwrap_err(), PAIR);
+        }
+    }
+
+    #[test]
+    fn pre_commit_snapshot_cannot_reopen_an_acknowledged_sale() {
+        let dir = Directory::new();
+        let db = dir.0.join("demo.sqlite3");
+        let register = Register::default();
+        register.recover(&dir.0).unwrap();
+        reserve_cash(&register, &dir.0, "cash", None);
+        drop(register);
+        let older = dir.0.join("before");
+        fs::copy(&db, &older).unwrap();
+        let register = Register::default();
+        register.recover(&dir.0).unwrap();
+        register.save(bosna("cash"), None).unwrap();
+        drop(register);
+        fs::copy(older, db).unwrap();
+        assert_eq!(Register::default().recover(&dir.0).unwrap_err(), PAIR);
     }
 }

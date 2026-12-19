@@ -76,7 +76,7 @@
     "name": "Ayran",
     "unitPriceCents": 250,
     "categoryId": "getraenke",
-    "vatRate": 20,
+    "vatRate": 10,
     "extras": []
   },
   {
@@ -125,8 +125,9 @@
     "name": "Kornspitz",
     "unitPriceCents": 220,
     "categoryId": "snacks",
-    "vatRate": 10,
+    "vatRate": 4.9,
     "extras": [
+      { "id": "service", "name": "Service vor Ort", "priceCents": 0 },
       { "id": "butter", "name": "Butter", "priceCents": 50 }
     ]
   },

@@ -7,7 +7,12 @@ import type { RegisterStorage } from './components/register/types'
 const storage: RegisterStorage | undefined = isTauri() ? {
   park: order => invoke('park_order', { order }),
   listParked: () => invoke('list_parked_orders'),
-  listSales: () => invoke('list_sales'),
+  reserve: (request, previousId) => invoke('reserve_payment', { request, previousId }),
+  confirmCard: requestId => invoke('confirm_card', { requestId }),
+  release: requestId => invoke('release_payment', { requestId }),
+  discard: id => invoke('discard_parked_order', { id }),
+  listSales: beforeId => invoke('list_sales', { beforeId }),
+  confirmRefund: reversalSaleId => invoke('confirm_card_refund', { reversalSaleId }),
   reverse: (requestId, payload) => invoke('reverse_sale', { requestId, ...payload }),
 } : undefined
 

@@ -130,6 +130,9 @@ onUnmounted(() => {
 
         <section class="section" aria-labelledby="line-editor-extras">
           <h3 id="line-editor-extras">Extras</h3>
+          <p v-if="options.some(extra => extra.id === 'service')" class="muted">
+            Unbelegt zum Mitnehmen 4,9 % USt · Mit Butter oder Service vor Ort 10 % USt
+          </p>
           <p v-if="options.length === 0" class="muted">
             Für diesen Artikel sind keine Extras hinterlegt.
           </p>

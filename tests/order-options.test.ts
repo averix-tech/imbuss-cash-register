@@ -102,3 +102,81 @@ it('bricht ab und zeigt Fehler sowie Busy-Zustand korrekt an', async () => {
   await wrapper.get('.primary-button').trigger('click')
   expect(wrapper.emitted('save')).toBeUndefined()
 })
+
+it('übernimmt dreistellige Prozentwerte nicht verkürzt und lehnt 100 % sichtbar ab', async () => {
+  const wrapper = mount(OrderOptions, {
+    props: { note: '', discountCents: 0, subtotalCents: 320 },
+  })
+
+  await wrapper.get('[data-mode="percent"]').trigger('click')
+  const percent = wrapper.get('#order-options-percent')
+  expect(percent.attributes('maxlength')).toBeUndefined()
+
+  for (const value of ['100', '150', '999', '0100']) {
+    await percent.setValue(value)
+    expect((percent.element as HTMLInputElement).value).toBe(value)
+    expect(wrapper.get('[role="alert"]').text()).toContain('höchstens 99 Prozent')
+    expect(wrapper.get('.primary-button').attributes('disabled')).toBeDefined()
+    await wrapper.get('.primary-button').trigger('click')
+  }
+  await percent.setValue('')
+  expect(wrapper.get('[role="alert"]').text()).toContain('Prozentsatz')
+  await percent.setValue('1 0')
+  expect(wrapper.get('[role="alert"]').text()).toContain('0 bis 99')
+  expect(wrapper.emitted('save')).toBeUndefined()
+
+  await percent.setValue('99')
+  expect(wrapper.find('[role="alert"]').exists()).toBe(false)
+})
+
+it('erklärt beim Prozentrabatt, dass er als fester Eurobetrag bestehen bleibt', async () => {
+  const wrapper = mount(OrderOptions, {
+    props: { note: '', discountCents: 0, subtotalCents: 320 },
+  })
+
+  await wrapper.get('[data-mode="percent"]').trigger('click')
+  await wrapper.get('#order-options-percent').setValue('10')
+  const hint = normalize(wrapper.get('.percent-hint').text())
+  expect(hint).toContain('fester Eurobetrag')
+  expect(hint).toContain('€ 0,32')
+  expect(hint).toContain('späteren Mengenänderungen unverändert')
+  await wrapper.get('.primary-button').trigger('click')
+  expect(wrapper.emitted('save')).toEqual([[{ note: '', discountCents: 32 }]])
+})
+
+it('lehnt Euro-Rabatte mit Binnenleerzeichen oder unsichtbaren Zeichen ab', async () => {
+  const wrapper = mount(OrderOptions, {
+    props: { note: '', discountCents: 0, subtotalCents: 2870 },
+  })
+
+  await wrapper.get('[data-mode="fixed"]').trigger('click')
+  const euro = wrapper.get('#order-options-euro')
+  for (const value of ['1 5', '1 0', '1 2,0 0', '1 5', '1​5', '​']) {
+    await euro.setValue(value)
+    expect(wrapper.get('[role="alert"]').text()).toMatch(/Eurobetrag/)
+    expect(wrapper.get('.primary-button').attributes('disabled')).toBeDefined()
+    await wrapper.get('.primary-button').trigger('click')
+  }
+  expect(wrapper.emitted('save')).toBeUndefined()
+
+  await euro.setValue('  1,50 ')
+  await wrapper.get('.primary-button').trigger('click')
+  expect(wrapper.emitted('save')).toEqual([[{ note: '', discountCents: 150 }]])
+})
+
+it('hält Vorschau und Aktionen fest und scrollt nur den Inhalt', async () => {
+  const wrapper = mount(OrderOptions, {
+    props: { note: '', discountCents: 0, subtotalCents: 2870 },
+  })
+  const card = wrapper.get('.dialog-card')
+  // Reihenfolge: Kopf, scrollbarer Inhalt, fester Aktionsbereich mit „Übernehmen“.
+  const children = Array.from(card.element.children).map(child => child.className)
+  expect(children[0]).toContain('dialog-head')
+  expect(children[1]).toContain('dialog-body')
+  expect(children.at(-2)).toContain('dialog-summary')
+  expect(children.at(-1)).toContain('dialog-actions')
+  expect(normalize(card.get('.dialog-summary').text())).toContain('Neue Gesamtsumme')
+  expect(card.find('.dialog-body .preview').exists()).toBe(false)
+  expect(card.get('.dialog-actions .primary-button').exists()).toBe(true)
+  expect(card.find('.dialog-body .primary-button').exists()).toBe(false)
+})

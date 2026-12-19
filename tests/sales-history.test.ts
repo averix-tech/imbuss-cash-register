@@ -3,7 +3,8 @@ import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import SalesHistory from '../app/components/register/SalesHistory.vue'
 import type { Payment, SaleLine } from '../app/domain/register'
-import type { SaleHistoryEntry } from '../app/components/register/types'
+import { historyEntries } from '../app/components/register/history'
+import type { SaleHistoryEntry, SaleRecord } from '../app/components/register/types'
 
 enableAutoUnmount(afterEach)
 afterEach(() => vi.restoreAllMocks())
@@ -116,9 +117,11 @@ it('bricht eine Storno-Bestätigung ohne Grund oder über Abbrechen folgenlos ab
   const confirm = wrapper.get('.confirm-storno')
   expect(confirm.attributes('disabled')).toBeDefined()
 
-  await wrapper.get('#storno-reason').setValue('   ')
-  expect(confirm.attributes('disabled')).toBeDefined()
-  await confirm.trigger('click')
+  for (const invisible of ['   ', '\u200b', '\ufeff', '\u200d', '\u00a0', '\u0007', '\u0301', ' \u200b\n\ufeff ']) {
+    await wrapper.get('#storno-reason').setValue(invisible)
+    expect(confirm.attributes('disabled')).toBeDefined()
+    await confirm.trigger('click')
+  }
   expect(wrapper.emitted('reverse')).toBeUndefined()
 
   await wrapper.get('#storno-reason').setValue('Falsche Bestellung')
@@ -171,4 +174,225 @@ it('deaktiviert Storno während des Speicherns und zeigt Fehler sowie leeren Ver
   await wrapper.get('.secondary-button').trigger('click')
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
   expect(wrapper.emitted('close')).toHaveLength(2)
+})
+
+it('zeigt im Stornodialog die tatsächlichen Bar- und Kartenanteile aus amountCents', async () => {
+  const split = makeSale({
+    saleId: 11,
+    totalCents: 450,
+    payments: [
+      { method: 'card', amountCents: 150, tenderedCents: 150, confirmed: true },
+      { method: 'cash', amountCents: 300, tenderedCents: 1000, confirmed: true },
+    ],
+  })
+  const wrapper = mount(SalesHistory, { props: { sales: [split] } })
+
+  await wrapper.get('[aria-label="Verkauf Nr. 11 stornieren"]').trigger('click')
+  const dialog = wrapper.get('.storno-card')
+  expect(normalize(dialog.get('.storno-share--cash').text())).toContain('€ 3,00')
+  expect(normalize(dialog.get('.storno-share--card').text())).toContain('€ 1,50')
+  expect(normalize(dialog.get('.storno-share--total').text())).toContain('€ 4,50')
+  expect(normalize(dialog.text())).not.toContain('€ 10,00')
+  const warning = normalize(dialog.get('.storno-card-warning').text())
+  expect(warning).toContain('Gegenbuchung allein bestätigt keine Terminalerstattung')
+  expect(warning).toContain('€ 1,50')
+})
+
+it('zeigt bei reiner Barzahlung keinen Kartenhinweis und Karte mit 0 €', async () => {
+  const cash = makeSale({
+    saleId: 12,
+    totalCents: 608,
+    payments: [{ method: 'cash', amountCents: 608, tenderedCents: 1500, confirmed: true }],
+  })
+  const wrapper = mount(SalesHistory, { props: { sales: [cash] } })
+  await wrapper.get('.storno-button').trigger('click')
+  expect(normalize(wrapper.get('.storno-share--cash').text())).toContain('€ 6,08')
+  expect(normalize(wrapper.get('.storno-share--card').text())).toContain('€ 0,00')
+  expect(wrapper.find('.storno-card-warning').exists()).toBe(false)
+})
+
+function reversedSale(confirmed: boolean): SaleHistoryEntry {
+  return makeSale({
+    saleId: 20,
+    totalCents: 450,
+    payments: [
+      { method: 'card', amountCents: 150, tenderedCents: 150, confirmed: true },
+      { method: 'cash', amountCents: 300, tenderedCents: 300, confirmed: true },
+    ],
+    reversed: true,
+    reversalReason: 'Falsches Getränk',
+    reversal: {
+      saleId: 21,
+      createdAt: '2026-07-01T10:15:00Z',
+      totalCents: -450,
+      reason: 'Falsches Getränk',
+      cardRefundCents: 150,
+      cardRefundConfirmed: confirmed,
+    },
+  })
+}
+
+it('zeigt offene Kartenerstattungen und bestätigt sie erst nach ausdrücklicher Terminalprüfung', async () => {
+  const wrapper = mount(SalesHistory, { props: { sales: [reversedSale(false)] } })
+  const card = wrapper.get('[data-sale-id="20"]')
+  const cardText = normalize(card.text())
+  expect(cardText).toContain('Storno Nr. 21')
+  expect(cardText).toContain('01.07.2026')
+  expect(cardText).toContain('12:15')
+  expect(normalize(card.get('.refund-state--open').text())).toContain('Kartenerstattung offen: € 1,50')
+
+  await card.get('.refund-button').trigger('click')
+  const dialog = wrapper.get('.refund-card')
+  expect(dialog.attributes('role')).toBe('alertdialog')
+  expect(normalize(dialog.text())).toContain('€ 1,50')
+  expect(dialog.text()).toContain('zuerst am Kartenterminal')
+  const confirm = wrapper.get('.confirm-refund')
+  expect(confirm.attributes('disabled')).toBeDefined()
+  await confirm.trigger('click')
+  expect(wrapper.emitted('confirmRefund')).toBeUndefined()
+
+  await wrapper.get('.refund-check input').setValue(true)
+  expect(confirm.attributes('disabled')).toBeUndefined()
+  await confirm.trigger('click')
+  expect(wrapper.emitted('confirmRefund')).toEqual([[21]])
+  await confirm.trigger('click')
+  expect(wrapper.emitted('confirmRefund')).toHaveLength(1)
+
+  await wrapper.setProps({ busy: true })
+  await wrapper.setProps({ busy: false, sales: [reversedSale(true)] })
+  expect(wrapper.find('.refund-card').exists()).toBe(false)
+  const done = wrapper.get('[data-sale-id="20"]')
+  expect(normalize(done.get('.refund-state--done').text())).toContain('Kartenerstattung erledigt: € 1,50')
+  expect(done.find('.refund-button').exists()).toBe(false)
+})
+
+it('bricht die Erstattungsbestätigung folgenlos ab und erlaubt nach Fehler einen neuen Versuch', async () => {
+  const wrapper = mount(SalesHistory, { props: { sales: [reversedSale(false)] } })
+  await wrapper.get('.refund-button').trigger('click')
+  await wrapper.get('.cancel-refund').trigger('click')
+  expect(wrapper.find('.refund-card').exists()).toBe(false)
+
+  await wrapper.get('.refund-button').trigger('click')
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  await flushPromises()
+  expect(wrapper.find('.refund-card').exists()).toBe(false)
+  expect(wrapper.emitted('confirmRefund')).toBeUndefined()
+  expect(wrapper.emitted('close')).toBeUndefined()
+
+  await wrapper.get('.refund-button').trigger('click')
+  await wrapper.get('.refund-check input').setValue(true)
+  await wrapper.get('.confirm-refund').trigger('click')
+  await wrapper.setProps({ error: 'Terminalbestätigung nicht gespeichert.' })
+  expect(wrapper.get('.refund-card [role="alert"]').text()).toContain('nicht gespeichert')
+  await wrapper.get('.confirm-refund').trigger('click')
+  expect(wrapper.emitted('confirmRefund')).toEqual([[21], [21]])
+})
+
+it('blättert nur bei vorhandenen Seiten und nicht während des Speicherns', async () => {
+  const wrapper = mount(SalesHistory, { props: { sales: [makeSale()] } })
+  expect(wrapper.find('.pager').exists()).toBe(false)
+
+  await wrapper.setProps({ hasMore: true, hasPrevious: false })
+  expect(wrapper.get('.pager-previous').attributes('disabled')).toBeDefined()
+  await wrapper.get('.pager-previous').trigger('click')
+  await wrapper.get('.pager-next').trigger('click')
+  expect(wrapper.emitted('nextPage')).toHaveLength(1)
+  expect(wrapper.emitted('previousPage')).toBeUndefined()
+
+  await wrapper.setProps({ hasMore: false, hasPrevious: true })
+  await wrapper.get('.pager-previous').trigger('click')
+  await wrapper.get('.pager-next').trigger('click')
+  expect(wrapper.emitted('previousPage')).toHaveLength(1)
+  expect(wrapper.emitted('nextPage')).toHaveLength(1)
+
+  await wrapper.setProps({ busy: true, hasMore: true })
+  await wrapper.get('.pager-next').trigger('click')
+  await wrapper.get('.pager-previous').trigger('click')
+  expect(wrapper.emitted('nextPage')).toHaveLength(1)
+  expect(wrapper.emitted('previousPage')).toHaveLength(1)
+})
+
+function record(overrides: Partial<SaleRecord>): SaleRecord {
+  return {
+    saleId: 1,
+    createdAt: '2026-12-19T11:30:00Z',
+    lines: [],
+    payments: [],
+    totalCents: 0,
+    isReversal: false,
+    isReversed: false,
+    reversalReason: null,
+    reversedBySaleId: null,
+    ...overrides,
+  }
+}
+
+it('löst eingebettete Gegenbuchungen seitenunabhängig auf und formatiert in Europe/Vienna', () => {
+  const entries = historyEntries([
+    record({
+      saleId: 5,
+      createdAt: '2026-12-19T11:30:00Z',
+      totalCents: 450,
+      payments: [
+        { method: 'card', amountCents: 150, tenderedCents: 150, confirmed: true },
+        { method: 'cash', amountCents: 300, tenderedCents: 500, confirmed: true },
+      ],
+      isReversed: true,
+      reversalReason: 'Falsche Bestellung',
+      reversedBySaleId: 99,
+      reversal: {
+        saleId: 99,
+        createdAt: '2026-07-01T22:30:00Z',
+        totalCents: -450,
+        reason: 'Falsche Bestellung',
+        cardRefundCents: 150,
+        cardRefundConfirmed: false,
+      },
+    }),
+    record({ saleId: 6, createdAt: '2026-12-19T23:30:00Z', totalCents: 290 }),
+  ])
+
+  expect(entries.map(entry => entry.saleId)).toEqual([6, 5])
+  expect(normalize(entries[0].timestamp ?? '')).toContain('20.12.2026')
+  expect(entries[0].timestamp).toContain('00:30')
+  expect(entries[0].reversal).toBeNull()
+  const reversed = entries[1]
+  expect(reversed.reversed).toBe(true)
+  expect(reversed.timestamp).toContain('12:30')
+  expect(reversed.reversalReason).toBe('Falsche Bestellung')
+  expect(reversed.reversal).toEqual({
+    saleId: 99,
+    createdAt: '2026-07-01T22:30:00Z',
+    totalCents: -450,
+    reason: 'Falsche Bestellung',
+    cardRefundCents: 150,
+    cardRefundConfirmed: false,
+  })
+})
+
+it('blendet Gegenbuchungsdatensätze aus und nutzt sie ersatzweise ohne eingebettete Daten', () => {
+  const entries = historyEntries([
+    record({
+      saleId: 3,
+      totalCents: 500,
+      payments: [{ method: 'card', amountCents: 500, tenderedCents: 500, confirmed: true }],
+      isReversed: true,
+      reversedBySaleId: 4,
+    }),
+    record({
+      saleId: 4,
+      createdAt: '2026-12-19T12:00:00Z',
+      totalCents: -500,
+      isReversal: true,
+      reversalOfSaleId: 3,
+      reversalReason: 'Doppelt gebucht',
+    }),
+  ])
+  expect(entries).toHaveLength(1)
+  expect(entries[0].reversal).toMatchObject({
+    saleId: 4,
+    reason: 'Doppelt gebucht',
+    cardRefundCents: 500,
+    cardRefundConfirmed: false,
+  })
 })
