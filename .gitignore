@@ -1,0 +1,10 @@
+node_modules/
+.nuxt/
+.output/
+/dist
+src-tauri/target/
+src-tauri/gen/
+*.log
+.env
+.env.*
+*.sqlite3*

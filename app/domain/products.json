@@ -1,0 +1,19 @@
+[
+  { "productId": "kaesekrainer", "name": "Käsekrainer", "unitPriceCents": 450, "categoryId": "speisen" },
+  { "productId": "bosna", "name": "Bosna", "unitPriceCents": 490, "categoryId": "speisen" },
+  { "productId": "duerum", "name": "Dürüm", "unitPriceCents": 650, "categoryId": "speisen" },
+  { "productId": "falafel-duerum", "name": "Falafel-Dürüm", "unitPriceCents": 640, "categoryId": "speisen" },
+  { "productId": "pommes", "name": "Pommes", "unitPriceCents": 380, "categoryId": "speisen" },
+  { "productId": "leberkaes-semmel", "name": "Leberkäs-Semmel", "unitPriceCents": 390, "categoryId": "speisen" },
+
+  { "productId": "ayran", "name": "Ayran", "unitPriceCents": 250, "categoryId": "getraenke" },
+  { "productId": "mineralwasser", "name": "Mineralwasser", "unitPriceCents": 220, "categoryId": "getraenke" },
+  { "productId": "almdudler", "name": "Almdudler", "unitPriceCents": 290, "categoryId": "getraenke" },
+  { "productId": "apfelsaft-gespritzt", "name": "Apfelsaft gespritzt", "unitPriceCents": 290, "categoryId": "getraenke" },
+  { "productId": "cola", "name": "Cola", "unitPriceCents": 290, "categoryId": "getraenke" },
+  { "productId": "radler", "name": "Radler", "unitPriceCents": 320, "categoryId": "getraenke" },
+
+  { "productId": "kornspitz", "name": "Kornspitz", "unitPriceCents": 220, "categoryId": "snacks" },
+  { "productId": "apfelstrudel", "name": "Apfelstrudel", "unitPriceCents": 350, "categoryId": "snacks" },
+  { "productId": "erdaepfelsalat", "name": "Erdäpfelsalat", "unitPriceCents": 320, "categoryId": "snacks" }
+]
