@@ -5,6 +5,7 @@ import RegisterScreen from '../app/components/RegisterScreen.vue'
 import { createDefaultCatalog, type Catalog } from '../app/domain/catalog'
 import { createSaleRequest, createSaleResult, type SaleRequest, type SaleResult, type ParkedOrder } from '../app/domain/register'
 import type { OperationsStorage, Shift } from '../app/components/operations/types'
+import type { FiscalStatus, FiscalStorage } from '../app/components/fiscal/types'
 
 enableAutoUnmount(afterEach)
 
@@ -867,4 +868,100 @@ it('markiert nur den Küchenbon aus dem Verlauf als Nachdruck, nicht den ersten 
   await flushPromises()
   expect(storage.searchSales).toHaveBeenLastCalledWith({ number: '42', date: '' }, undefined)
   expect(saveSale).toHaveBeenCalledTimes(1)
+})
+
+/** Fiskalstatus-Attrappe: production ohne Ausfall, umschaltbar durch das simulierte Backend. */
+function fiscalStorage() {
+  const status: FiscalStatus = {
+    mode: 'production', business: { name: 'Stand', address: 'Wien', taxNumber: '12-345/6789' }, registerId: 'IMBISS-01',
+    signerOptions: [], signer: null, aesChecksum: 'x', startReceipt: null,
+    registration: null, startVerification: null, outage: null, due: { monthly: null, annual: null },
+    annualVerificationPending: null, lastReceipt: null, lastDepExportAt: null,
+  }
+  let next: Promise<FiscalStatus> | null = null
+  const fiscal = {
+    status: vi.fn(async () => next ? next : structuredClone(status)),
+  } as unknown as FiscalStorage
+  return {
+    fiscal,
+    status,
+    fail(error: Error) { next = Promise.reject(error); next.catch(() => {}) },
+    defer() {
+      let resolve!: () => void
+      next = new Promise(done => { resolve = () => { next = null; done(structuredClone(status)) } })
+      return resolve
+    },
+  }
+}
+
+async function fiscalScreen(memory: ReturnType<typeof fiscalStorage>, onSave: () => void = () => {}) {
+  const { operations } = shiftStorage()
+  await operations.openShift('shift-1', 10000)
+  const saveSale = vi.fn(async (request: SaleRequest) => {
+    onSave()
+    return createSaleResult(request, 7)
+  })
+  const storage = { ...ledger(), operations: { ...operations, fiscal: memory.fiscal } }
+  const screen = mount(RegisterScreen, { props: { storage, saveSale, recoverCheckout: async () => null }, attachTo: document.body })
+  await flushPromises()
+  return { screen, saveSale }
+}
+
+it('zeigt einen beim Verkauf erkannten Signaturausfall sofort nach saveSale', async () => {
+  const memory = fiscalStorage()
+  // Das Backend erkennt beim Signieren dieses Verkaufs den Ausfall.
+  const { screen, saveSale } = await fiscalScreen(memory, () => {
+    memory.status.outage = { since: '2026-12-19T11:00:00.000Z', reason: 'Signaturkarte antwortet nicht', unsignedReceipts: 1, detected: true }
+  })
+  expect(screen.get('.mode-badge').text()).toBe('RKSV aktiv')
+  expect(screen.find('.fiscal-alert').exists()).toBe(false)
+  const calls = vi.mocked(memory.fiscal.status).mock.calls.length
+
+  await screen.get('[aria-label^="Bosna hinzufügen"]').trigger('click')
+  await cash(screen)
+  await flushPromises()
+
+  expect(saveSale).toHaveBeenCalledTimes(1)
+  expect(vi.mocked(memory.fiscal.status).mock.calls.length).toBeGreaterThan(calls)
+  expect(screen.get('.mode-badge').text()).toBe('Signaturausfall')
+  const alert = screen.get('.fiscal-alert')
+  expect(alert.attributes('role')).toBe('alert')
+  expect(alert.text()).toContain('Sicherheitseinrichtung ausgefallen')
+  expect(alert.text()).toContain('Ersatzkasse')
+  expect(alert.text()).toContain('FinanzOnline')
+  expect(alert.text()).toContain('wiederherstellen')
+  const notice = screen.get('.sale-notice')
+  expect(notice.classes()).toContain('notice--warning')
+  expect(notice.classes()).not.toContain('notice--success')
+  expect(notice.text()).toContain('Beleg ohne Signatur')
+
+  await screen.get('.fiscal-alert-open').trigger('click')
+  await flushPromises()
+  expect(screen.find('.ops-tab--fiscal[aria-selected="true"]').exists()).toBe(true)
+})
+
+it('zeigt keinen grünen Hinweis, solange der Fiskalstatus nach dem Verkauf aussteht', async () => {
+  const memory = fiscalStorage()
+  let release: (() => void) | undefined
+  const { screen } = await fiscalScreen(memory, () => { release = memory.defer() })
+  await screen.get('[aria-label^="Bosna hinzufügen"]').trigger('click')
+  await cash(screen)
+  await flushPromises()
+  expect(screen.get('.sale-notice').classes()).toContain('notice--info')
+  expect(screen.get('.sale-notice').text()).toContain('RKSV-Status wird geprüft')
+  release!()
+  await flushPromises()
+  expect(screen.get('.sale-notice').classes()).toContain('notice--success')
+  expect(screen.get('.mode-badge').text()).toBe('RKSV aktiv')
+})
+
+it('warnt nach dem Verkauf, wenn die Statusabfrage fehlschlägt', async () => {
+  const memory = fiscalStorage()
+  const { screen } = await fiscalScreen(memory, () => memory.fail(new Error('Speicher gesperrt')))
+  await screen.get('[aria-label^="Bosna hinzufügen"]').trigger('click')
+  await cash(screen)
+  await flushPromises()
+  expect(screen.get('.sale-notice').classes()).toContain('notice--warning')
+  expect(screen.get('.sale-notice').text()).toContain('RKSV-Status nicht bestätigt')
+  expect(screen.get('.mode-badge').text()).toBe('RKSV unklar')
 })

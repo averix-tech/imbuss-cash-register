@@ -136,3 +136,25 @@ bei 1024 × 768. Bei Änderungen am Layout auch den Test prüfen.
 Zum Nachstellen langsamer Kassenhardware lässt sich der Test auf einen
 ausgelasteten Kern beschränken, zum Beispiel mit
 `taskset -c 0 npm run test:desktop`, während parallel eine Last auf Kern 0 läuft.
+
+## Isolierter RKSV-Desktop-Test
+
+```sh
+npm run build
+bash tests/desktop/fiscal-flow.sh
+```
+
+Der zweite Befehl startet unter Linux ein separates Rust-Testprogramm mit
+eingebetteter Nuxt-Oberfläche, WebKitGTK und der simulierten Karte. Alle
+Kassendaten liegen in einem neuen temporären XDG-Verzeichnis. Das Programm
+bricht vor dem Öffnen einer abweichenden Kassendatenbank ab. Der Test ist
+im normalen `cargo test` wegen der benötigten grafischen Sitzung ausgenommen.
+
+Die WebView durchläuft die Einrichtung bei 940 × 640 einschließlich
+synthetischer Registrierung und Startprüfung. Sie prüft die Sichtbarkeit
+einer abgelehnten Abschlussaktion, die Vorschauen für Start, Training,
+Nullbeleg und Schlussbeleg sowie den gesperrten Hintergrund. Abschließend
+prüft das unabhängige Node-Werkzeug die exportierten Signaturen, QR-Inhalte
+und den Zähler. Es erfolgt keine Kommunikation mit FinanzOnline und kein
+physischer Druck. Der reguläre Release-Build enthält weder den Testablauf
+noch einen auswählbaren Simulator.

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Printer, RefreshCw, ShieldAlert, ShieldCheck, ShieldQuestion, Wrench } from '@lucide/vue'
-import { computed, onMounted, ref, watch } from 'vue'
+import { computed, nextTick, onMounted, ref, watch } from 'vue'
 import FiscalOperation from './FiscalOperation.vue'
 import FiscalOutage from './FiscalOutage.vue'
 import FiscalSetup from './FiscalSetup.vue'
@@ -32,12 +32,13 @@ const { status, stale, loadError, busy, error, notice, printed, production } = f
 
 const badge = computed(() => {
   if (!status.value || stale.value) return { kind: 'unknown', text: busy.value ? 'Status wird geprüft …' : 'Status unbekannt' }
+  if (status.value.mode === 'closed') return { kind: 'closed', text: 'Außer Betrieb' }
   if (status.value.outage) return { kind: 'outage', text: 'Signaturausfall' }
   if (production.value) return { kind: 'production', text: 'Produktivbetrieb' }
   return { kind: 'setup', text: 'Inbetriebnahme offen' }
 })
 
-const BADGE_ICONS = { unknown: ShieldQuestion, outage: ShieldAlert, production: ShieldCheck, setup: Wrench } as const
+const BADGE_ICONS = { closed: ShieldCheck, unknown: ShieldQuestion, outage: ShieldAlert, production: ShieldCheck, setup: Wrench } as const
 
 const searchNumber = ref('')
 async function findSpecial() {
@@ -61,6 +62,24 @@ function print(receipt: FiscalReceipt): void {
 onMounted(() => { void fiscal.init() })
 
 watch(busy, value => emit('busy', value))
+
+/**
+ * Meldungen stehen oben im Bereich. Nach einer Aktion weiter unten liegen sie
+ * sonst außerhalb des sichtbaren Ausschnitts: Fehler werden deshalb in den
+ * Blick gerollt und fokussiert, Hinweise nur in den Blick gerollt.
+ */
+const errorBox = ref<HTMLElement>()
+const noticeBox = ref<HTMLElement>()
+function reveal(target: () => HTMLElement | undefined, focus: boolean): void {
+  void nextTick(() => {
+    const element = target()
+    if (!element) return
+    element.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+    if (focus) element.focus({ preventScroll: true })
+  })
+}
+watch(error, (value) => { if (value) reveal(() => errorBox.value, true) })
+watch(notice, (value) => { if (value && !error.value) reveal(() => noticeBox.value, false) })
 </script>
 
 <template>
@@ -78,8 +97,8 @@ watch(busy, value => emit('busy', value))
       </button>
     </header>
 
-    <p v-if="error" class="banner banner--error inline fiscal-error" role="alert">{{ error }}</p>
-    <p v-if="notice" class="banner banner--info inline fiscal-notice" role="status">{{ notice }}</p>
+    <p v-if="error" ref="errorBox" class="banner banner--error inline fiscal-error" role="alert" tabindex="-1">{{ error }}</p>
+    <p v-if="notice" ref="noticeBox" class="banner banner--info inline fiscal-notice" role="status">{{ notice }}</p>
 
     <div v-if="loadError" class="card load-error">
       <p class="banner banner--error inline" role="alert">{{ loadError }}</p>
@@ -91,7 +110,7 @@ watch(busy, value => emit('busy', value))
     <template v-if="status && !stale">
       <FiscalOutage v-if="status.outage" :fiscal="fiscal" :outage="status.outage" />
 
-      <div v-if="printed" class="check check--ok printed">
+      <div v-if="printed" class="check printed" :class="printed.signatureFailed ? 'check--warn' : 'check--ok'">
         <Printer :size="18" aria-hidden="true" />
         <div>
           <strong>{{ RECEIPT_LABELS[printed.kind] }} {{ printed.receiptNumber }}</strong>
@@ -100,7 +119,7 @@ watch(busy, value => emit('busy', value))
         <button type="button" class="chip reprint" :disabled="busy" @click="print(printed)">Erneut drucken</button>
       </div>
 
-      <form v-if="production && storage.findSpecial" class="field-row" @submit.prevent="findSpecial">
+      <form v-if="(production || status.mode === 'closed') && storage.findSpecial" class="field-row" @submit.prevent="findSpecial">
         <label class="field grow">Sonderbeleg erneut öffnen
           <input v-model="searchNumber" inputmode="numeric" pattern="[1-9][0-9]*" required placeholder="Fiskalische Belegnummer" :disabled="busy">
         </label>
@@ -108,7 +127,12 @@ watch(busy, value => emit('busy', value))
         <button v-if="status.startReceipt" type="button" class="secondary-button" :disabled="busy" @click="print(status.startReceipt)">Startbeleg</button>
       </form>
       <button v-if="production && status.annualVerificationPending" class="secondary-button" :disabled="busy" @click="print(status.annualVerificationPending)">Jahresbeleg öffnen</button>
-      <FiscalOperation v-if="production" :fiscal="fiscal" :status="status" />
+      <div v-if="status.mode === 'closed' && status.lastReceipt" class="card">
+        <h3>Kasse außer Betrieb</h3>
+        <p>Schlussbeleg ausdrucken und aufbewahren, DEP sichern und die Außerbetriebnahme in FinanzOnline melden.</p>
+        <button type="button" class="secondary-button reprint-closing" :disabled="busy" @click="print(status.lastReceipt)">Schlussbeleg öffnen</button>
+      </div>
+      <FiscalOperation v-if="production || status.mode === 'closed'" :fiscal="fiscal" :status="status" />
       <FiscalSetup v-else :fiscal="fiscal" :status="status" :can-reveal="!!storage.revealAesKey" @print="print" />
     </template>
   </div>

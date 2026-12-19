@@ -114,8 +114,15 @@ impl Config {
             && self.registration["registeredOn"].is_string()
     }
     fn allow_payment(&self) -> Result<()> {
+        self.require_open()?;
         if self.chain.is_started() && !self.active() {
             return Err(LOCKED.into());
+        }
+        Ok(())
+    }
+    fn require_open(&self) -> Result<()> {
+        if self.chain.closed {
+            return Err("Diese Kasse wurde mit einem Schlussbeleg außer Betrieb genommen.".into());
         }
         Ok(())
     }
@@ -134,15 +141,21 @@ impl Config {
     fn status(&self, db: &Connection) -> Result<Value> {
         let get = |n: i64| -> Result<Option<Value>> {
             receipt(db, "number=?", [n])?
-                .map(|r| view(&r, &self.id, false))
+                .map(|r| view(db, &r, &self.id, false))
                 .transpose()
         };
-        let period = next_period(db)?;
+        let annual_checks = annual_checks(db)?;
+        let period = if self.chain.closed {
+            None
+        } else {
+            next_period(db)?
+        };
         let day = today()?;
         let due = period.filter(|p| p.as_str() < &day[..7]);
         let annual = due.as_ref().is_some_and(|p| p.ends_with("-12"));
         Ok(json!({
-            "mode":if self.active(){"production"}else{"setup"},
+            "annualVerification":annual_checks.last(),"annualVerifications":annual_checks,
+            "mode":if self.chain.closed{"closed"}else if self.active(){"production"}else{"setup"},
             "business":self.business,"registerId":(!self.id.is_empty()).then_some(&self.id),
             "signerOptions":[{"id":"atrust","label":"A-Trust a.sign RK CHIP","offline":true,"hint":"PC/SC · PIN über RKSV_CARD_PIN"}],
             "signer":self.signer,
@@ -172,7 +185,7 @@ fn receipt(
     raw.map(|s| serde_json::from_str(&s).map_err(error))
         .transpose()
 }
-fn view(r: &SignedReceipt, id: &str, sale: bool) -> Result<Value> {
+fn view(db: &Connection, r: &SignedReceipt, id: &str, sale: bool) -> Result<Value> {
     let time = Timestamp::from_millisecond(r.next_state.last_receipt_unix_millis.ok_or(INVALID)?)
         .map_err(error)?
         .to_string();
@@ -184,10 +197,49 @@ fn view(r: &SignedReceipt, id: &str, sale: bool) -> Result<Value> {
     Ok(if sale {
         json!({"kind":kind,"registerId":id,"receiptId":r.receipt_number,"issuedAt":time,"qrPayload":r.qr_code,"signatureFailed":!r.signed})
     } else {
-        json!({"kind":kind,"receiptNumber":r.receipt_number,"createdAt":time,"qrPayload":r.qr_code,"signatureFailed":!r.signed,"totalCents":r.amounts.total().map_err(error)?})
+        let (period, replaces) = if matches!(r.kind, Kind::Annual | Kind::Monthly) {
+            db.query_row(
+                "SELECT period, (SELECT json_extract(event,'$.replaces') FROM fiscal_events
+                  WHERE json_extract(event,'$.replacement')=?1)
+                 FROM fiscal_receipts WHERE number=?1",
+                [&r.receipt_number],
+                |row| {
+                    Ok((
+                        row.get::<_, Option<String>>(0)?,
+                        row.get::<_, Option<String>>(1)?,
+                    ))
+                },
+            )
+            .map_err(error)?
+        } else {
+            (None, None)
+        };
+        json!({"period":period,"replaces":replaces,"kind":kind,"receiptNumber":r.receipt_number,"createdAt":time,"qrPayload":r.qr_code,"signatureFailed":!r.signed,"totalCents":r.amounts.total().map_err(error)?})
     })
 }
 
+// Auch bestehende Prüfungen aus dem unveränderlichen Ereignisjournal lesen.
+fn annual_checks(db: &Connection) -> Result<Vec<Value>> {
+    let mut stmt = db
+        .prepare(
+            "SELECT recorded_at,json_extract(event,'$.input') FROM fiscal_events
+         WHERE json_extract(event,'$.action')='verify'
+           AND json_extract(event,'$.input.receipt')='annual' ORDER BY id",
+        )
+        .map_err(error)?;
+    let mut rows = stmt.query([]).map_err(error)?;
+    let mut result = Vec::new();
+    while let Some(row) = rows.next().map_err(error)? {
+        let mut record: Value =
+            serde_json::from_str(&row.get::<_, String>(1).map_err(error)?).map_err(error)?;
+        record["recordedAt"] = json!(row.get::<_, String>(0).map_err(error)?);
+        result.push(record);
+    }
+    Ok(result)
+}
+pub(super) fn require_open(db: &Connection) -> Result<()> {
+    Config::load(db)?.require_open()
+}
 pub(super) fn require_demo(db: &Connection) -> Result<()> {
     if Config::load(db)?.chain.is_started() {
         return Err("Der Belegkopf ist seit dem Startbeleg festgeschrieben.".into());
@@ -200,7 +252,7 @@ pub(super) fn sale_receipt(db: &Connection, sale: i64) -> Result<Option<Value>> 
     if c.first_sale.is_some_and(|first| sale >= first) != r.is_some() {
         return Err(INVALID.into());
     }
-    r.map(|r| view(&r, &c.id, true)).transpose()
+    r.map(|r| view(db, &r, &c.id, true)).transpose()
 }
 
 fn amounts(db: &Connection, id: i64) -> Result<TaxSums> {
@@ -350,16 +402,34 @@ fn special(db: &Connection, c: &mut Config, request: &Value) -> Result<Value> {
     let id = field(request, "requestId")?;
     validate_request_id(id)?;
     let kind: Kind = serde_json::from_value(request["kind"].clone()).map_err(error)?;
-    if matches!(kind, Kind::Sale | Kind::Cancellation | Kind::Closing) {
+    if kind == Kind::Closing && (request["confirmRegisterId"] != c.id || !c.active()) {
+        return Err("Zur Außerbetriebnahme die Kassen-ID bestätigen.".into());
+    }
+    if matches!(kind, Kind::Sale | Kind::Cancellation) {
         return Err("Ungültige Sonderbelegart.".into());
     }
+    let replaces = request
+        .get("replaces")
+        .map(|_| field(request, "replaces"))
+        .transpose()?;
     if let Some(old) = receipt(db, "request_id=?", [id])? {
-        if old.kind != kind {
+        let saved = view(db, &old, &c.id, false)?;
+        if old.kind != kind || saved["replaces"].as_str() != replaces {
             return Err("Buchungs-ID bereits vergeben.".into());
         }
-        return view(&old, &c.id, false);
+        return Ok(saved);
     }
+    c.require_open()?;
     operations::ensure_request_unused(db, id)?;
+    if kind == Kind::Closing {
+        if operations::open_shift_id(db)?.is_some()
+            || !c.outage.is_null()
+            || c.annual_pending.is_some()
+        {
+            return Err("Vor dem Schlussbeleg die Schicht abschließen, Ausfälle beheben und offene Jahresbelege prüfen.".into());
+        }
+        check_period(db, c)?;
+    }
     let mut period = None;
     if kind == Kind::Start {
         require_demo(db)?;
@@ -378,7 +448,27 @@ fn special(db: &Connection, c: &mut Config, request: &Value) -> Result<Value> {
     if kind == Kind::Collective && c.outage.is_null() {
         return Err("Kein offener Ausfall.".into());
     }
-    if matches!(kind, Kind::Monthly | Kind::Annual) {
+    if let Some(old) = replaces {
+        let pending = c.annual_pending.ok_or("Kein offener Jahresbeleg.")?;
+        let checks = annual_checks(db)?;
+        let last = checks.last().ok_or("Keine negative Jahresprüfung.")?;
+        if kind != Kind::Annual
+            || !c.outage.is_null()
+            || old != pending.to_string()
+            || last["receiptNumber"] != old
+            || last["result"] != "failed"
+        {
+            return Err("Ersatz erst nach negativer Prüfung und Wiederherstellung möglich.".into());
+        }
+        period = Some(
+            db.query_row(
+                "SELECT period FROM fiscal_receipts WHERE number=? AND kind='annual'",
+                [pending],
+                |row| row.get::<_, String>(0),
+            )
+            .map_err(error)?,
+        );
+    } else if matches!(kind, Kind::Monthly | Kind::Annual) {
         let month = next_period(db)?.ok_or(INVALID)?;
         if month.as_str() > &today()?[..7] {
             return Err("Für diesen Monat ist bereits ein Abschluss gespeichert.".into());
@@ -411,7 +501,13 @@ fn special(db: &Connection, c: &mut Config, request: &Value) -> Result<Value> {
             period,
         },
     )?;
-    view(&r, &c.id, false)
+    if let Some(original) = replaces {
+        event(
+            db,
+            &json!({"replaces":original,"replacement":r.receipt_number}),
+        )?;
+    }
+    view(db, &r, &c.id, false)
 }
 
 fn configure(db: &Connection, c: &mut Config, input: &Value) -> Result<()> {
@@ -464,6 +560,7 @@ fn inspect(db: &Connection, c: &mut Config) -> Result<Value> {
 }
 
 fn record_check(db: &Connection, c: &mut Config, input: &Value) -> Result<()> {
+    c.require_open()?;
     let annual = field(input, "receipt")? == "annual";
     let n = if annual {
         c.annual_pending.ok_or(INVALID)?
@@ -501,8 +598,11 @@ fn record_check(db: &Connection, c: &mut Config, input: &Value) -> Result<()> {
         }
         verify(db)?;
     }
-    if !annual {
-        c.verification = record
+    if annual {
+        event(db, &json!({"action":"verify","input":record}))?;
+    } else {
+        c.verification = record;
+        event(db, &json!({"action":"verify","input":c.verification}))?;
     }
     Ok(())
 }
@@ -549,11 +649,16 @@ impl Store {
                             |r| r.get(0),
                         )
                         .map_err(error)?;
+                    let prefix = if r.kind == Kind::Cancellation {
+                        "S"
+                    } else {
+                        "V"
+                    };
                     return Err(format!(
-                        "Verkauf oder Storno. Im Verlauf nach Vorgang Nr. {id} suchen."
+                        "Verkauf oder Storno. Im Verlauf nach Vorgang Nr. {id} ({prefix}-{id}) suchen."
                     ));
                 }
-                return view(&r, &c.id, false);
+                return view(&db, &r, &c.id, false);
             }
             "reveal" if !c.active() && !c.aes.is_empty() => return Ok(json!(c.aes)),
             "configure" => {
@@ -575,6 +680,7 @@ impl Store {
                 Value::Null
             }
             "outage" if c.active() => {
+                c.require_open()?;
                 let reason = field(&request, "reason")?;
                 validate_visible_text(reason, 120, "Ausfallgrund")?;
                 outage(&db, &mut c, reason, false)?;
@@ -583,7 +689,7 @@ impl Store {
             "export" if c.chain.is_started() => export(&db, &mut c, dir)?,
             _ => return Err("Dieser RKSV-Schritt ist derzeit nicht möglich.".into()),
         };
-        if action != "receipt" {
+        if !matches!(action, "receipt" | "verify") {
             event(&db, &request)?
         }
         c.save(&db)?;
@@ -719,6 +825,13 @@ fn export(db: &Connection, c: &mut Config, dir: &Path) -> Result<Value> {
     {
         let _ = std::fs::remove_file(&path);
         return Err(error(e));
+    }
+    // Erst den Dateinamen, dann den ggf. neu angelegten Ordner verankern.
+    #[cfg(unix)]
+    for directory in [&folder as &Path, dir] {
+        std::fs::File::open(directory)
+            .and_then(|f| f.sync_all())
+            .map_err(error)?;
     }
     c.last_export = Some(now().to_string());
     Ok(

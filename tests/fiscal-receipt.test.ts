@@ -332,6 +332,7 @@ describe('Sonderbelege', () => {
     ['zero', 'Nullbeleg', 'Nullbeleg ohne Umsatz'],
     ['monthly', 'Monatsbeleg', 'Monatsende'],
     ['annual', 'Jahresbeleg', 'BMF-Belegcheck-App'],
+    ['closing', 'Schlussbeleg', 'Außerbetriebnahme'],
     ['recovery', 'Sammelbeleg', 'Wiederinbetriebnahme'],
   ] as const)('zeigt %s mit Belegart, Betrag 0 und Hinweis', (kind, label, hint) => {
     const wrapper = mountSpecial(kind === 'start' ? FISCAL.start : special(kind))
@@ -405,4 +406,32 @@ it('öffnet den gespeicherten Startbeleg über Schicht → RKSV mit seinem QR-Co
   expect(storage.fiscal.findSpecial).toHaveBeenCalledWith('1')
   expect(wrapper.get('.special-paper').text()).toContain(receipt.receiptId)
   expect(wrapper.get('.special-paper .fiscal-qr').exists()).toBe(true)
+})
+
+describe('Sonderbelegdialog Tastatur', () => {
+  it('hält den Fokus in der Vorschau und gibt ihn beim Schließen zurück', async () => {
+    const opener = document.createElement('button')
+    document.body.append(opener)
+    opener.focus()
+    const wrapper = mount(SpecialReceiptDialog, { props: { fiscal: FISCAL.start, business }, attachTo: document.body })
+    await wrapper.vm.$nextTick()
+    const root = document.querySelector<HTMLElement>('[aria-labelledby="special-receipt-title"]')!
+    expect(document.activeElement).toBe(root)
+    const buttons = [...root.querySelectorAll<HTMLButtonElement>('button:not([disabled])')]
+    buttons.at(-1)!.focus()
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', cancelable: true }))
+    expect(document.activeElement).toBe(buttons[0])
+    opener.focus()
+    expect(root.contains(document.activeElement)).toBe(true)
+    wrapper.unmount()
+    await new Promise(resolve => setTimeout(resolve))
+    expect(document.activeElement).toBe(opener)
+    opener.remove()
+  })
+})
+
+it('druckt den Abschlusszeitraum und die Referenz eines Ersatzbelegs', () => {
+  const annual = mountSpecial({ ...FISCAL.zero, kind: 'annual', period: '2025-12', replaces: '3' })
+  expect(annual.get('.receipt-paper').text()).toContain('Abschlusszeitraum 2025-12')
+  expect(annual.get('.receipt-paper').text()).toContain('Ersatz für Jahresbeleg Nr. 3')
 })

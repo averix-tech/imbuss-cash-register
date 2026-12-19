@@ -62,12 +62,44 @@ export function useFiscal(storage: FiscalStorage, hooks: FiscalHooks, generateId
   /** Nur vom Backend bestätigter Zustand darf den Produktivbetrieb anzeigen. */
   const production = computed(() => !stale.value && status.value?.mode === 'production')
 
+  function applyBusiness(next: FiscalStatus): void {
+    if (next.business) Object.assign(forms.business, next.business)
+    forms.registerId = next.registerId ?? ''
+  }
+
   function prefill(next: FiscalStatus): void {
+    // Nach dem Startbeleg sind Betriebsdaten, Kassen-ID und Signaturgerät festgeschrieben:
+    // Formulare zeigen dann immer den vom Backend bestätigten Stand.
+    if (next.startReceipt) {
+      applyBusiness(next)
+      if (next.signer) forms.signerId = next.signer.optionId
+      return
+    }
     if (next.business && !forms.business.name && !forms.business.address && !forms.business.taxNumber) {
       Object.assign(forms.business, next.business)
     }
     if (next.registerId && !forms.registerId) forms.registerId = next.registerId
     if (!forms.signerId) forms.signerId = next.signer?.optionId ?? next.signerOptions[0]?.id ?? ''
+  }
+
+  /**
+   * true, wenn die angezeigten Betriebsdaten vom gespeicherten Stand abweichen.
+   * Solange das so ist, darf die Einrichtung nicht weitergehen: Der Startbeleg
+   * würde sonst eine andere Kassen-ID festschreiben als angezeigt.
+   */
+  const businessDirty = computed(() => {
+    const saved = status.value
+    if (!saved?.business || saved.startReceipt) return false
+    const tax = forms.business.taxNumber.trim().replace(/\s+/g, '')
+    return forms.business.name.trim() !== saved.business.name
+      || forms.business.address.trim() !== saved.business.address
+      || tax !== saved.business.taxNumber
+      || forms.registerId.trim() !== (saved.registerId ?? '')
+  })
+
+  /** Verwirft ungespeicherte Änderungen der Betriebsdaten. */
+  function discardBusiness(): void {
+    if (status.value) applyBusiness(status.value)
   }
 
   async function refresh(): Promise<boolean> {
@@ -166,6 +198,10 @@ export function useFiscal(storage: FiscalStorage, hooks: FiscalHooks, generateId
   }
 
   async function createStartReceipt(): Promise<boolean> {
+    if (businessDirty.value) {
+      error.value = 'Betriebsdaten wurden geändert, aber nicht gespeichert. Bitte zuerst speichern oder verwerfen.'
+      return false
+    }
     const key = 'start'
     const receipt = await run('start', () => storage.createStartReceipt(requestId(key)), 'Startbeleg konnte nicht erstellt werden.')
     if (!receipt) return false
@@ -198,8 +234,13 @@ export function useFiscal(storage: FiscalStorage, hooks: FiscalHooks, generateId
     }
     const done = await run(`verify-${kind}`, () => storage.recordStartVerification(input).then(() => true), 'Prüfergebnis konnte nicht gespeichert werden.')
     if (!done) return false
-    if (input.result === 'failed') {
-      notice.value = 'Negatives Prüfergebnis protokolliert. Die Kasse gilt als Kasse mit ausgefallener Signatureinrichtung (§ 6 Abs. 4, § 17 Abs. 4).'
+    if (input.result === 'failed' && kind === 'start') {
+      error.value = 'Negatives Prüfergebnis des Startbelegs protokolliert. Verkäufe bleiben gesperrt. '
+        + 'Ursache klären (z. B. Registrierungsdaten in FinanzOnline, Zertifikat, AES-Schlüssel) und den Startbeleg erneut prüfen.'
+    } else if (input.result === 'failed') {
+      error.value = status.value?.outage
+        ? 'Negatives Prüfergebnis des Jahresbelegs protokolliert. Die Kasse befindet sich jetzt im Signaturausfall (§ 8 Abs. 3, § 17 Abs. 4). Bitte die Ausfallhinweise oben befolgen.'
+        : 'Negatives Prüfergebnis des Jahresbelegs protokolliert. Der Ausfallstatus ist vom Kassensystem nicht bestätigt. Bitte Status neu laden.'
     } else if (kind === 'start') {
       notice.value = production.value
         ? 'Prüfergebnis protokolliert. Die Kasse ist im Produktivbetrieb.'
@@ -212,12 +253,39 @@ export function useFiscal(storage: FiscalStorage, hooks: FiscalHooks, generateId
   }
 
   async function createSpecialReceipt(kind: SpecialReceiptKind): Promise<boolean> {
+    if (status.value?.outage && kind !== 'training') {
+      error.value = 'Während des Signaturausfalls nicht möglich. Bitte zuerst die Signatur wiederherstellen.'
+      return false
+    }
     const key = `special-${kind}`
     const receipt = await run(key, () => storage.createSpecialReceipt(requestId(key), kind), 'Beleg konnte nicht erstellt werden.')
     if (!receipt) return false
     const warning = receipt.signatureFailed ? ' Achtung: ohne Signatur („Sicherheitseinrichtung ausgefallen“).' : ''
     receiptDone(key, receipt, `Beleg ${receipt.receiptNumber} erstellt.${warning}`)
     return true
+  }
+
+  async function closeRegister(confirmId: string) {
+    const close = storage.closeRegister
+    const current = status.value
+    if (!close || !current?.registerId || confirmId !== current.registerId || current.mode !== 'production' || current.outage) return
+    const key = 'closing-' + confirmId
+    const receipt = await run(key, () => close(requestId(key), confirmId), 'Schlussbeleg konnte nicht erstellt werden.')
+    if (receipt) receiptDone(key, receipt, 'Kasse außer Betrieb. Schlussbeleg drucken und aufbewahren. Außerbetriebnahme in FinanzOnline melden.')
+  }
+
+  async function replaceAnnual() {
+    const replace = storage.replaceAnnual
+    const current = status.value
+    const original = current?.annualVerificationPending?.receiptNumber
+    if (!replace || !original || current?.outage || current?.annualVerification?.result !== 'failed'
+      || current.annualVerification.receiptNumber !== original) return
+    const key = 'replace-' + original
+    const receipt = await run(key, () => replace(requestId(key), original), 'Ersatzbeleg konnte nicht erstellt werden.')
+    if (receipt) {
+      Object.assign(forms.annual, { checkedOn: viennaDate(), result: '', note: '' })
+      receiptDone(key, receipt, 'Ersatzbeleg erstellt. Diesen Beleg prüfen und das neue Ergebnis protokollieren.')
+    }
   }
 
   async function exportDep(): Promise<boolean> {
@@ -298,6 +366,8 @@ export function useFiscal(storage: FiscalStorage, hooks: FiscalHooks, generateId
     printed,
     depResult,
     forms,
+    businessDirty,
+    discardBusiness,
     production,
     init,
     refresh,
@@ -308,6 +378,8 @@ export function useFiscal(storage: FiscalStorage, hooks: FiscalHooks, generateId
     confirmRegistration,
     recordVerification,
     createSpecialReceipt,
+    closeRegister,
+    replaceAnnual,
     exportDep,
     beginOutage,
     recoverSigner,

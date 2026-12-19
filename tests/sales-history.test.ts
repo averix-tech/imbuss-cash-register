@@ -519,3 +519,21 @@ it('fordert Küchenbons aus dem Verlauf immer als gekennzeichneten Nachdruck an'
   await button.trigger('click')
   expect(wrapper.emitted('receipt')).toEqual([[{ saleId: 7, mode: 'kitchen-copy' }]])
 })
+
+it('unterscheidet nach Inbetriebnahme Belegnummer und Vorgang und sperrt Demostornos', async () => {
+  const sale = makeSale({ saleId: 2, fiscal: {
+    receiptId: '7', registerId: 'K-1', kind: 'sale', issuedAt: '2026-01-01T10:00:00Z', qrPayload: 'test', signatureFailed: false,
+  } })
+  const wrapper = mount(SalesHistory, { props: { commissioned: true, sales: [sale, makeSale()] } })
+  expect(wrapper.get('[data-sale-id="2"] h3').text()).toContain('Beleg Nr. 7 · Vorgang V-2')
+  const demo = wrapper.get('[data-sale-id="7"]')
+  expect(demo.text()).toContain('Demoverkauf')
+  expect(demo.get('.storno-button').attributes('disabled')).toBeDefined()
+  for (const number of ['7', 'V-7', 'S-7']) {
+    await wrapper.get('.search-number').setValue(number)
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.emitted('search')?.at(-1)).toEqual([{ number, date: '' }])
+  }
+  await wrapper.setProps({ closed: true })
+  expect(wrapper.get('[data-sale-id="2"] .storno-button').attributes('disabled')).toBeDefined()
+})

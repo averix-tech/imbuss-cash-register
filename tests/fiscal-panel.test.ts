@@ -305,7 +305,8 @@ describe('Geführte Inbetriebnahme', () => {
     await wrapper.find('.verification-note').setValue('Signatur ungültig')
     await wrapper.find('.verification-form').trigger('submit')
     await flushPromises()
-    expect(text(wrapper)).toContain('§ 17 Abs. 4')
+    expect(wrapper.find('.fiscal-error').text()).toContain('Negatives Prüfergebnis des Startbelegs protokolliert. Verkäufe bleiben gesperrt.')
+    expect(text(wrapper)).not.toContain('Signaturausfall')
     expect(wrapper.find('.previous-failed').text()).toContain('Signatur ungültig')
     expect(wrapper.find('.fiscal-badge').text()).toBe('Inbetriebnahme offen')
   })
@@ -471,8 +472,13 @@ describe('Signaturausfall', () => {
     expect(text(wrapper)).toContain('Sicherheitseinrichtung ausgefallen')
     expect(text(wrapper)).toContain('Wenn die ganze Kasse ausfällt')
 
+    // Null-, Monats- und Jahresbeleg brauchen eine Signatur und sind gesperrt.
+    for (const kind of ['zero', 'monthly', 'annual']) {
+      expect(wrapper.find(`.special-${kind}`).attributes('disabled')).toBeDefined()
+    }
+    expect(wrapper.find('.special-outage').text()).toContain('während des Signaturausfalls gesperrt')
     // Belege während des Ausfalls werden markiert, nie mit Ersatzsignatur
-    await wrapper.find('.special-zero').trigger('click')
+    await wrapper.find('.special-training').trigger('click')
     await flushPromises()
     expect(wrapper.emitted('print')?.[0]?.[0]).toMatchObject({ signatureFailed: true })
     expect(wrapper.find('.outage-count').text()).toBe('1')
@@ -503,4 +509,158 @@ describe('Signaturausfall', () => {
     expect(wrapper.find('.outage-duration').text()).toBe('2 Tage 2 Std.')
     expect(text(wrapper)).toContain('(von der Kasse erkannt)')
   })
+})
+
+describe('Regressionen Runde 1', () => {
+  const saved = () => {
+    const base = productionStatus()
+    return { business: base.business!, registerId: 'IMBISS-01' }
+  }
+
+  it('lässt bei ungespeicherter Kassen-ID keinen Fortschritt zu und verwirft auf Wunsch', async () => {
+    const memory = createStorage({ ...saved(), signer: productionStatus().signer!, aesChecksum: 'Ab12Cd' })
+    const wrapper = await mountPanel(memory)
+    expect(wrapper.find('[aria-current="step"]').text()).toContain('Startbeleg')
+    await wrapper.findAll('.step')[0]!.trigger('click')
+    await wrapper.find('.register-input').setValue('IMBISS-02')
+
+    expect(wrapper.find('.unsaved-business').text()).toContain('Ungespeicherte Änderungen')
+    const steps = wrapper.findAll('.step')
+    for (const step of steps.slice(1)) expect(step.attributes('disabled')).toBeDefined()
+    await steps[3]!.trigger('click')
+    expect(wrapper.find('.create-start').exists()).toBe(false)
+    expect(memory.storage.createStartReceipt).not.toHaveBeenCalled()
+
+    await wrapper.find('.discard-business').trigger('click')
+    expect((wrapper.find('.register-input').element as HTMLInputElement).value).toBe('IMBISS-01')
+    expect(wrapper.find('.unsaved-business').exists()).toBe(false)
+    await wrapper.findAll('.step')[3]!.trigger('click')
+    await wrapper.find('.create-start').trigger('click')
+    await flushPromises()
+    expect(memory.storage.createStartReceipt).toHaveBeenCalledTimes(1)
+  })
+
+  it('zeigt nach dem Startbeleg die gespeicherten statt der getippten Werte', async () => {
+    const memory = createStorage({ ...saved(), signer: productionStatus().signer!, aesChecksum: 'Ab12Cd' })
+    const wrapper = await mountPanel(memory)
+    await wrapper.findAll('.step')[0]!.trigger('click')
+    await wrapper.find('.register-input').setValue('IMBISS-99')
+    // Ein anderer Weg (z. B. ein zweites Fenster) hat inzwischen den Startbeleg erstellt.
+    memory.state = { ...memory.state, startReceipt: productionStatus().startReceipt! }
+    await wrapper.find('.reload-status').trigger('click')
+    await flushPromises()
+    await wrapper.findAll('.step')[0]!.trigger('click')
+    const input = wrapper.find('.register-input').element as HTMLInputElement
+    expect(input.value).toBe('IMBISS-01')
+    expect(input.disabled).toBe(true)
+  })
+
+  it('zeigt eine abgeschlossene Registrierung schreibgeschützt mit Datum und Referenz', async () => {
+    const base = productionStatus()
+    const memory = createStorage({
+      ...base, mode: 'setup', startVerification: null,
+      registration: { registeredOn: '2026-12-02', reference: 'FON-4711', recordedAt: '2026-12-02T09:00:00.000Z' },
+    })
+    const wrapper = await mountPanel(memory)
+    await wrapper.findAll('.step')[4]!.trigger('click')
+    expect(wrapper.find('.registered-on').text()).toBe('02.12.2026')
+    expect(wrapper.find('.registration-reference').text()).toBe('FON-4711')
+    expect(wrapper.find('.registration-form').exists()).toBe(false)
+    expect(wrapper.find('.confirm-registration').exists()).toBe(false)
+    expect(wrapper.findAll('.registration-done input')).toHaveLength(0)
+    await wrapper.find('.to-verification').trigger('click')
+    expect(wrapper.find('[aria-current="step"]').text()).toContain('Startbeleg prüfen')
+    expect(memory.storage.confirmRegistration).not.toHaveBeenCalled()
+  })
+
+  it('nennt Authentifizierungscode und Aufbewahrung des Prüfprotokolls', async () => {
+    const memory = createStorage({ ...productionStatus(), mode: 'setup', startVerification: null })
+    const wrapper = await mountPanel(memory)
+    const howto = wrapper.find('.verification-form .howto').text()
+    expect(howto).toContain('Authentifizierungscode')
+    expect(howto).toContain('Prüfprotokoll')
+    expect(howto).toContain('aufbewahren')
+  })
+
+  it('unterscheidet eine negative Jahresprüfung von der Startprüfung', async () => {
+    const pending: FiscalReceipt = { receiptNumber: 'B-9', kind: 'annual', createdAt: '2026-12-19T08:00:00.000Z', totalCents: 0, qrPayload: '', signatureFailed: false }
+    const memory = createStorage(productionStatus({ annualVerificationPending: pending }))
+    vi.mocked(memory.storage.recordStartVerification).mockImplementationOnce(async () => {
+      memory.state = { ...memory.state, outage: { since: new Date().toISOString(), reason: 'Jahresbeleg ungültig', unsignedReceipts: 0, detected: true } }
+    })
+    const wrapper = await mountPanel(memory)
+    await wrapper.find('.annual-failed').trigger('click')
+    await wrapper.find('.annual-by').setValue('Anna')
+    await wrapper.find('.annual-card input[maxlength="200"]').setValue('Signatur ungültig')
+    await wrapper.find('.record-annual').trigger('submit')
+    await flushPromises()
+    const message = wrapper.find('.fiscal-error').text()
+    expect(message).toContain('Jahresbelegs')
+    expect(message).toContain('Signaturausfall')
+    expect(message).not.toContain('Verkäufe bleiben gesperrt')
+    expect(wrapper.find('.fiscal-badge').text()).toBe('Signaturausfall')
+  })
+
+  it('rollt und fokussiert Fehlermeldungen nach einer abgelehnten Aktion', async () => {
+    const scroll = vi.fn()
+    Object.defineProperty(HTMLElement.prototype, 'scrollIntoView', { configurable: true, value: scroll })
+    const memory = createStorage(productionStatus())
+    memory.fail.createSpecialReceipt = new Error('Monatsbeleg erst nach Monatsende möglich.')
+    const wrapper = mount(FiscalPanel, { props: { storage: memory.storage, generateId: () => 'req-1' }, attachTo: document.body })
+    await flushPromises()
+    await wrapper.find('.special-monthly').trigger('click')
+    await flushPromises()
+    const error = wrapper.find('.fiscal-error')
+    expect(error.text()).toBe('Monatsbeleg erst nach Monatsende möglich.')
+    expect(scroll).toHaveBeenCalled()
+    expect(scroll.mock.contexts.at(-1)).toBe(error.element)
+    expect(document.activeElement).toBe(error.element)
+    delete (HTMLElement.prototype as { scrollIntoView?: unknown }).scrollIntoView
+  })
+
+  it('erklärt beim dauerhaft defekten Gerät die Grenze der Wiederherstellung', async () => {
+    const memory = createStorage(productionStatus({
+      outage: { since: '2026-12-19T08:00:00.000Z', reason: 'Karte defekt', unsignedReceipts: 2, detected: false },
+    }))
+    const wrapper = await mountPanel(memory)
+    const card = wrapper.find('.permanent-card').text()
+    expect(card).toContain('unterstützt keinen Wechsel der Signaturkarte')
+    expect(card).toContain('fachlich klären')
+    expect(text(wrapper)).not.toContain('neues Gerät beschaffen, in FinanzOnline registrieren und in Betrieb nehmen')
+  })
+})
+
+it('verlangt die Kassen-ID zum Schlussbeleg und lässt nur das Archiv offen', async () => {
+  const memory = createStorage(productionStatus())
+  memory.storage.closeRegister = vi.fn(async () => {
+    const last = { ...memory.state.startReceipt!, receiptNumber: '17', kind: 'closing' as const }
+    memory.state = { ...memory.state, mode: 'closed', lastReceipt: last }
+    return last
+  })
+  const wrapper = await mountPanel(memory)
+  await wrapper.get('.confirm-close-id').setValue('FALSCH')
+  expect(wrapper.get('.close-register').attributes('disabled')).toBeDefined()
+  await wrapper.get('.confirm-close-id').setValue('IMBISS-01')
+  await wrapper.get('.close-register').trigger('click')
+  await flushPromises()
+  expect(memory.storage.closeRegister).toHaveBeenCalledWith('req-1', 'IMBISS-01')
+  expect(wrapper.get('.fiscal-badge').text()).toBe('Außer Betrieb')
+  expect(wrapper.find('.special-zero').exists()).toBe(false)
+  expect(wrapper.find('.begin-outage').exists()).toBe(false)
+  expect(wrapper.find('.export-dep').exists()).toBe(true)
+  await wrapper.get('.reprint-closing').trigger('click')
+  expect(wrapper.emitted('print')).toHaveLength(2)
+})
+
+it('zeigt den negativen Jahrescheck und verknüpft den Ersatz mit dem betroffenen Beleg', async () => {
+  const record = { ...productionStatus().startVerification!, receipt: 'annual' as const, receiptNumber: '2', result: 'failed' as const, note: 'Prüfung negativ' }
+  const pending = { ...productionStatus().startReceipt!, receiptNumber: '2', kind: 'annual' as const }
+  const memory = createStorage(productionStatus({ annualVerificationPending: pending, annualVerification: record, annualVerifications: [record] }))
+  memory.storage.replaceAnnual = vi.fn(async () => ({ ...pending, receiptNumber: '4', replaces: '2' }))
+  const wrapper = await mountPanel(memory)
+  expect(wrapper.get('.annual-history').text()).toContain('Prüfung negativ')
+  await wrapper.get('.replace-annual').trigger('click')
+  await flushPromises()
+  expect(memory.storage.replaceAnnual).toHaveBeenCalledWith('req-1', '2')
+  expect(wrapper.emitted('print')?.[0]?.[0]).toMatchObject({ replaces: '2', receiptNumber: '4' })
 })

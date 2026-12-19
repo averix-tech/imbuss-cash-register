@@ -95,6 +95,33 @@ fn rksv_checkout_restart_and_independent_dep_check() {
     reserve_cash(&r, path, "offline", Some("sale".into()));
     test_card(false);
     let offline = r.save(bosna("offline"), None).unwrap();
+    let search = |n: &str| {
+        r.search_sales(
+            path,
+            SalesQuery {
+                number: Some(n.into()),
+                ..Default::default()
+            },
+        )
+        .unwrap()
+        .sales
+    };
+    assert!(search("1").is_empty());
+    assert!(search("S-1").is_empty());
+    assert!(search("V-2").is_empty());
+    assert!(search("2").is_empty());
+    assert_eq!(search("6")[0].sale_id, sale.sale_id);
+    assert_eq!(
+        search("7")[0]
+            .reversal
+            .as_ref()
+            .unwrap()
+            .fiscal_number
+            .as_deref(),
+        Some("7")
+    );
+    assert_eq!(search("V-3")[0].sale_id, offline.sale_id);
+    assert_eq!(search("S-2")[0].sale_id, sale.sale_id);
     assert_eq!(status()["outage"]["unsignedReceipts"], 1);
     assert!(r.fiscal(path, special("collective")).is_err());
     drop(r);
@@ -163,4 +190,121 @@ fn rksv_checkout_restart_and_independent_dep_check() {
     assert!(r.fiscal(path, json!({"action":"export"})).is_err());
     drop(r);
     assert!(Register::default().recover(path).is_err());
+}
+
+#[test]
+fn annual_replacement_survives_restart_then_next_year_and_closing() {
+    let dir = Directory::new();
+    let path = &dir.0;
+    let r = Register::default();
+    let receipt = |kind: &str, id: &str| json!({"action":"receipt","kind":kind,"requestId":id});
+    let status = json!({"action":"status"});
+    let send = |data: Value| r.fiscal(path, data).unwrap();
+    test_time(Some("2025-12-31T12:00:00Z".parse().unwrap()));
+    send(
+        json!({"action":"configure","input":{"step":"business","registerId":"Wien-02","business":{"name":"Beispielstand","address":"Marktplatz 1","taxNumber":"ATU12345678"}}}),
+    );
+    send(json!({"action":"configure","input":{"step":"signer","signerId":"atrust"}}));
+    send(json!({"action":"checkSigner"}));
+    send(json!({"action":"configure","input":{"step":"aes"}}));
+    let key = send(json!({"action":"reveal"}));
+    send(receipt("start", "start"));
+    send(json!({"action":"register","input":{"registeredOn":"2025-12-31","reference":"Test"}}));
+    let verify = |n: &str, day: &str, result: &str| json!({"action":"verify","input":{"receipt":if n=="1"{"start"}else{"annual"},"receiptNumber":n,"checkedOn":day,"result":result,"checkedBy":"Test","note":if result=="ok"{""}else{"Prüfung negativ"}}});
+    send(verify("1", "2025-12-31", "ok"));
+    let original = send(receipt("annual", "first"));
+    assert_eq!(original["period"], "2025-12");
+    let replace = json!({"action":"receipt","kind":"annual","replaces":"2","requestId":"replace"});
+    assert!(r.fiscal(path, replace.clone()).is_err());
+    send(verify("2", "2025-12-31", "failed"));
+    assert!(r.fiscal(path, replace.clone()).is_err());
+    drop(r);
+    test_time(Some("2026-01-03T11:00:00Z".parse().unwrap()));
+    let r = Register::default();
+    let send = |data: Value| r.fiscal(path, data).unwrap();
+    assert_eq!(
+        send(status.clone())["annualVerification"]["note"],
+        "Prüfung negativ"
+    );
+    send(receipt("collective", "recover"));
+    test_card(false);
+    assert!(r.fiscal(path, replace.clone()).is_err());
+    test_card(true);
+    let replacement = send(replace.clone());
+    assert_eq!(replacement["period"], "2025-12");
+    assert_eq!(replacement["replaces"], "2");
+    assert_eq!(replacement["receiptNumber"], "4");
+    drop(r);
+    let r = Register::default();
+    let send = |data: Value| r.fiscal(path, data).unwrap();
+    assert_eq!(send(replace), replacement);
+    assert_eq!(
+        send(status.clone())["annualVerificationPending"],
+        replacement
+    );
+    assert_eq!(send(json!({"action":"findSpecial","number":"2"})), original);
+    assert!(r.fiscal(path, verify("2", "2026-01-03", "ok")).is_err());
+    send(verify("4", "2026-01-03", "ok"));
+    test_time(Some("2026-12-31T12:00:00Z".parse().unwrap()));
+    for month in 1..=11 {
+        let monthly = send(receipt("monthly", &format!("month-{month}")));
+        assert_eq!(monthly["period"], format!("2026-{month:02}"));
+        assert_eq!(
+            send(json!({"action":"findSpecial","number":monthly["receiptNumber"]})),
+            monthly
+        );
+    }
+    let annual = send(receipt("annual", "second"));
+    assert_eq!(annual["period"], "2026-12");
+    let closing = json!({"action":"receipt","kind":"closing","requestId":"close","confirmRegisterId":"Wien-02"});
+    assert!(r.fiscal(path, closing.clone()).is_err());
+    send(verify("16", "2026-12-31", "ok"));
+    assert!(r.fiscal(path, receipt("closing", "close")).is_err());
+    test_card(false);
+    assert!(r.fiscal(path, closing.clone()).is_err());
+    test_card(true);
+    let last = send(closing.clone());
+    assert_eq!(last["receiptNumber"], "17");
+    assert_eq!(last["kind"], "closing");
+    assert_eq!(last["signatureFailed"], false);
+    drop(r);
+    let r = Register::default();
+    let send = |data: Value| r.fiscal(path, data).unwrap();
+    let state = send(status);
+    assert_eq!(state["mode"], "closed");
+    assert_eq!(state["annualVerifications"].as_array().unwrap().len(), 3);
+    assert_eq!(state["annualVerification"]["checkedBy"], "Test");
+    assert!(state["annualVerification"]["recordedAt"].is_string());
+    assert_eq!(send(closing), last);
+    assert!(r.fiscal(path, receipt("zero", "late")).is_err());
+    assert!(r
+        .fiscal(path, json!({"action":"outage","reason":"test"}))
+        .is_err());
+    assert!(r
+        .open_shift(
+            path,
+            OpenShiftRequest {
+                request_id: "open".into(),
+                opening_cents: 0
+            }
+        )
+        .is_err());
+    let export = send(json!({"action":"export"}));
+    assert_eq!(export["receiptCount"], 17);
+    let aes = path.join("test-key");
+    fs::write(&aes, key.as_str().unwrap()).unwrap();
+    let result = std::process::Command::new("node")
+        .arg("../tests/rksv/rksv-pruefung.mjs")
+        .arg("--dep")
+        .arg(export["path"].as_str().unwrap())
+        .arg("--aes-schluessel")
+        .arg(aes)
+        .output()
+        .unwrap();
+    assert!(
+        result.status.success(),
+        "{}",
+        String::from_utf8_lossy(&result.stdout)
+    );
+    test_time(None);
 }

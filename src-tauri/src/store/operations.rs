@@ -198,8 +198,8 @@ pub struct JournalEntry {
     pub legacy: bool,
 }
 
-/// Belegsuche über den gesamten Bestand. `number` ist eine Original- oder
-/// Stornonummer (optional mit `#`), `date` ein Wiener Kalendertag
+/// Ab Startbeleg ist eine reine Nummer stets fiskalisch. V- und S- suchen
+/// ausdrücklich die Vorgangsnummer, `date` ein Wiener Kalendertag
 /// `YYYY-MM-DD`. `before_id` setzt die Seite vor dieser Verkaufsnummer fort.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
@@ -1438,6 +1438,7 @@ impl Store {
             |tx| replay_open(tx, request),
             |tx| {
                 ensure_request_unused(tx, &request.request_id)?;
+                super::fiscal::require_open(tx)?;
                 if open_shift_id(tx)?.is_some() {
                     return Err("Es ist bereits eine Schicht offen.".into());
                 }
@@ -1591,8 +1592,34 @@ impl Store {
     /// findet Originale, die an diesem Tag gebucht oder storniert wurden.
     /// Neueste zuerst; `before_id` setzt die Seite stabil fort.
     pub fn search_sales(&self, query: &SalesQuery) -> Result<SalesPage, String> {
+        let conn = self.lock()?;
         let number = match query.number.as_deref().map(str::trim) {
-            Some(value) if !value.is_empty() => Some(parse_number(value)?),
+            Some(value) if !value.is_empty() => {
+                let explicit = ["V-", "S-"]
+                    .iter()
+                    .find_map(|prefix| value.strip_prefix(prefix));
+                let number = parse_number(explicit.unwrap_or(value))?;
+                if explicit.is_none() && super::fiscal::report_start(&conn)?.is_some() {
+                    // Kein Rückfall auf die Vorgangsnummer bei Sonderbelegen oder fehlendem Treffer.
+                    let id: Option<i64> = conn.query_row(
+                        "SELECT sale_id FROM fiscal_receipts WHERE number=? AND sale_id IS NOT NULL",
+                        [number], |r|r.get(0)
+                    ).optional().map_err(sql("Fiskalbeleg konnte nicht gesucht werden"))?;
+                    Some(id.unwrap_or(0))
+                } else if explicit.is_some() {
+                    let reversal = value.starts_with("S-");
+                    let matches: bool = conn
+                        .query_row(
+                            "SELECT EXISTS(SELECT 1 FROM sales WHERE id=? AND is_reversal=?)",
+                            params![number, reversal],
+                            |r| r.get(0),
+                        )
+                        .map_err(sql("Vorgang konnte nicht gesucht werden"))?;
+                    Some(if matches { number } else { 0 })
+                } else {
+                    Some(number)
+                }
+            }
             _ => None,
         };
         let bounds = match query.date.as_deref().map(str::trim) {
@@ -1603,7 +1630,6 @@ impl Store {
             Some((from, to)) => (Some(from.as_str()), Some(to.as_str())),
             None => (None, None),
         };
-        let conn = self.lock()?;
         let at = "strftime('%Y-%m-%dT%H:%M:%fZ', {}.created_at)";
         let s_at = at.replace("{}", "s");
         let r_at = at.replace("{}", "r");

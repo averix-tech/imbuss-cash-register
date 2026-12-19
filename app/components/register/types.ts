@@ -20,6 +20,7 @@ export type StornoPayload = {
 }
 
 export type SaleReversal = {
+  fiscalNumber?: string | null
   saleId: number
   createdAt: string
   totalCents: number
@@ -29,6 +30,7 @@ export type SaleReversal = {
 }
 
 export type SaleHistoryEntry = {
+  fiscal?: FiscalReceipt | null
   saleId: number
   requestId?: string
   timestamp?: string

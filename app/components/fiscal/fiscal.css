@@ -116,3 +116,20 @@
   .setup { grid-template-columns: 1fr; }
   .special-grid, .outage-facts, .facts:has(> div:nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
 }
+
+/* Einrichtungskarte: höchstens zwei Spalten, damit Werte bei 940 × 640 lesbar bleiben. */
+.step-card .facts,
+.step-card .facts:has(> div:nth-child(4)) { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.step-card .facts .key-row { grid-column: 1 / -1; }
+.aes-key { flex: 1 1 100%; word-break: break-all; line-height: 1.35; }
+.chip { white-space: nowrap; flex: none; }
+.unsaved-business, .special-outage { align-items: flex-start; }
+.registration-done .check { margin: 0; }
+.check--warn { background: #fff1d6; color: #7a4100; }
+.fiscal-error:focus { outline: 3px solid #d92d20; outline-offset: 2px; }
+.blocked-hint { color: #942627; }
+.special-button:disabled { opacity: .6; }
+.permanent-card .howto { font-size: .92rem; }
+.fiscal-badge--closed { background: #e6ecf2; color: #233f5c; }
+details.card summary { cursor: pointer; font-weight: 750; padding: 12px 0; }
+details.card[open] > * + * { margin-top: 12px; overflow-wrap: anywhere; }

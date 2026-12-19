@@ -277,6 +277,7 @@ pub struct PaymentRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReversalInfo {
+    pub fiscal_number: Option<String>,
     pub sale_id: i64,
     pub created_at: String,
     pub total_cents: i64,
@@ -1857,6 +1858,14 @@ fn reversal_info(conn: &Connection, reversal: &SaleHeader) -> Result<ReversalInf
             && payment.refund_confirmed_at.is_some();
     }
     Ok(ReversalInfo {
+        fiscal_number: conn
+            .query_row(
+                "SELECT CAST(number AS TEXT) FROM fiscal_receipts WHERE sale_id=?",
+                [reversal.id],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|e| e.to_string())?,
         sale_id: reversal.id,
         created_at: verified.header.created_at,
         total_cents: reversal.total_cents,

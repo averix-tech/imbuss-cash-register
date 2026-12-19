@@ -65,7 +65,19 @@ const reportFrom = computed(() => outageReportFrom(props.outage.since))
       Wenn keine Ersatzkasse verfügbar ist, Belege händisch mit Durchschrift ausstellen und die Zweitschriften aufbewahren. Nach der Wiederinbetriebnahme
       die Umsätze in der Kasse nacherfassen (§ 17 Abs. 5).
     </p>
-    <p class="muted"><Landmark :size="16" aria-hidden="true" /> Ist das Signaturgerät endgültig defekt: neues Gerät beschaffen, in FinanzOnline registrieren und in Betrieb nehmen (§ 17 Abs. 7).</p>
+  </section>
+
+  <section class="card permanent-card" aria-labelledby="permanent-title">
+    <h3 id="permanent-title"><Landmark :size="20" aria-hidden="true" /> Signaturkarte endgültig defekt?</h3>
+    <p class="muted">
+      Diese Kasse unterstützt keinen Wechsel der Signaturkarte: Signaturgerät und Zertifikat sind seit dem Startbeleg
+      festgeschrieben, ein anderes Zertifikat wird abgelehnt. „Wiederherstellen“ funktioniert nur mit derselben Karte.
+    </p>
+    <ol class="howto permanent-steps">
+      <li>Weiter mit Ersatzkasse oder, falls nicht möglich, mit Belegen „Sicherheitseinrichtung ausgefallen“ arbeiten.</li>
+      <li>Den Ausfall in FinanzOnline melden (§ 17 Abs. 1–2) und das DEP exportieren und sichern.</li>
+      <li>Vor dem Einsatz einer neuen Karte fachlich klären lassen (Kassenhersteller, Steuerberatung oder Finanzamt), wie Außer- und Neuinbetriebnahme mit neuer Signaturerstellungseinheit erfolgen (§ 17 Abs. 7). Keine eigenen Umbauten an der Kasse.</li>
+    </ol>
   </section>
 </template>
 

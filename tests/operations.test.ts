@@ -10,6 +10,7 @@ import type {
   Shift,
 } from '../app/components/operations/types'
 import { useOperations } from '../app/components/operations/useOperations'
+import type { FiscalStatus, FiscalStorage } from '../app/components/fiscal/types'
 
 enableAutoUnmount(afterEach)
 beforeEach(() => {
@@ -523,4 +524,62 @@ it('zeigt den CSV-Pfad nach einem Belegkopffehler im anderen Tab', async () => {
   await flushPromises()
   expect(dialog.text()).not.toContain('Belegkopffehler')
   expect(dialog.get('.ops-notice').text()).toContain('/home/kasse/Berichte/')
+})
+
+it('macht den Dialog während der Sonderbelegvorschau inert, hält den Fokus darin und stellt ihn wieder her', async () => {
+  const start = {
+    receiptNumber: 'CASHBOX-DEMO-1-Receipt-ID-1', kind: 'start' as const, createdAt: '2016-03-11T02:57:08.000Z', totalCents: 0, signatureFailed: false,
+    qrPayload: '_R1-AT100_CASHBOX-DEMO-1_CASHBOX-DEMO-1-Receipt-ID-1_2016-03-11T03:57:08_0,00_0,00_0,00_0,00_0,00_4r1iIdZG_82424e8077297aa3_cg8hNU5ihto=_rKThZdYRoO4cyowsAK3KQjmgXg9cA3XmGVnR53EtYloroivDePObBTlGy6XhAOx2d4ZROEMcGI5crmBGLo0mBA==',
+  }
+  const status: FiscalStatus = {
+    mode: 'production', business: { name: 'Stand', address: 'Wien', taxNumber: '12-345/6789' }, registerId: 'CASHBOX-DEMO-1',
+    signerOptions: [], signer: null, aesChecksum: 'x', startReceipt: start,
+    registration: { registeredOn: '2016-03-11', reference: '', recordedAt: '2016-03-11T05:00:00.000Z' },
+    startVerification: null, outage: null, due: { monthly: null, annual: null }, annualVerificationPending: null,
+    lastReceipt: start, lastDepExportAt: null,
+  }
+  const createSpecialReceipt = vi.fn(async () => start)
+  const fiscal = {
+    status: async () => status, findSpecial: async () => start, configure: vi.fn(), checkSigner: vi.fn(),
+    createStartReceipt: vi.fn(), confirmRegistration: vi.fn(), recordStartVerification: vi.fn(), createSpecialReceipt,
+    exportDep: vi.fn(), beginOutage: vi.fn(), recoverSigner: vi.fn(),
+  } as unknown as FiscalStorage
+  const memory = createMemoryStorage()
+  const dialog = mount(OperationsDialog, {
+    props: {
+      storage: { ...memory.storage, fiscal, business: async () => ({ name: 'Stand', address: 'Wien', registerId: 'CASHBOX-DEMO-1' }), saveBusiness: async () => {} },
+      initialTab: 'fiscal',
+    },
+    attachTo: document.body,
+  })
+  await flushPromises()
+  const opener = dialog.findAll('button').find(button => button.text() === 'Startbeleg')!
+  ;(opener.element as HTMLElement).focus()
+  await opener.trigger('click')
+  await flushPromises()
+
+  const preview = document.querySelector<HTMLElement>('[aria-labelledby="special-receipt-title"]')!
+  expect(preview).not.toBeNull()
+  expect(dialog.find('.ops-backdrop').attributes('inert')).toBeDefined()
+  expect(document.activeElement).toBe(preview)
+
+  const buttons = [...preview.querySelectorAll<HTMLButtonElement>('button:not([disabled])')]
+  const tab = (shiftKey = false) => window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Tab', shiftKey, bubbles: true, cancelable: true }))
+  buttons.at(-1)!.focus()
+  tab()
+  expect(document.activeElement).toBe(buttons[0])
+  tab(true)
+  expect(document.activeElement).toBe(buttons.at(-1))
+
+  // Fokus, der doch in den Hintergrund gelangt, kehrt in die Vorschau zurück.
+  ;(dialog.find('.special-zero').element as HTMLElement).focus()
+  expect(preview.contains(document.activeElement)).toBe(true)
+  expect(createSpecialReceipt).not.toHaveBeenCalled()
+
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  await flushPromises()
+  expect(document.querySelector('[aria-labelledby="special-receipt-title"]')).toBeNull()
+  expect(dialog.find('.ops-backdrop').attributes('inert')).toBeUndefined()
+  expect(document.activeElement).toBe(opener.element)
+  dialog.unmount()
 })

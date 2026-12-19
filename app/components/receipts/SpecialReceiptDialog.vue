@@ -25,6 +25,7 @@ const HINTS: Partial<Record<FiscalReceiptKind, string>> = {
   start: 'Mit der BMF-Belegcheck-App prüfen. Prüfergebnis protokollieren und mit diesem Beleg aufbewahren.',
   annual: 'Mit der BMF-Belegcheck-App prüfen und mit dem Prüfergebnis aufbewahren.',
   monthly: 'Zwischenstand des Umsatzzählers zum Monatsende.',
+  closing: 'Außerbetriebnahme der Kasse. Diesen Schlussbeleg aufbewahren.',
   recovery: 'Signierter Sammelbeleg nach Wiederinbetriebnahme der Signaturerstellungseinheit.',
   zero: 'Nullbeleg ohne Umsatz.',
   training: 'Trainingsbuchung. Zählt nicht zum Umsatz.',
@@ -60,19 +61,65 @@ function close(): void {
   emit('close')
 }
 
+const FOCUSABLE = 'button:not([disabled]), [href], input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])'
+
+/** Hält den Tastaturfokus in der Vorschau, damit dahinter nichts ausgelöst wird. */
+function trapTab(event: KeyboardEvent): void {
+  const root = dialog.value
+  if (!root) return
+  const items = [...root.querySelectorAll<HTMLElement>(FOCUSABLE)]
+  if (!items.length) {
+    event.preventDefault()
+    root.focus()
+    return
+  }
+  const first = items[0]!
+  const last = items[items.length - 1]!
+  const active = document.activeElement as HTMLElement | null
+  const inside = !!active && root.contains(active)
+  if (event.shiftKey && (!inside || active === first || active === root)) {
+    event.preventDefault()
+    last.focus()
+  } else if (!event.shiftKey && (!inside || active === last)) {
+    event.preventDefault()
+    first.focus()
+  }
+}
+
 function onKeydown(event: KeyboardEvent): void {
+  if (event.key === 'Tab') {
+    trapTab(event)
+    return
+  }
   if (event.key !== 'Escape') return
   event.stopPropagation()
   close()
 }
 
+/** Bei Fokus außerhalb (z. B. Mausklick daneben) zurück in die Vorschau holen. */
+function onFocusIn(event: FocusEvent): void {
+  const root = dialog.value
+  if (root && event.target instanceof Node && !root.contains(event.target)) root.focus()
+}
+
+let returnFocus: HTMLElement | null = null
+
 onMounted(() => {
+  returnFocus = document.activeElement instanceof HTMLElement ? document.activeElement : null
   window.addEventListener('keydown', onKeydown, true)
+  document.addEventListener('focusin', onFocusIn)
   nextTick(() => dialog.value?.focus())
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown, true)
+  document.removeEventListener('focusin', onFocusIn)
+  // Erst nach dem Aufheben von „inert“ im Hintergrund kann der Fokus zurück.
+  const target = returnFocus
+  returnFocus = null
+  void nextTick(() => {
+    if (target?.isConnected && !target.closest('[inert]')) target.focus()
+  })
 })
 </script>
 
@@ -115,6 +162,8 @@ onUnmounted(() => {
               <p class="receipt-business">{{ businessName }}</p>
               <p v-if="businessAddress" class="receipt-small receipt-address">{{ businessAddress }}</p>
               <p class="receipt-kind special-kind">{{ label.toUpperCase() }}</p>
+              <p v-if="fiscal.period" class="receipt-period">Abschlusszeitraum {{ fiscal.period }}</p>
+              <p v-if="fiscal.replaces">Ersatz für Jahresbeleg Nr. {{ fiscal.replaces }}</p>
             </header>
             <FiscalBlock :fiscal="fiscal" :matrix="matrix!" part="meta" />
             <dl class="receipt-block receipt-sums">

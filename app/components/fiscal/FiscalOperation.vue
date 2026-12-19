@@ -17,6 +17,7 @@ import {
   checkDateError,
   depBackupOverdue,
   formatMonth,
+  formatIsoDate,
   formatViennaDateTime,
   RECEIPT_LABELS,
   SPECIAL_RECEIPTS,
@@ -52,6 +53,15 @@ const annualReady = computed(() =>
   !annualDateError.value && !!annual.result && !!annual.checkedBy.trim() && (annual.result === 'ok' || !!annual.note.trim()),
 )
 
+/** Nur der Trainingsbeleg ist während eines Signaturausfalls möglich; die übrigen Sonderbelege brauchen eine Signatur. */
+const NEEDS_SIGNATURE: readonly SpecialReceiptKind[] = ['zero', 'monthly', 'annual']
+function unavailable(kind: SpecialReceiptKind): boolean {
+  return !!props.status.outage && NEEDS_SIGNATURE.includes(kind)
+}
+
+const closeId = ref('')
+const replaceable = computed(() => props.status.annualVerification?.result === 'failed'
+  && props.status.annualVerification.receiptNumber === props.status.annualVerificationPending?.receiptNumber)
 const confirmOutage = ref(false)
 async function beginOutage(): Promise<void> {
   if (!confirmOutage.value) return
@@ -76,9 +86,22 @@ async function beginOutage(): Promise<void> {
       </dl>
     </section>
 
+    <details v-if="status.annualVerifications?.length" class="card annual-history">
+      <summary>Prüfprotokolle der Jahresbelege ({{ status.annualVerifications.length }})</summary>
+      <p v-for="(record, i) in status.annualVerifications" :key="i">
+        <strong>Nr. {{ record.receiptNumber }} · {{ record.result === 'ok' ? 'Erfolgreich' : 'Fehlgeschlagen' }}</strong>
+        · {{ formatIsoDate(record.checkedOn) }} · {{ record.checkedBy }} · erfasst {{ formatViennaDateTime(record.recordedAt) }}
+        <bdi v-if="record.note"> · {{ record.note }}</bdi>
+      </p>
+    </details>
     <section v-if="status.annualVerificationPending" class="card annual-card" aria-labelledby="annual-title">
       <h3 id="annual-title"><ScanQrCode :size="20" aria-hidden="true" /> Jahresbeleg {{ status.annualVerificationPending.receiptNumber }} prüfen</h3>
       <p class="muted">Ausgedruckten Jahresbeleg mit der BMF-Belegcheck-App scannen und das Ergebnis protokollieren (§ 8 Abs. 3).</p>
+      <div v-if="replaceable" class="card">
+        <strong>Negative Prüfung · {{ status.annualVerification?.note }}</strong>
+        <p>Ursache klären und Signatur wiederherstellen. Bleibt das Original ungültig, einen neuen signierten Nullbeleg als Ersatz erstellen und prüfen. Original und Prüfprotokolle bleiben erhalten.</p>
+        <button type="button" class="secondary-button replace-annual" :disabled="busy || !!status.outage" @click="fiscal.replaceAnnual">Ersatz für Jahresbeleg Nr. {{ status.annualVerificationPending.receiptNumber }} erstellen</button>
+      </div>
       <form class="step-form" @submit.prevent="fiscal.recordVerification('annual')">
         <div class="result-toggle" role="radiogroup" aria-label="Ergebnis Jahresbeleg">
           <button type="button" role="radio" class="kind-button annual-ok" :aria-checked="annual.result === 'ok'" :disabled="busy" @click="annual.result = 'ok'">
@@ -106,9 +129,14 @@ async function beginOutage(): Promise<void> {
       </form>
     </section>
 
-    <section class="card" aria-labelledby="special-title">
+    <section v-if="status.mode === 'production'" class="card" aria-labelledby="special-title">
       <h3 id="special-title"><ReceiptText :size="20" aria-hidden="true" /> Sonderbelege</h3>
       <p class="muted">Monatsabschluss erst nach dem letzten Umsatz erstellen. Im Dezember dafür den Jahresbeleg wählen.</p>
+      <p v-if="status.outage" id="special-outage-hint" class="warning special-outage" role="note">
+        <TriangleAlert :size="17" aria-hidden="true" />
+        Null-, Monats- und Jahresbeleg müssen signiert sein und sind während des Signaturausfalls gesperrt.
+        Zuerst oben „Wiederherstellen &amp; Sammelbeleg erstellen“ ausführen, dann die fälligen Belege nachholen.
+      </p>
       <div class="special-grid">
         <button
           v-for="entry in SPECIAL_RECEIPTS"
@@ -116,13 +144,15 @@ async function beginOutage(): Promise<void> {
           type="button"
           class="special-button"
           :class="[`special-${entry.kind}`, { 'special-button--due': dueText(entry.kind) }]"
-          :disabled="busy"
+          :disabled="busy || unavailable(entry.kind)"
+          :aria-describedby="unavailable(entry.kind) ? 'special-outage-hint' : undefined"
           @click="fiscal.createSpecialReceipt(entry.kind)"
         >
           <component :is="ICONS[entry.kind]" :size="22" aria-hidden="true" />
           <strong>{{ action === `special-${entry.kind}` ? 'Wird erstellt …' : entry.title }}</strong>
           <small>{{ entry.hint }}</small>
-          <em v-if="dueText(entry.kind)" class="due">{{ dueText(entry.kind) }}</em>
+          <em v-if="unavailable(entry.kind)" class="due blocked-hint">Erst nach Wiederherstellung</em>
+          <em v-else-if="dueText(entry.kind)" class="due">{{ dueText(entry.kind) }}</em>
         </button>
       </div>
     </section>
@@ -150,7 +180,7 @@ async function beginOutage(): Promise<void> {
       </div>
     </section>
 
-    <section v-if="!status.outage" class="card outage-entry" aria-labelledby="outage-entry-title">
+    <section v-if="status.mode === 'production' && !status.outage" class="card outage-entry" aria-labelledby="outage-entry-title">
       <h3 id="outage-entry-title"><ShieldAlert :size="20" aria-hidden="true" /> Signaturausfall erfassen</h3>
       <p class="muted">Nur wenn das Signaturgerät nicht mehr signiert, z. B. Karte defekt oder Kartenleser fehlt.</p>
       <form class="field-row" @submit.prevent="beginOutage">
@@ -166,6 +196,14 @@ async function beginOutage(): Promise<void> {
         </button>
       </form>
     </section>
+    <details v-if="status.mode === 'production' && !status.outage" class="card decommission">
+      <summary>Kasse endgültig außer Betrieb nehmen</summary>
+      <p>Schicht abschließen und fällige Belege prüfen. Der signierte Schlussbeleg über 0,00 € beendet die Belegkette endgültig. Danach sind keine Verkäufe oder Stornos mehr möglich.</p>
+      <label class="field">Zum Bestätigen Kassen-ID „{{ status.registerId }}“ eingeben
+        <input v-model="closeId" autocomplete="off" class="confirm-close-id" :disabled="busy">
+      </label>
+      <button type="button" class="danger-button close-register" :disabled="busy || !closeId || closeId !== status.registerId || !!status.annualVerificationPending" @click="fiscal.closeRegister(closeId)">Schlussbeleg erstellen &amp; Kasse stilllegen</button>
+    </details>
   </div>
 </template>
 

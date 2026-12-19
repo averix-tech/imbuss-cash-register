@@ -15,6 +15,7 @@ export const RECEIPT_LABELS: Record<FiscalReceiptKind, string> = {
   monthly: 'Monatsbeleg',
   annual: 'Jahresbeleg',
   collective: 'Sammelbeleg',
+  closing: 'Schlussbeleg',
 }
 
 export const SPECIAL_RECEIPTS: Array<{ kind: SpecialReceiptKind, title: string, hint: string }> = [

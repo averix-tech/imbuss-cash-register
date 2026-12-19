@@ -4,8 +4,9 @@ Deutschsprachige Offline-Kasse für einen österreichischen Imbissstand.
 Die Kasse startet im Demomodus. Die [RKSV-Inbetriebnahme](#rksv-inbetriebnahme)
 verbindet eine lokale Signaturkarte und schaltet den Echtbetrieb erst nach
 dokumentierter Registrierung und positiver Startbelegprüfung frei.
-Die Integration wurde mit einem Kartensimulator geprüft. Der Abnahmetest am
-echten Gerät mit FinanzOnline und dem konkreten Drucker steht noch aus.
+**Freigabe für echte Umsätze steht aus.** Der Kartensimulator prüft die Software.
+Die Abnahme mit der konkreten Karte, dem Lesegerät, dem Drucker und FinanzOnline
+ist separat nach dem [Abnahmeplan](#abnahme-am-stand) zu dokumentieren.
 Sortiment, Kassentasten, Parkbestellungen und Verkäufe liegen lokal in SQLite. Noch nicht geparkte
 Entwürfe bleiben bis zum Kassieren im Arbeitsspeicher. Die Steuersätze
 des Demokatalogs sind Beispielwerte.
@@ -81,8 +82,31 @@ Produktivbericht mit dem Startbeleg. Den Demobericht bei Bedarf vorher sichern.
 6. Bei **RKSV aktiv** eine neue Schicht eröffnen. Die Kasse signiert lokal
    auch ohne Internet. Jeder Verkauf und jedes Storno schreibt Beleg,
    Zähler und Verkettung in derselben SQLite-Transaktion wie die Buchung.
-   Die fortlaufende Fiskalnummer umfasst auch Sonderbelege. Der Verlauf
-   verwendet die gesondert aufgedruckte Vorgangsnummer.
+   Im Verlauf sucht eine Zahl die gedruckte fiskalische Belegnummer. Eine
+   Stornonummer führt zum Original. Die getrennte Vorgangsnummer mit
+   `V-` für Verkauf oder `S-` für Storno eingeben. Sonderbelege unter
+   **Schicht → RKSV** suchen. Frühere Demoverkäufe bleiben als Demo
+   gekennzeichnet und können im Echtbetrieb nicht storniert werden.
+
+### Abnahme am Stand
+
+Vor dem ersten echten Umsatz das Datum, die Softwareversion, den Lesertyp,
+die Kartengeneration, das Druckermodell und die prüfende Person festhalten.
+PIN, AES-Schlüssel und Authentifizierungscode gehören nicht in das Protokoll.
+
+1. Mit der vorgesehenen A-Trust-Karte den [Hardwaretest](src-tauri/rksv-signer/README.md)
+   einschließlich Wiederverbindung offline durchführen. Kartendaten und
+   Signaturprüfung müssen erfolgreich sein. Bei Fehlern vor der Anmeldung
+   anhalten und Karte, Treiber und PIN klären.
+2. Startbeleg auf dem vorgesehenen Drucker ausgeben. Die tatsächliche
+   Registrierung und die positive Prüfung in der Belegcheck-App nach den
+   Schritten 4 und 5 oben dokumentieren. Eine simulierte Bestätigung ist
+   keine Abnahme. Prüfprotokoll und Startbeleg vor Ort sicher aufbewahren.
+3. Ohne Internet einen Trainingsbeleg und einen signierten Nullbeleg
+   erstellen. Beide auf Papier scannen und die gespeicherten QR-Inhalte
+   vergleichen. Das DEP exportieren, unabhängig prüfen und extern sichern.
+   Ergebnis und Abweichungen protokollieren. Den Schlussbeleg nur bei
+   tatsächlicher Stilllegung der Kasse erstellen.
 
 ### Sonderbelege, Datensicherung und Ausfall
 
@@ -93,6 +117,22 @@ Produktivbericht mit dem Startbeleg. Den Demobericht bei Bedarf vorher sichern.
   ist der Jahresbeleg. Diesen ausdrucken, mit der BMF-Belegcheck-App prüfen,
   das Ergebnis erfassen und beides aufbewahren. Offene Abschlüsse in zeitlicher
   Reihenfolge vor der nächsten neuen Zahlung nachholen.
+- Eine negative Jahresprüfung mit Fehlermeldung protokollieren. Ursache
+  klären und den Ausfall durch Wiederherstellung mit Sammelbeleg beenden.
+  Wenn das Original dauerhaft ungültig bleibt, unter **Schicht → RKSV**
+  den verknüpften Ersatzbeleg erstellen. Er trägt den aktuellen Zeitpunkt
+  und Zählerstand. Die ursprüngliche Buchung zum Jahresende bleibt erhalten.
+  Bei zwischenzeitlichen Umsätzen oder abweichendem Stand die Behandlung
+  mit der Steuerberatung bzw. dem Finanzamt klären. Den Ersatzbeleg separat
+  prüfen und das Ergebnis eintragen. Beide Prüfungen sind unter
+  „Prüfprotokolle der Jahresbelege“ abrufbar.
+- Zur planmäßigen Außerbetriebnahme die Schicht abschließen und offene
+  Prüfungen und Abschlüsse erledigen. Unter **Schicht → RKSV → Kasse
+  endgültig außer Betrieb nehmen** die Kassen-ID bestätigen und den
+  Schlussbeleg erstellen. Dieser signierte Nullbeleg beendet die Kette
+  endgültig. Ausdrucken, aufbewahren, DEP extern sichern und die
+  Außerbetriebnahme in FinanzOnline melden. Nachdruck und Export bleiben
+  verfügbar.
 - **DEP exportieren & prüfen** prüft Buchungsjournal, gespeicherte QR-Daten,
   Signaturen, Reihenfolge und Umsatzzähler. Das vollständige JSON liegt in
   `Exporte/DEP-*.json` beim lokalen Datenbankpaar. Mindestens vierteljährlich
@@ -127,7 +167,9 @@ Er simuliert auch einen Schreibfehler nach Signatur, Kartenausfall und Neustart.
 Für den Produktivbetrieb ist keine Testkarte auswählbar.
 
 ```sh
-cargo test --locked --manifest-path src-tauri/Cargo.toml rksv_checkout -- --nocapture
+cargo test --locked --manifest-path src-tauri/Cargo.toml fiscal -- --nocapture
+# Linux mit Xvfb und D-Bus
+npm run build && bash tests/desktop/fiscal-flow.sh
 cargo test --locked --manifest-path src-tauri/rksv-core/Cargo.toml
 cargo test --locked --manifest-path src-tauri/rksv-signer/Cargo.toml --features pcsc
 node --test tests/rksv/rksv-pruefung.test.mjs

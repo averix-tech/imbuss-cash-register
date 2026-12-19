@@ -8,7 +8,7 @@
  */
 
 /** Vom Backend bestätigter Betriebszustand der Registrierkasse. */
-export type FiscalMode = 'setup' | 'production'
+export type FiscalMode = 'setup' | 'production' | 'closed'
 
 /** Zustand der zuletzt durchgeführten Prüfung der Signaturerstellungseinheit. */
 export type SignerState = 'unchecked' | 'ok' | 'failed'
@@ -26,6 +26,7 @@ export type FiscalReceiptKind =
   | 'monthly'
   | 'annual'
   | 'collective'
+  | 'closing'
 
 /** Betriebsdaten für den Belegkopf und die FinanzOnline-Registrierung. */
 export type FiscalBusiness = {
@@ -61,6 +62,8 @@ export type SignerInfo = {
 
 /** Ein vom Backend erzeugter und im DEP gespeicherter Beleg. */
 export type FiscalReceipt = {
+  period?: string | null
+  replaces?: string | null
   /** Belegnummer innerhalb der Kasse. */
   receiptNumber: string
   kind: FiscalReceiptKind
@@ -114,6 +117,8 @@ export type FiscalStatus = {
   /** Fällige Sonderbelege: Monat als YYYY-MM, Jahr als YYYY. */
   due: { monthly: string | null, annual: string | null }
   /** Jahresbeleg, dessen Prüfung mit der Belegcheck-App noch protokolliert werden muss. */
+  annualVerification?: VerificationRecord | null
+  annualVerifications?: VerificationRecord[]
   annualVerificationPending: FiscalReceipt | null
   lastReceipt: FiscalReceipt | null
   /** ISO-Zeitpunkt des letzten DEP-Exports oder null. */
@@ -151,6 +156,8 @@ export type DepExportResult = {
  */
 export type FiscalStorage = {
   status: () => Promise<FiscalStatus>
+  closeRegister?: (requestId: string, confirmRegisterId: string) => Promise<FiscalReceipt>
+  replaceAnnual?: (requestId: string, replaces: string) => Promise<FiscalReceipt>
   findSpecial?: (number: string) => Promise<FiscalReceipt>
   /** Speichert einen Einrichtungsschritt; der AES-Schlüssel wird im Backend erzeugt. */
   configure: (input: FiscalConfigInput) => Promise<void>

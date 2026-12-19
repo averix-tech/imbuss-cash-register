@@ -45,6 +45,24 @@ pub(crate) fn connected(yes: bool) {
 }
 #[cfg(test)]
 fn access<T>(action: impl FnOnce(&mut RksvCardSigner<SimulatedCard>) -> Result<T>) -> Result<T> {
+    // Tauri verteilt die Testkommandos auf mehrere Threads. Sie müssen
+    // für genau diesen isolierten Prozess dieselbe simulierte Karte sehen.
+    if std::env::var_os("RKSV_DESKTOP_TMP").is_some() {
+        static SHARED: std::sync::LazyLock<std::sync::Mutex<RksvCardSigner<SimulatedCard>>> =
+            std::sync::LazyLock::new(|| {
+                let options = SimulatorOptions::new(rksv_signer::CardProfile::AcosId);
+                let (transport, _) = simulator(&options).unwrap();
+                std::sync::Mutex::new(RksvCardSigner::new(
+                    transport,
+                    SignerConfig {
+                        pin: Some(options.pin.into()),
+                        issuers: vec![simulator_issuer_mapping()],
+                        ..Default::default()
+                    },
+                ))
+            });
+        return action(&mut SHARED.lock().unwrap());
+    }
     TEST_CARD.with(|(signer, _)| action(&mut signer.borrow_mut()))
 }
 

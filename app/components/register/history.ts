@@ -33,6 +33,7 @@ export function historyEntries(records: readonly SaleRecord[]): SaleHistoryEntry
       if (embedded) {
         reversal = {
           saleId: embedded.saleId,
+          fiscalNumber: embedded.fiscalNumber,
           createdAt: embedded.createdAt,
           totalCents: embedded.totalCents,
           reason: embedded.reason ?? record.reversalReason ?? '',
@@ -43,6 +44,7 @@ export function historyEntries(records: readonly SaleRecord[]): SaleHistoryEntry
         const cardRefundCents = cardRefundCentsOf(record)
         reversal = {
           saleId: reversalRecord.saleId,
+          fiscalNumber: reversalRecord.fiscal?.receiptId,
           createdAt: reversalRecord.createdAt,
           totalCents: reversalRecord.totalCents,
           reason: reversalRecord.reversalReason ?? record.reversalReason ?? '',

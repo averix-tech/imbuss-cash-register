@@ -35,6 +35,8 @@ const props = defineProps<{
   hasMore?: boolean
   hasPrevious?: boolean
   shiftClosed?: boolean
+  commissioned?: boolean
+  closed?: boolean
   searchNumber?: string
   searchDate?: string
 }>()
@@ -81,8 +83,10 @@ function submitSearch(): void {
     return
   }
   searchError.value = ''
-  numberInput.value = number
-  emit('search', { number, date })
+  const prefix = props.commissioned && /^([vs])\s*-/.exec(numberInput.value.trim().toLowerCase())
+  const reference = prefix ? prefix[1]!.toUpperCase() + '-' + number : number
+  numberInput.value = reference
+  emit('search', { number: reference, date })
 }
 
 function resetSearch(): void {
@@ -164,8 +168,15 @@ function resetRefund(): void {
   refundSubmitted.value = false
 }
 
+function historicDemo(sale: SaleHistoryEntry): boolean {
+  return !!props.commissioned && !sale.fiscal
+}
+function saleLabel(sale: SaleHistoryEntry): string {
+  if (!props.commissioned) return 'Verkauf Nr. ' + sale.saleId
+  return (sale.fiscal ? 'Beleg Nr. ' + sale.fiscal.receiptId : 'DEMO') + ' · Vorgang V-' + sale.saleId
+}
 function openStorno(sale: SaleHistoryEntry): void {
-  if (locked.value || sale.reversed || props.shiftClosed) return
+  if (locked.value || historicDemo(sale) || props.closed || sale.reversed || props.shiftClosed) return
   pendingSaleId.value = sale.saleId
   reason.value = ''
   submitted.value = false
@@ -179,7 +190,7 @@ function cancelStorno(): void {
 }
 
 function confirmStorno(): void {
-  if (locked.value || reasonControl.value || pendingSaleId.value === null) return
+  if (locked.value || reasonControl.value || pendingSaleId.value === null || !pendingSale.value || historicDemo(pendingSale.value) || props.closed) return
   const trimmed = trimVisibleText(reason.value)
   if (trimmed === null) {
     localError.value = 'Bitte geben Sie einen sichtbaren Stornogrund an.'
@@ -316,7 +327,7 @@ onUnmounted(() => {
 
       <form class="history-search" role="search" aria-label="Verkäufe suchen" @submit.prevent="submitSearch">
         <label class="search-field">
-          <span>Beleg-Nr.</span>
+          <span>{{ commissioned ? 'Fiskalbeleg / Vorgang' : 'Beleg-Nr.' }}</span>
           <input
             v-model="numberInput"
             class="search-number"
@@ -325,7 +336,7 @@ onUnmounted(() => {
             autocapitalize="characters"
             spellcheck="false"
             maxlength="20"
-            placeholder="z. B. 42 oder V-42"
+            :placeholder="commissioned ? '42, V-12 oder S-13' : 'z. B. 42 oder V-42'"
             :disabled="locked"
           >
         </label>
@@ -344,15 +355,16 @@ onUnmounted(() => {
         >
           <RotateCcw :size="17" aria-hidden="true" /> Zurücksetzen
         </button>
+        <p v-if="commissioned" class="search-active">Nur Ziffern suchen die gedruckte Belegnummer. Vorgangsnummern mit V- oder S- eingeben.</p>
         <p v-if="searchError" class="notice notice--error search-error" role="alert">{{ searchError }}</p>
         <p v-else-if="searchActive" class="search-active" role="status">
-          Gefiltert<template v-if="searchNumber"> · Beleg-Nr. {{ searchNumber }}</template><template v-if="searchDate"> · Datum {{ searchDate.split('-').reverse().join('.') }}</template>
+          Gefiltert<template v-if="searchNumber"> · {{ commissioned && /^[VS]-/.test(searchNumber) ? 'Vorgang' : 'Beleg-Nr.' }} {{ searchNumber }}</template><template v-if="searchDate"> · Datum {{ searchDate.split('-').reverse().join('.') }}</template>
         </p>
       </form>
 
       <div class="dialog-body">
         <p v-if="error" class="notice notice--error" role="alert">{{ error }}</p>
-        <p v-if="shiftClosed && sales.length" class="notice notice--warning">
+        <p v-if="shiftClosed && !closed && sales.length" class="notice notice--warning">
           Vor einem Storno bitte unter „Schicht“ eine Schicht eröffnen.
         </p>
         <p v-if="sales.length === 0" class="empty-list">
@@ -368,7 +380,7 @@ onUnmounted(() => {
           >
             <header class="sale-head">
               <div>
-                <h3>Verkauf Nr. {{ sale.saleId }}</h3>
+                <h3>{{ saleLabel(sale) }}</h3>
                 <p v-if="sale.timestamp" class="sale-time">
                   <Clock3 :size="14" aria-hidden="true" /> {{ sale.timestamp }}
                 </p>
@@ -437,7 +449,8 @@ onUnmounted(() => {
             </p>
             <div v-if="sale.reversed" class="reversal-info" role="note">
               <p v-if="sale.reversal">
-                Storno Nr. {{ sale.reversal.saleId }} · {{ formatViennaTime(sale.reversal.createdAt) }}
+                <template v-if="commissioned">Storno · Vorgang S-{{ sale.reversal.saleId }}<template v-if="sale.reversal.fiscalNumber"> · Beleg Nr. {{ sale.reversal.fiscalNumber }}</template></template>
+                <template v-else>Storno Nr. {{ sale.reversal.saleId }}</template> · {{ formatViennaTime(sale.reversal.createdAt) }}
                 · {{ formatEuro(sale.reversal.totalCents) }}
               </p>
               <p>{{ sale.reversalReason ? `Grund: ${sale.reversalReason}` : 'Kein Grund gespeichert.' }}</p>
@@ -452,12 +465,12 @@ onUnmounted(() => {
                 am Terminal bestätigt.
               </p>
             </div>
-            <div class="receipt-actions" role="group" :aria-label="`Belege zu Verkauf Nr. ${sale.saleId}`">
+            <div class="receipt-actions" role="group" :aria-label="`Belege zu ${saleLabel(sale)}`">
               <button
                 type="button"
                 class="receipt-button receipt-copy-button"
                 :disabled="locked"
-                :aria-label="`Kopie von Beleg Nr. ${sale.saleId} anzeigen`"
+                :aria-label="`Kopie von Beleg Nr. ${sale.fiscal?.receiptId ?? sale.saleId} anzeigen`"
                 @click="requestReceipt(sale.saleId, 'copy')"
               >
                 <Printer :size="17" aria-hidden="true" /> Kopie
@@ -466,7 +479,7 @@ onUnmounted(() => {
                 type="button"
                 class="receipt-button receipt-kitchen-button"
                 :disabled="locked"
-                :aria-label="`Küchenbon-Nachdruck zu Verkauf Nr. ${sale.saleId} anzeigen`"
+                :aria-label="`Küchenbon-Nachdruck zu ${saleLabel(sale)} anzeigen`"
                 @click="requestReceipt(sale.saleId, 'kitchen-copy')"
               >
                 <ChefHat :size="17" aria-hidden="true" /> Küchenbon
@@ -476,10 +489,10 @@ onUnmounted(() => {
                 type="button"
                 class="receipt-button receipt-reversal-button"
                 :disabled="locked"
-                :aria-label="`Kopie von Stornobeleg Nr. ${sale.reversal.saleId} anzeigen`"
+                :aria-label="`Kopie von Stornobeleg Nr. ${sale.reversal.fiscalNumber ?? sale.reversal.saleId} anzeigen`"
                 @click="requestReceipt(sale.reversal.saleId, 'copy')"
               >
-                <Undo2 :size="17" aria-hidden="true" /> Stornobeleg Nr. {{ sale.reversal.saleId }}
+                <Undo2 :size="17" aria-hidden="true" /> Stornobeleg Nr. {{ sale.reversal.fiscalNumber ?? sale.reversal.saleId }}
               </button>
             </div>
 
@@ -488,19 +501,20 @@ onUnmounted(() => {
                 type="button"
                 class="refund-button"
                 :disabled="locked"
-                :aria-label="`Kartenerstattung zu Verkauf Nr. ${sale.saleId} bestätigen`"
+                :aria-label="`Kartenerstattung zu ${saleLabel(sale)} bestätigen`"
                 @click="openRefund(sale)"
               >
                 <CreditCard :size="17" aria-hidden="true" /> Kartenerstattung bestätigen
               </button>
             </footer>
 
+            <p v-if="historicDemo(sale) && !sale.reversed" class="notice notice--warning">Demoverkauf vor Inbetriebnahme. Ein Storno im RKSV-Betrieb ist nicht möglich.</p>
             <footer v-if="!sale.reversed" class="sale-actions">
               <button
                 type="button"
                 class="storno-button"
-                :disabled="locked || shiftClosed"
-                :aria-label="`Verkauf Nr. ${sale.saleId} stornieren`"
+                :disabled="locked || shiftClosed || closed || historicDemo(sale)"
+                :aria-label="`${saleLabel(sale)} stornieren`"
                 @click="openStorno(sale)"
               >
                 <Undo2 :size="17" aria-hidden="true" /> Stornieren
@@ -546,7 +560,7 @@ onUnmounted(() => {
       >
         <div class="storno-head">
           <AlertTriangle :size="24" aria-hidden="true" />
-          <h3 id="storno-title">Verkauf Nr. {{ pendingSale.saleId }} stornieren?</h3>
+          <h3 id="storno-title">{{ saleLabel(pendingSale) }} stornieren?</h3>
         </div>
         <p id="storno-hint" class="storno-hint">
           Die Stornierung wird als verknüpfte Gegenbuchung gespeichert. Der ursprüngliche
@@ -624,7 +638,7 @@ onUnmounted(() => {
           <h3 id="refund-title">Kartenerstattung bestätigen</h3>
         </div>
         <p id="refund-hint" class="storno-hint">
-          Storno Nr. {{ pendingRefundSale.reversal.saleId }} zu Verkauf Nr. {{ pendingRefundSale.saleId }}.
+          {{ commissioned ? 'Storno · Vorgang S-' : 'Storno Nr. ' }}{{ pendingRefundSale.reversal.saleId }} zu {{ saleLabel(pendingRefundSale) }}.
           Prüfen Sie zuerst am Kartenterminal, dass die Erstattung erfolgreich durchgeführt wurde.
         </p>
         <p class="refund-amount">

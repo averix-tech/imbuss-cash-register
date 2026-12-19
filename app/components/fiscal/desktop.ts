@@ -7,6 +7,8 @@ function send<T>(action: string, data: object = {}): Promise<T> {
 
 export const fiscal: FiscalStorage = {
   status: () => send('status'),
+  closeRegister: (requestId, confirmRegisterId) => send('receipt', { requestId, kind: 'closing', confirmRegisterId }),
+  replaceAnnual: (requestId, replaces) => send('receipt', { requestId, kind: 'annual', replaces }),
   findSpecial: number => send('findSpecial', { number }),
   configure: input => send('configure', { input }),
   checkSigner: () => send('checkSigner'),

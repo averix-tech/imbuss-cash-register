@@ -45,15 +45,27 @@ if (props.storage.fiscal) TABS.push({ id: 'fiscal', label: 'RKSV', icon: ShieldC
 const fiscalBusy = ref(false)
 const printing = ref(false)
 const special = ref<PrintReceipt>()
+/** Element, das die Vorschau geöffnet hat; erhält danach wieder den Fokus. */
+let opener: HTMLElement | null = null
+function closeSpecial() {
+  special.value = undefined
+  const target = opener
+  opener = null
+  void nextTick(() => {
+    const next = target?.isConnected && !target.closest('[inert]') && !(target as HTMLButtonElement).disabled ? target : dialog.value
+    next?.focus()
+  })
+}
 async function printSpecial(receipt: FiscalReceipt) {
   if (!props.storage.business || printing.value || special.value) return
+  opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
   printing.value = true
   try {
     profile.value = await props.storage.business()
     const { kind, receiptNumber, createdAt, qrPayload, signatureFailed } = receipt
     if (kind === 'normal' || kind === 'cancellation') throw new Error('Verkaufsbeleg bitte im Verlauf öffnen.')
     special.value = { kind: kind === 'collective' ? 'recovery' : kind, receiptId: receiptNumber,
-      registerId: profile.value.registerId, issuedAt: createdAt, qrPayload, signatureFailed }
+      period: receipt.period, replaces: receipt.replaces, registerId: profile.value.registerId, issuedAt: createdAt, qrPayload, signatureFailed }
   } catch (cause) {
     error.value = errorText(cause, 'Sonderbeleg konnte nicht geöffnet werden.')
   } finally {
@@ -148,7 +160,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <div class="ops-backdrop">
+  <!-- Während der Sonderbelegvorschau ist der Dialog dahinter nicht bedienbar. -->
+  <div class="ops-backdrop" :inert="special ? true : undefined" :aria-hidden="special ? 'true' : undefined">
     <section
       ref="dialog"
       class="ops-dialog"
@@ -243,7 +256,7 @@ onUnmounted(() => {
       </footer>
     </section>
   </div>
-  <SpecialReceiptDialog v-if="special" :business="profile" :fiscal="special" @close="special = undefined" />
+  <SpecialReceiptDialog v-if="special" :business="profile" :fiscal="special" @close="closeSpecial" />
 </template>
 
 <style scoped src="./operations.css"></style>

@@ -32,7 +32,7 @@ import type { Fiscal } from './useFiscal'
 const props = defineProps<{ fiscal: Fiscal, status: FiscalStatus, canReveal: boolean }>()
 const emit = defineEmits<{ print: [receipt: FiscalReceipt] }>()
 
-const { forms, busy, action } = props.fiscal
+const { forms, busy, action, businessDirty } = props.fiscal
 
 const ICONS = {
   business: Building2,
@@ -54,6 +54,8 @@ watch(open, (next) => {
 watch(selected, () => props.fiscal.hideAesKey())
 
 function reachable(id: SetupStepId): boolean {
+  // Ungespeicherte Betriebsdaten halten die Führung im ersten Schritt fest.
+  if (businessDirty.value && id !== 'business') return false
   const index = steps.value.findIndex(step => step.id === id)
   return steps.value.slice(0, index).every(step => step.done)
 }
@@ -152,8 +154,14 @@ const allDone = computed(() => steps.value.every(step => step.done))
             <span v-else class="hint">Muss je Unternehmen eindeutig sein und ändert sich nach dem Startbeleg nicht mehr.</span>
           </label>
         </div>
-        <p v-if="locked" class="warning"><TriangleAlert :size="17" aria-hidden="true" /> Nach dem Startbeleg nicht mehr änderbar.</p>
-        <div v-else class="actions">
+        <p v-if="locked" class="warning"><TriangleAlert :size="17" aria-hidden="true" /> Nach dem Startbeleg nicht mehr änderbar. Angezeigt wird der gespeicherte Stand.</p>
+        <p v-else-if="businessDirty" class="warning unsaved-business" role="status">
+          <TriangleAlert :size="17" aria-hidden="true" /> Ungespeicherte Änderungen. Erst speichern oder verwerfen, dann geht es weiter.
+        </p>
+        <div v-if="!locked" class="actions">
+          <button v-if="businessDirty" type="button" class="secondary-button discard-business" :disabled="busy" @click="fiscal.discardBusiness">
+            Änderungen verwerfen
+          </button>
           <button type="submit" class="primary-button save-business" :disabled="busy">
             {{ action === 'business' ? 'Wird gespeichert …' : 'Speichern und weiter' }}
           </button>
@@ -243,7 +251,24 @@ const allDone = computed(() => steps.value.every(step => step.done))
       </div>
 
       <!-- 5 FinanzOnline -->
-      <form v-else-if="selected === 'registration'" class="step-form" @submit.prevent="fiscal.confirmRegistration">
+      <div v-else-if="selected === 'registration' && status.registration" class="step-form registration-done">
+        <p class="check check--ok">
+          <CircleCheck :size="18" aria-hidden="true" /> Registrierung in FinanzOnline dokumentiert. Die Angaben sind schreibgeschützt.
+        </p>
+        <dl class="facts">
+          <div><dt>Registriert am</dt><dd class="registered-on">{{ formatIsoDate(status.registration.registeredOn) }}</dd></div>
+          <div><dt>Referenz aus FinanzOnline</dt><dd class="registration-reference">{{ status.registration.reference || 'keine angegeben' }}</dd></div>
+          <div><dt>Dokumentiert</dt><dd>{{ formatViennaDateTime(status.registration.recordedAt) }}</dd></div>
+          <div><dt>Kassen-ID</dt><dd class="mono">{{ status.registerId }}</dd></div>
+        </dl>
+        <div v-if="!steps.find(step => step.id === 'verification')?.done" class="actions">
+          <button type="button" class="primary-button to-verification" :disabled="busy" @click="choose('verification')">
+            <ScanQrCode :size="18" aria-hidden="true" /> Weiter: Startbeleg prüfen
+          </button>
+        </div>
+      </div>
+
+      <form v-else-if="selected === 'registration'" class="step-form registration-form" @submit.prevent="fiscal.confirmRegistration">
         <p class="muted">
           Melden Sie in FinanzOnline unter „Registrierkassen“ zuerst die Signaturerstellungseinheit, dann die Kasse.
           Diese Kasse übermittelt nichts selbst.
@@ -255,7 +280,7 @@ const allDone = computed(() => steps.value.every(step => step.done))
           <div><dt>Kassen-ID</dt><dd class="mono">{{ status.registerId }}</dd></div>
           <div><dt>Zertifikat-Seriennummer (hex)</dt><dd class="mono">{{ status.signer?.certificateSerial }}</dd></div>
           <div><dt>Prüfwert AES-Schlüssel</dt><dd class="mono">{{ status.aesChecksum }}</dd></div>
-          <div v-if="canReveal">
+          <div v-if="canReveal" class="key-row">
             <dt>AES-Schlüssel</dt>
             <dd>
               <span v-if="fiscal.revealedKey.value" class="mono aes-key">{{ fiscal.revealedKey.value }}</span>
@@ -295,13 +320,15 @@ const allDone = computed(() => steps.value.every(step => step.done))
       <!-- 6 Startbeleg prüfen -->
       <form v-else class="step-form verification-form" @submit.prevent="fiscal.recordVerification('start')">
         <ol class="howto">
-          <li>BMF-Belegcheck-App am Handy öffnen.</li>
+          <li>In FinanzOnline unter „Registrierkassen“ einen Authentifizierungscode für die BMF-Belegcheck-App anfordern.</li>
+          <li>BMF-Belegcheck-App am Handy öffnen und mit dem Authentifizierungscode freischalten.</li>
           <li>QR-Code des gedruckten Startbelegs <strong>{{ status.startReceipt?.receiptNumber }}</strong> scannen.</li>
           <li>Angezeigtes Ergebnis hier eintragen. Diese Kasse prüft nicht selbst online.</li>
+          <li>Prüfprotokoll (Ergebnis der App) zusammen mit dem Startbeleg aufbewahren (§ 6 Abs. 4, § 132 BAO).</li>
         </ol>
         <p v-if="status.startVerification?.result === 'failed'" class="banner banner--error inline previous-failed" role="alert">
           Letzte Prüfung am {{ formatIsoDate(status.startVerification.checkedOn) }} fehlgeschlagen: {{ status.startVerification.note }}.
-          Ursache beheben (z. B. Registrierungsdaten in FinanzOnline) und erneut prüfen.
+          Verkäufe bleiben gesperrt. Ursache klären (z. B. Registrierungsdaten in FinanzOnline) und den Startbeleg erneut prüfen.
         </p>
         <div class="result-toggle" role="radiogroup" aria-label="Ergebnis der Belegcheck-App">
           <button type="button" role="radio" class="kind-button result-ok" :aria-checked="verification.result === 'ok'" :disabled="busy" @click="verification.result = 'ok'">

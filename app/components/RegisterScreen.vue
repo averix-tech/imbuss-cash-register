@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
-import { ChefHat, Store, Clock3, History, LayoutGrid, PauseCircle, ReceiptText, StickyNote, Trash2, Wallet } from '@lucide/vue'
+import { ChefHat, Store, Clock3, History, LayoutGrid, PauseCircle, ReceiptText, ShieldAlert, StickyNote, Trash2, Wallet } from '@lucide/vue'
 import '@fontsource-variable/dm-sans'
 import { createDefaultCatalog, normalizeCatalog, type Catalog } from '../domain/catalog'
 import CatalogManager from './catalog/CatalogManager.vue'
@@ -21,7 +21,9 @@ import SettlementDialog from './register/SettlementDialog.vue'
 import PaymentDialog from './register/PaymentDialog.vue'
 import OperationsDialog from './operations/OperationsDialog.vue'
 import ReceiptDialog from './receipts/ReceiptDialog.vue'
-import type { HistorySearch, ReceiptBusiness, ReceiptMode } from './receipts/receipt'
+import { formatReceiptTime, type HistorySearch, type ReceiptBusiness, type ReceiptMode } from './receipts/receipt'
+import type { FiscalOutage } from './fiscal/types'
+import type { OperationsTab } from './operations/types'
 import SalesHistory from './register/SalesHistory.vue'
 
 const props = defineProps<{
@@ -38,14 +40,38 @@ let timer: ReturnType<typeof setInterval>
 let backupTimer: ReturnType<typeof setInterval>
 const mode = ref('Demomodus')
 const fiscalBlocked = ref(false)
+const commissioned = ref(false)
+const closed = ref(false)
+const currentTime = ref(Date.now())
 const hint = ref('Nur für Tests · Kein gültiger Kassenbeleg')
-async function updateFiscal() {
+/** Vom Backend bestätigter Signaturausfall; bleibt bei fehlgeschlagener Statusabfrage als letzter Stand stehen. */
+const fiscalOutage = ref<FiscalOutage | null>(null)
+/** Ab dieser Dauer muss der Ausfall in FinanzOnline gemeldet werden. */
+const OUTAGE_NOTICE_HOURS = 48
+const outageOverdue = computed(() => !!fiscalOutage.value
+  && currentTime.value - Date.parse(fiscalOutage.value.since) > OUTAGE_NOTICE_HOURS * 3_600_000)
+/**
+ * RKSV-Zustand zur letzten Buchung: checking bis der Status nach der Buchung
+ * geladen ist, unsigned bei Signaturausfall, unknown bei fehlgeschlagener Abfrage.
+ */
+const bookingFiscal = ref<'checking' | 'signed' | 'unsigned' | 'unknown' | null>(null)
+let fiscalToken = 0
+/** Nur die jüngste Statusantwort darf die Buchungsanzeige aktualisieren. */
+async function updateFiscal(): Promise<void> {
   const fiscal = props.storage?.operations?.fiscal
   if (!fiscal) return
+  const token = ++fiscalToken
   try {
     const status = await fiscal.status()
+    if (token !== fiscalToken) return
+    commissioned.value = !!status.startReceipt || status.mode !== 'setup'
+    closed.value = status.mode === 'closed'
+    fiscalOutage.value = status.outage
     fiscalBlocked.value = !status.outage && (!!status.due.annual || !!status.due.monthly || (!!status.startReceipt && status.mode !== 'production'))
-    if (status.outage) {
+    if (closed.value) {
+      mode.value = 'Außer Betrieb'
+      hint.value = 'Schlussbeleg und DEP unter Schicht → RKSV'
+    } else if (status.outage) {
       mode.value = 'Signaturausfall'
       hint.value = 'Ersatzkasse nutzen · Ausfall unter Schicht → RKSV prüfen'
     } else if (status.mode === 'production') {
@@ -58,12 +84,43 @@ async function updateFiscal() {
       mode.value = 'Demomodus'
       hint.value = 'Nur für Tests · Kein gültiger Kassenbeleg'
     }
+    if (bookingFiscal.value === 'checking') bookingFiscal.value = status.outage ? 'unsigned' : 'signed'
   } catch {
+    if (token !== fiscalToken) return
     fiscalBlocked.value = true
     mode.value = 'RKSV unklar'
     hint.value = 'Kassenstatus unter Schicht → RKSV prüfen'
+    if (bookingFiscal.value === 'checking') bookingFiscal.value = 'unknown'
   }
 }
+
+/**
+ * Nach jeder Buchung (Verkauf, Storno, wiederaufgenommener Verkauf) den
+ * Fiskalstatus sofort neu laden: Ein dabei erkannter Signaturausfall muss
+ * unmittelbar sichtbar werden, nicht erst im RKSV-Bereich.
+ */
+async function afterBooking(): Promise<void> {
+  if (!props.storage?.operations?.fiscal) {
+    bookingFiscal.value = null
+    return
+  }
+  bookingFiscal.value = 'checking'
+  await updateFiscal()
+}
+
+const opsTab = ref<OperationsTab>()
+const fiscalAlertLocked = computed(() => busy.value || !!modal.value || phase.value === 'saving' || phase.value === 'checking')
+function openFiscal(): void {
+  if (fiscalAlertLocked.value) return
+  error.value = ''
+  opsTab.value = 'fiscal'
+  modal.value = 'operations'
+}
+const successClass = computed(() => {
+  if (bookingFiscal.value === 'unsigned' || bookingFiscal.value === 'unknown') return 'notice--warning'
+  if (bookingFiscal.value === 'checking') return 'notice--info'
+  return 'notice--success'
+})
 const backupWarning = ref('')
 const checkingBackup = ref(false)
 
@@ -94,7 +151,7 @@ async function checkBackup() {
   }
 }
 onMounted(() => {
-  timer = setInterval(() => { time.value = clock.format() }, 1000)
+  timer = setInterval(() => { time.value = clock.format(); currentTime.value = Date.now() }, 1000)
   void recover()
   backupTimer = setInterval(() => { void checkBackup() }, 300000)
 })
@@ -157,6 +214,7 @@ function detail(problem: unknown): string {
 }
 
 function reset() {
+  bookingFiscal.value = null
   lastReceipt.value = undefined
   draft.value = createOrderDraft([])
   parked.value = undefined
@@ -281,6 +339,7 @@ function updateLine(update: LineUpdate) {
 async function run(action: (store: RegisterStorage) => Promise<void>) {
   if (busy.value) return
   busy.value = true
+  bookingFiscal.value = null
   lastReceipt.value = undefined
   success.value = error.value = ''
   try {
@@ -457,8 +516,8 @@ function reverse(payload: StornoPayload) {
       return book()
     })
     reversals.delete(payload.saleId)
-    void updateFiscal()
     closeDialog()
+    void afterBooking()
     lastReceipt.value = { saleId: result.saleId, mode: 'original', kitchen: false }
     success.value = 'Verkauf Nr. ' + payload.saleId + ' storniert · Gegenbuchung Nr. ' + result.saleId
     if (original.payments.some(p => p.method === 'card')) {
@@ -488,6 +547,7 @@ function confirmSale(request: SaleRequest, result: SaleResult, recovered: boolea
   }
   lastReceipt.value = { saleId: result.saleId, mode: recovered ? 'copy' : 'original', kitchen: !reversal }
   phase.value = recovered ? 'confirmed' : 'editing'
+  void afterBooking()
 }
 
 function pending(request: SaleRequest, message: string) {
@@ -720,6 +780,23 @@ function checkout() {
       {{ backupWarning }}
       <button :disabled="checkingBackup" @click="checkBackup">{{ checkingBackup ? 'Prüfung läuft …' : 'Sicherung prüfen' }}</button>
     </div>
+    <section v-if="fiscalOutage" class="fiscal-alert" :class="{ overdue: outageOverdue }" role="alert" aria-labelledby="fiscal-alert-title" :inert="!!modal">
+      <ShieldAlert :size="26" aria-hidden="true" />
+      <div>
+        <h2 id="fiscal-alert-title">Sicherheitseinrichtung ausgefallen</h2>
+        <p>
+          Seit {{ formatReceiptTime(fiscalOutage.since) }} · {{ fiscalOutage.unsignedReceipts }} {{ fiscalOutage.unsignedReceipts === 1 ? 'Beleg' : 'Belege' }} ohne Signatur.
+          Wenn möglich auf die Ersatzkasse wechseln. Sonst tragen alle Belege den Hinweis „Sicherheitseinrichtung ausgefallen“.
+        </p>
+        <p class="fiscal-alert-report">
+          {{ outageOverdue
+            ? 'Ausfall dauert über 48 Stunden: jetzt ohne unnötigen Aufschub in FinanzOnline melden.'
+            : 'Dauert der Ausfall über 48 Stunden, ist er in FinanzOnline zu melden.' }}
+          Nach der Behebung unter Schicht → RKSV wiederherstellen (Sammelbeleg).
+        </p>
+      </div>
+      <button type="button" class="fiscal-alert-open" :disabled="fiscalAlertLocked" @click="openFiscal">Ausfall &amp; Wiederherstellung</button>
+    </section>
     <div v-if="phase === 'checking'" class="storage-screen" role="status">Buchungsstatus wird geprüft …</div>
     <div v-else-if="phase === 'blocked'" class="storage-screen">
       <section role="alertdialog" aria-modal="true" aria-labelledby="problem" aria-describedby="hint">
@@ -756,7 +833,12 @@ function checkout() {
             Ersatzartikel wählen. Notiz und Rabatt ({{ formatEuro(draft.discountCents) }}) bleiben erhalten.
             „Leeren“ verlässt die Parkbestellung.
           </p>
-          <p v-if="success" class="notice notice--success" role="status">{{ success }}</p>
+          <p v-if="success" class="notice sale-notice" :class="successClass" role="status">
+            {{ success }}
+            <strong v-if="bookingFiscal === 'checking'" class="sale-fiscal"> · RKSV-Status wird geprüft …</strong>
+            <strong v-else-if="bookingFiscal === 'unsigned'" class="sale-fiscal"> · Beleg ohne Signatur – Sicherheitseinrichtung ausgefallen</strong>
+            <strong v-else-if="bookingFiscal === 'unknown'" class="sale-fiscal"> · RKSV-Status nicht bestätigt. Bitte unter Schicht → RKSV prüfen.</strong>
+          </p>
           <div v-if="success && lastReceipt && storage?.getReceipt" class="receipt-tools">
             <button type="button" class="options" :disabled="busy || !!modal" @click="showReceipt(lastReceipt)">
               <ReceiptText :size="18" /> {{ lastReceipt.mode === 'copy' ? 'Kopie' : 'Beleg' }}
@@ -785,6 +867,7 @@ function checkout() {
             <Wallet :size="26" />
             <span v-if="phase === 'confirmed'">Neue Bestellung</span>
             <span v-else-if="phase === 'pending'">Verkauf fortsetzen</span>
+            <span v-else-if="closed">RKSV-Archiv öffnen</span>
             <span v-else-if="phase === 'editing' && storage?.operations && !shiftOpen">Schicht eröffnen</span>
             <span v-else>{{ phase === 'saving' ? 'Wird gespeichert …' : 'Kassieren' }}</span>
           </button>
@@ -795,7 +878,7 @@ function checkout() {
       <ProductGrid
         :products="catalog.products"
         :categories="catalog.categories"
-        :disabled="locked || tapGuard === 'sale'"
+        :disabled="closed || locked || tapGuard === 'sale'"
         @select="product => edit(() => addProduct(draft.lines, product))"
       />
     </main>
@@ -820,11 +903,11 @@ function checkout() {
     <SettlementDialog v-if="modal === 'settlement' && reservation" :request="reservation" :recovered="recovered"
       :busy="busy || phase === 'saving'" :card-confirmed="cardConfirmed"
       @card="confirmCard" @release="release" @settle="settle" />
-    <OperationsDialog v-if="modal === 'operations' && storage?.operations" :storage="storage.operations" :initial-tab="fiscalBlocked ? 'fiscal' : undefined"
-      @shift-state="shiftOpen = $event" @changed="checkBackup(); updateFiscal()" @close="closeDialog(); updateFiscal()" />
+    <OperationsDialog v-if="modal === 'operations' && storage?.operations" :storage="storage.operations" :initial-tab="opsTab ?? (fiscalBlocked ? 'fiscal' : undefined)"
+      @shift-state="shiftOpen = $event" @changed="checkBackup(); updateFiscal()" @close="opsTab = undefined; closeDialog(); updateFiscal()" />
     <ReceiptDialog v-if="preview" :sale="preview.sale" :business="preview.sale.business" :mode="preview.mode"
       @printed="markPrinted" @close="closeReceipt" />
-    <SalesHistory v-if="modal === 'history'" :key="cursors.length" :sales="sales" :busy="busy" :error="error"
+    <SalesHistory v-if="modal === 'history'" :commissioned="commissioned" :closed="closed" :key="cursors.length" :sales="sales" :busy="busy" :error="error"
       :shift-closed="!!storage?.operations && !shiftOpen"
       :search-number="historyQuery.number" :search-date="historyQuery.date" @search="showHistory([], $event)" @receipt="showReceipt"
       :has-more="hasMore" :has-previous="!!cursors.length" @next-page="nextPage"
@@ -877,6 +960,31 @@ body { margin: 0; }
 .catalog-recovery p { margin-bottom: 16px; }
 .backup-warning { display: flex; gap: 12px; align-items: center; justify-content: center; background: #fff1d6; color: #784309; }
 .backup-warning button { min-height: 44px; font-weight: 700; background: none; text-decoration: underline; border: 0; }
+.fiscal-alert {
+  display: flex;
+  align-items: center;
+  gap: 14px;
+  padding: 10px var(--spacing);
+  border-bottom: 3px solid #b42318;
+  background: #ffebeb;
+  color: #7a1711;
+}
+.fiscal-alert > svg { flex: none; color: #b42318; }
+.fiscal-alert > div { flex: 1 1 auto; min-width: 0; }
+.fiscal-alert h2 { font-size: 1.15rem !important; color: #7a1711; }
+.fiscal-alert p { margin: 2px 0 0; font-size: .92rem; font-weight: 600; line-height: 1.35; }
+.fiscal-alert.overdue .fiscal-alert-report { font-weight: 800; }
+.fiscal-alert-open {
+  flex: none;
+  min-height: 52px;
+  padding: 0 16px;
+  border: 0;
+  border-radius: 12px;
+  background: #b42318;
+  color: white !important;
+  font-weight: 800 !important;
+}
+
 .tap-shield { position: fixed; inset: 0; z-index: 99; touch-action: none; }
 .storage-screen {
   display: grid;
@@ -1036,6 +1144,8 @@ p.notice {
 }
 .notice--success { background: #e1f7ee; color: #106449; }
 .notice--error { background: #ffebeb; color: #942627; }
+.notice--warning { background: #fff1d6; color: #7a4100; }
+.notice--info { background: #e8f1ff; color: #164eb2; }
 .total-row {
   flex-wrap: wrap;
   justify-content: space-between;

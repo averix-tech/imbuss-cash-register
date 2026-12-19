@@ -253,6 +253,9 @@ fn maintain_at(register: &Register, dir: &Path, now: SystemTime) -> Result<Statu
 }
 
 #[cfg(test)]
+mod fiscal_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
     #[test]

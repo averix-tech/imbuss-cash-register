@@ -255,7 +255,9 @@ fn fiscal(
     let result = register.fiscal(&data_dir(&app)?, request)?;
     if status {
         if let Some(window) = app.get_webview_window("main") {
-            let mode = if !result["outage"].is_null() {
+            let mode = if result["mode"] == "closed" {
+                "Außer Betrieb"
+            } else if !result["outage"].is_null() {
                 "Signaturausfall"
             } else if result["mode"] == "production" {
                 "RKSV aktiv"
@@ -343,6 +345,23 @@ fn storage_ready(app: &tauri::App) -> bool {
     }
 }
 
+#[cfg(all(test, target_os = "linux"))]
+#[test]
+#[ignore = "tests/desktop/fiscal-flow.sh mit isoliertem XDG und WebView"]
+fn fiscal_desktop() {
+    let root = std::path::PathBuf::from(std::env::var("RKSV_DESKTOP_TMP").unwrap());
+    assert!(
+        root.starts_with("/tmp")
+            && root
+                .file_name()
+                .unwrap()
+                .to_string_lossy()
+                .starts_with("imbuss-fiscal-test-")
+    );
+    assert!(!root.join("data").join("at.imbuss-bude.kasse").exists());
+    main()
+}
+
 fn main() {
     // SAFETY: Vor Start der Threads ausschließlich die Systemaktion SIG_IGN setzen.
     // Dadurch wird das Dateigrößenlimit als Schreibfehler an SQLite gemeldet.
@@ -350,9 +369,21 @@ fn main() {
     unsafe {
         libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
     }
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    #[cfg(all(test, target_os = "linux"))]
+    let builder = builder.any_thread();
+    builder
         .manage(Register::default())
         .setup(|app| {
+            #[cfg(all(test, target_os = "linux"))]
+            let root = {
+                let root = std::path::PathBuf::from(std::env::var("RKSV_DESKTOP_TMP").unwrap());
+                assert_eq!(
+                    app.path().app_local_data_dir()?,
+                    root.join("data/at.imbuss-bude.kasse")
+                );
+                root
+            };
             #[cfg(target_os = "linux")]
             if !storage_ready(app) {
                 app.handle().exit(1);
@@ -362,6 +393,36 @@ fn main() {
                 tauri::WebviewWindowBuilder::from_config(app, &app.config().app.windows[0])?;
             #[cfg(target_os = "windows")]
             let window = window.data_directory(app.path().app_cache_dir()?.join("webview"));
+            #[cfg(all(test, target_os = "linux"))]
+            let window = window
+                .maximized(false)
+                .inner_size(940.0, 640.0)
+                .initialization_script(include_str!("../../tests/desktop/fiscal-flow.js"))
+                .on_document_title_changed(move |window, title| {
+                    if title == "RKSV-VORSCHAU" && std::env::var_os("RKSV_SCREENSHOT").is_some() {
+                        let file = std::env::temp_dir().join(format!(
+                            "imbuss-schlussbeleg-{}-{}.png",
+                            std::process::id(),
+                            jiff::Timestamp::now().as_nanosecond()
+                        ));
+                        if std::process::Command::new("scrot")
+                            .arg("-z")
+                            .arg(&file)
+                            .status()
+                            .is_ok_and(|s| s.success())
+                        {
+                            println!("Vorschau {}", file.display());
+                        }
+                    }
+                    if title.starts_with("RKSV-TEST-") {
+                        println!("{title}");
+                        let passed = title == "RKSV-TEST-OK";
+                        if passed {
+                            std::fs::write(root.join("passed"), "ok").unwrap()
+                        }
+                        window.app_handle().exit(i32::from(!passed));
+                    }
+                });
             window.build()?;
             Ok(())
         })

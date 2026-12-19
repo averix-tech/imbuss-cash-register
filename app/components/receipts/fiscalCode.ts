@@ -17,8 +17,8 @@ export const STORNO_MARKER = 'U1RP'
 export const TRAINING_MARKER = 'VFJB'
 
 /** Belegarten mit Betrag 0, die nicht aus einem Verkauf entstehen. */
-export const SPECIAL_KINDS: readonly FiscalReceiptKind[] = ['start', 'zero', 'monthly', 'annual', 'recovery', 'training']
-const ZERO_KINDS: readonly FiscalReceiptKind[] = ['start', 'zero', 'monthly', 'annual', 'recovery']
+export const SPECIAL_KINDS: readonly FiscalReceiptKind[] = ['start', 'zero', 'monthly', 'annual', 'closing', 'recovery', 'training']
+const ZERO_KINDS: readonly FiscalReceiptKind[] = ['start', 'zero', 'monthly', 'annual', 'closing', 'recovery']
 
 export const FISCAL_KIND_LABELS: Record<FiscalReceiptKind, string> = {
   sale: 'Beleg',
@@ -28,6 +28,7 @@ export const FISCAL_KIND_LABELS: Record<FiscalReceiptKind, string> = {
   zero: 'Nullbeleg',
   monthly: 'Monatsbeleg',
   annual: 'Jahresbeleg',
+  closing: 'Schlussbeleg',
   recovery: 'Sammelbeleg',
 }
 

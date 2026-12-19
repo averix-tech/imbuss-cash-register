@@ -12,7 +12,7 @@ export type ReceiptBusiness = {
  * Belegart eines RKSV-Belegs. start, zero, monthly, annual und recovery
  * (Sammelbeleg nach Signaturausfall) sind Nullbelege mit Betrag 0.
  */
-export type FiscalReceiptKind = 'sale' | 'reversal' | 'training' | 'start' | 'zero' | 'monthly' | 'annual' | 'recovery'
+export type FiscalReceiptKind = 'sale' | 'reversal' | 'training' | 'start' | 'zero' | 'monthly' | 'annual' | 'recovery' | 'closing'
 
 /**
  * Vom Backend signiert gespeicherter Fiskalbeleg. qrPayload ist der vollständige
@@ -20,6 +20,8 @@ export type FiscalReceiptKind = 'sale' | 'reversal' | 'training' | 'start' | 'ze
  * QR-Code gedruckt.
  */
 export type FiscalReceipt = {
+  period?: string | null
+  replaces?: string | null
   kind: FiscalReceiptKind
   /** Fiskalische Belegnummer. */
   receiptId: string
