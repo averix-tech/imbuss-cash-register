@@ -2,7 +2,7 @@
 
 Deutschsprachige Offline-Demokasse für einen österreichischen Imbissstand.
 Alle Verkäufe sind Testbuchungen. Die App erzeugt keine gültigen Kassenbelege.
-Parkbestellungen und Verkäufe liegen lokal in SQLite. Noch nicht geparkte
+Sortiment, Kassentasten, Parkbestellungen und Verkäufe liegen lokal in SQLite. Noch nicht geparkte
 Entwürfe bleiben bis zum Kassieren im Arbeitsspeicher. Die Steuersätze
 des Demokatalogs sind Beispielwerte.
 
@@ -34,6 +34,39 @@ Die Befehle gelten für Linux. Der Build bettet die statische Oberfläche samt
 Schrift und Illustrationen ein. Die fertige App benötigt weder Node.js noch einen
 laufenden Server. Sie verwendet die WebView des Systems. Installationspakete
 sind in dieser Phase deaktiviert.
+
+## Sortiment und Kassentasten
+
+1. In der Desktop-App „Sortiment“ öffnen. Nach einem Neustart mit bestätigtem
+   Verkauf zuerst „Neue Bestellung“ wählen.
+2. Links eine Warengruppe wählen oder mit „+ Warengruppe“ anlegen. Den Namen
+   darunter eingeben und die Reihenfolge mit den Pfeilen ändern.
+3. In der Mitte „+ Artikel“ antippen und rechts Namen, Bruttopreis und USt
+   prüfen. Der Vorschlag entspricht dem einheitlichen Satz der Gruppe,
+   sonst 20 %. „USt-Satz mit Extras“ gilt für die ganze Position, sobald
+   mindestens ein Extra gewählt ist, auch bei kostenlosem Extra.
+4. Zum Beispiel „Grillteller“ mit 8,90 € anlegen, die Taste „Grillmix“ nennen,
+   Violett wählen und unter „+ Extra“ Mais mit 1,10 € Aufpreis hinzufügen.
+   Die Pfeile neben dem Artikel verschieben die Taste innerhalb der Gruppe.
+   Das Augensymbol blendet die Taste aus oder wieder ein.
+5. „Speichern“ übernimmt alle Änderungen zusammen. Die neue Taste lässt
+   sich sofort antippen. Am Stift der Bestellposition Mais wählen und
+   übernehmen. Die Summe beträgt 10,00 €.
+6. „Archivieren“ nimmt einen Artikel aus dem Verkauf. Unter „Archiv“ kann
+   er wiederhergestellt werden. Auch archivierte Artikel belegen ihre Gruppe.
+   Nur leere Gruppen lassen sich löschen.
+
+Vor Änderungen an Artikeln einer offenen Bestellung diese zuerst parken oder
+kassieren. Bei abweichenden Konditionen bleiben in einer Parkbestellung
+Name, Preis, gewählte Extras und USt erhalten. Die Menge kann sinken. Für
+weitere Stücke die aktuelle Kassentaste verwenden. Gebuchte Verkäufe und
+Zahlungen bleiben unverändert.
+
+Der erste Start übernimmt das Demosortiment aus `app/domain/products.json`.
+Ab dann lädt die Desktop-App den gespeicherten Stand aus `demo.sqlite3`.
+Die Kasse prüft beim Speichern die Versionsnummer des Sortiments. Änderungen
+während einer offenen Zahlung sind gesperrt. Die Browservorschau hat keinen
+Zugriff auf den lokalen Kassenspeicher.
 
 ## Probelauf
 
@@ -113,7 +146,7 @@ gespeicherten Verkäufen ab.
 
 ## Aufbau und Prüfungen
 
-- `app/components/` enthält die Touch-Oberfläche, `app/domain/` die Berechnung in Cent und den gemeinsamen Demokatalog.
+- `app/components/` enthält die Touch-Oberfläche, `app/domain/` die Berechnung in Cent und die Katalogprüfung. Die Verwaltung liegt in `app/components/catalog/`.
 - `src-tauri/src/` prüft Artikel und Preise, berechnet Summen erneut und speichert Verkauf und Positionen in einer SQLite-Transaktion. Ein unveränderter Wiederholungsversuch verwendet dieselbe Buchungs-ID.
 - `tests/` prüft Rechenregeln und Bedienabläufe. Die Rust-Tests arbeiten mit eigenen temporären Datenbanken. Der [Desktop-Test](tests/desktop/README.md) prüft den vollständigen Verkaufsweg und Prozessabbrüche.
 

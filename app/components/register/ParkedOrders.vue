@@ -13,6 +13,8 @@ import { trimVisibleText } from '../../domain/visibleText'
 const props = defineProps<{
   draft: OrderDraft
   currentName?: string
+  currentId?: string
+  modified?: boolean
   orders: readonly ParkedOrder[]
   disabled?: boolean
   busy?: boolean
@@ -34,7 +36,8 @@ const pendingDiscard = ref<ParkedOrder | null>(null)
 const discardSubmitted = ref(false)
 
 const locked = computed(() => props.disabled === true || props.busy === true)
-const discardLocked = computed(() => locked.value || discardSubmitted.value)
+const hasUnsavedChanges = computed(() => props.modified && pendingDiscard.value?.id === props.currentId)
+const discardLocked = computed(() => locked.value || discardSubmitted.value || hasUnsavedChanges.value)
 const hasOpenOrder = computed(() => props.draft.lines.length > 0)
 const currentItemCount = computed(() => props.draft.lines.reduce((sum, line) => sum + line.quantity, 0))
 
@@ -307,7 +310,10 @@ onUnmounted(() => {
           <Trash2 :size="22" aria-hidden="true" />
           <h3 id="parked-discard-title">Unbezahlte Parkbestellung löschen?</h3>
         </div>
-        <p id="parked-discard-hint" class="discard-hint">
+        <p v-if="hasUnsavedChanges" id="parked-discard-hint" class="discard-hint">
+          Die geöffnete Bestellung enthält ungespeicherte Änderungen. Bitte zuerst aktualisieren oder kassieren.
+        </p>
+        <p v-else id="parked-discard-hint" class="discard-hint">
           Die Bestellung „{{ pendingDiscard.name }}“ über
           {{ formatEuro(calculateOrderSummary(pendingDiscard).totalCents) }} wird endgültig gelöscht.
           Das kann nicht rückgängig gemacht werden.

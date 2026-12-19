@@ -11,9 +11,8 @@ from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 
 import gi
-gi.require_version("GdkPixbuf", "2.0")
 gi.require_version("Gtk", "3.0")
-from gi.repository import GdkPixbuf, Gtk, Gdk
+from gi.repository import Gtk, Gdk
 
 ROOT = Path(__file__).resolve().parents[2]
 BINARY = ROOT / "src-tauri/target/release/imbuss-bude"
@@ -25,6 +24,19 @@ ACTIVE = bytes.fromhex("175cd3")
 DISABLED = bytes.fromhex("dce7f6")
 SUCCESS = bytes.fromhex("e1f7ee")
 PENDING = bytes.fromhex("ffebeb")
+WARNING = bytes.fromhex("fff1d6")
+# Die Uhr oben rechts ändert sich minütlich und zählt nicht als Bedienwirkung.
+CLOCK_X, CLOCK_HEIGHT = 900, 64
+# Obergrenze für das Erscheinen eines erwarteten Zustands. Es wird nie
+# pauschal gewartet, sondern bis zum sichtbaren bzw. gespeicherten Ergebnis.
+TIMEOUT = 20
+STEP = ["Start"]
+APP = []
+
+
+def step(name):
+    """Merkt den aktuellen Testschritt für die Fehlerdiagnose."""
+    STEP[0] = name
 
 
 def xdo(*args):
@@ -38,20 +50,38 @@ def launch(home, limited=False):
     command = ["prlimit", "--fsize=1:1", BINARY] if limited else [BINARY]
     with (tmp / "app.log").open("wb") as log:
         proc = subprocess.Popen(command, env=env, stdout=log, stderr=log, start_new_session=True)
+        APP.append(proc)
         try:
             yield proc
         except Exception:
             with tempfile.NamedTemporaryFile(suffix=".png", prefix="desktop-error-", delete=False) as image:
-                subprocess.run(["scrot", "-oz", image.name])
+                subprocess.run(["scrot", "-oz", image.name], timeout=10)
+                print(f"Fehlgeschlagener Schritt: {STEP[0]}", flush=True)
                 print("Letzter Bildschirm:", image.name, flush=True)
+                for name in ("demo.sqlite3", "checkout.sqlite3"):
+                    print(f"{name}:", database_state(home / APP_ID / name), flush=True)
             raise
         finally:
+            APP.remove(proc)
             with suppress(ProcessLookupError):
                 os.killpg(proc.pid, signal.SIGKILL)
             proc.wait(timeout=5)
 
 
-def wait_for(proc, condition, message, timeout=15):
+def database_state(path):
+    """Kurzer, schreibgeschützter Datenstand für die Fehlermeldung."""
+    if not path.exists():
+        return "fehlt"
+    try:
+        with closing(sqlite3.connect(f"file:{path}?mode=ro", uri=True, timeout=1)) as conn:
+            tables = [row[0] for row in conn.execute(
+                "SELECT name FROM sqlite_master WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name")]
+            return {table: conn.execute(f'SELECT COUNT(*) FROM "{table}"').fetchone()[0] for table in tables}
+    except sqlite3.Error as err:
+        return f"nicht lesbar: {err}"
+
+
+def wait_for(proc, condition, message, timeout=TIMEOUT):
     end = time.monotonic() + timeout
     while time.monotonic() < end and proc.poll() is None:
         if condition():
@@ -61,15 +91,38 @@ def wait_for(proc, condition, message, timeout=15):
 
 
 def screen():
-    path = tmp / "current.png"
-    subprocess.run(["scrot", "-oz", path], check=True, timeout=5)
-    pixbuf = GdkPixbuf.Pixbuf.new_from_file(str(path))
-    assert pixbuf.get_n_channels() == 3
+    # Direkt aus dem X-Server lesen: deutlich schneller als scrot mit PNG,
+    # damit Ruhe- und Wirkungsprüfungen kurze Zustände nicht verpassen.
+    while Gtk.events_pending():
+        Gtk.main_iteration_do(False)
+    pixbuf = Gdk.pixbuf_get_from_window(Gdk.get_default_root_window(), 0, 0, 1024, 768)
+    assert pixbuf is not None and pixbuf.get_n_channels() == 3 and pixbuf.get_rowstride() == 1024 * 3
     return pixbuf.get_pixels()
 
 
 def wait_screen(proc, condition, description):
     wait_for(proc, lambda: condition(screen()), description)
+
+
+def frame():
+    rgb = bytearray(screen())
+    blank = bytes((1024 - CLOCK_X) * 3)
+    for y in range(CLOCK_HEIGHT):
+        rgb[(1024*y+CLOCK_X)*3:(1024*y+1024)*3] = blank
+    return bytes(rgb)
+
+
+def quiet(proc):
+    """Wartet, bis drei aufeinanderfolgende Bilder gleich sind (keine laufende
+    Darstellung, Übergang oder Antwort mehr), und liefert dieses Bild."""
+    state = {"frame": None, "same": 0}
+    def stable():
+        current = frame()
+        state["same"] = state["same"] + 1 if current == state["frame"] else 0
+        state["frame"] = current
+        return state["same"] >= 2
+    wait_for(proc, stable, f"Oberfläche kommt nicht zur Ruhe ({STEP[0]})")
+    return state["frame"]
 
 
 def main_window(proc):
@@ -90,6 +143,7 @@ def click(x, y, repeat=1):
 
 
 def startup_errors():
+    step("Speicherfehler beim Start")
     for path, limit in [("/sys", False), (tmp / "tiny", True)]:
         with launch(path, limit):
             xdo("search", "--sync", "--onlyvisible", "--name", "Imbuss-bude – Speicherfehler")
@@ -130,7 +184,7 @@ def expect_rows(proc, conn, sql, expected):
     def matches():
         return conn.execute(sql).fetchall() == expected
     try:
-        wait_for(proc, matches, sql, 6)
+        wait_for(proc, matches, sql)
     except RuntimeError as err:
         raise AssertionError(f"{sql}: erwartet {expected!r}, gelesen {conn.execute(sql).fetchall()!r}") from err
 
@@ -149,33 +203,91 @@ def button_y(proc, x, low, high, color=ACTIVE):
     return result[-1]
 
 
-def tap(x, y):
+def region(rgb, x, y):
+    rows = range(max(0, y - 8), min(768, y + 9))
+    return b"".join(rgb[(1024*row+max(0, x-20))*3:(1024*row+min(1024, x+21))*3] for row in rows)
+
+
+def hover_ready(proc, x, y):
+    """Prüft, dass unter (x, y) ein aktiver Knopf direkt erreichbar ist.
+
+    Aktive Knöpfe werden beim Überfahren leicht abgedunkelt. Die nach einem
+    Verkauf kurz eingeblendete, unsichtbare Tippsperre und deaktivierte oder
+    noch nicht dargestellte Knöpfe zeigen diese Rückmeldung nicht."""
+    def ready():
+        xdo("mousemove", 500, 20)
+        away = region(quiet(proc), x, y)
+        xdo("mousemove", x, y)
+        end = time.monotonic() + .6
+        while time.monotonic() < end:
+            if region(frame(), x, y) != away:
+                return True
+            time.sleep(.03)
+        return False
+    wait_for(proc, ready, f"Knopf bei {x},{y} nicht bedienbar ({STEP[0]})")
+
+
+def tap(x, y, effect=True, ready=False):
+    """Tippt erst auf eine ruhende Oberfläche und wartet danach auf eine
+    bleibende sichtbare Wirkung. Kein Tipp wird blind wiederholt."""
+    proc = APP[-1]
+    if ready:
+        hover_ready(proc, x, y)
+    before = quiet(proc)
     click(x, y)
-    time.sleep(0.15)
+    if effect:
+        wait_for(proc, lambda: quiet(proc) != before, f"Tipp auf {x},{y} ohne sichtbare Wirkung ({STEP[0]})")
+
+
+def key(name, effect=True):
+    proc = APP[-1]
+    before = quiet(proc)
+    xdo("key", name)
+    if effect:
+        wait_for(proc, lambda: frame() != before, f"Taste {name} ohne sichtbare Wirkung ({STEP[0]})")
+
+
+def field_text(clipboard):
+    """Kopiert den Inhalt des fokussierten Felds in die isolierte
+    Xvfb-Zwischenablage. Kopieren verändert die Eingabe nicht."""
+    sentinel = "\u2063kein-inhalt\u2063"
+    clipboard.set_text(sentinel, -1)
+    xdo("key", "--delay", 60, "ctrl+a", "ctrl+c")
+    end = time.monotonic() + 3
+    while time.monotonic() < end:
+        while Gtk.events_pending():
+            Gtk.main_iteration_do(False)
+        text = clipboard.wait_for_text()
+        if text != sentinel:
+            return text
+        time.sleep(.05)
+    return None
 
 
 def enter(proc, x, y, value):
     # Nur die isolierte Xvfb-Zwischenablage verwenden. Vor dem Abschicken
-    # die gesamte Eingabe aus dem fokussierten Feld zurücklesen.
+    # die gesamte Eingabe aus dem fokussierten Feld zurücklesen. Unter Last
+    # verarbeitet der WebView Tastendrücke deutlich nach xdotool; deshalb bis
+    # zum vollständigen Text nachlesen und nur bei falschem Inhalt neu tippen.
     clipboard = Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)
     actual = None
-    for _ in range(4):
-        tap(x, y)
-        assert xdo("getwindowfocus") in xdo("search", "--onlyvisible", "--name", "Imbuss-bude.*Demomodus").splitlines()
+    for _ in range(2):
+        tap(x, y, effect=False)
+        window = xdo("search", "--onlyvisible", "--name", "Imbuss-bude.*Demomodus").splitlines()
+        assert xdo("getwindowfocus") in window, "Kassenfenster hat keinen Tastaturfokus"
         xdo("key", "ctrl+a")
         xdo("type", "--delay", 75, value)
-        clipboard.set_text("...", -1)
-        xdo("key", "--delay", 60, "ctrl+a", "ctrl+c")
-        for _ in range(12):
-            while Gtk.events_pending():
-                Gtk.main_iteration_do(False)
-            actual = clipboard.wait_for_text()
+        end = time.monotonic() + TIMEOUT
+        while time.monotonic() < end and proc.poll() is None:
+            quiet(proc)
+            actual = field_text(clipboard)
             if actual == value:
                 xdo("key", "End")
                 return
-            time.sleep(.04)
-        assert proc.poll() is None
-    raise AssertionError(f"Feld {x},{y}: erwartet {value!r}, gelesen {actual!r}")
+            if actual is not None and not value.startswith(actual):
+                break
+        assert proc.poll() is None, "Kasse wurde während der Eingabe beendet"
+    raise AssertionError(f"Feld {x},{y}: erwartet {value!r}, gelesen {actual!r} ({STEP[0]})")
 
 
 def settlement_ready(proc):
@@ -198,29 +310,36 @@ def reserve(proc, home, method, amount):
             assert all(not p["confirmed"] for p in payments), payments
             assert [(p["method"], p["amountCents"]) for p in payments if p["method"] == method] == [(method, amount)], payments
             return True
-        wait_for(proc, ready, "Reservierung fehlt", 4)
+        wait_for(proc, ready, "Reservierung fehlt")
     settlement_ready(proc)
 
 
 def confirm_card(proc, home, y):
+    # Vor dem Kartenhäkchen muss „Zahlung klären“ auf Berührung reagieren.
+    hover_ready(proc, 340, 590 if y < 400 else 530)
     tap(294, y)
     with closing(sqlite3.connect(home / APP_ID / "checkout.sqlite3")) as journal:
         expect_rows(proc, journal, "SELECT card_confirmed FROM reservation", [(1,)])
+    # Das Journal ist vor der IPC-Antwort geschrieben. Erst der wieder aktive
+    # Buchungsknopf zeigt, dass der Dialog nicht mehr beschäftigt ist und
+    # Eingaben wie Escape annimmt.
+    button_y(proc, 744, 470, 730)
 
 
 def settle(proc, twice=False):
     settlement_ready(proc)
     y = button_y(proc, 744, 470, 730)
     if twice:
+        hover_ready(proc, 719, y-7)
         xdo("mousemove", 719, y-7, "mousedown", 1, "mouseup", 1, "sleep", "0.09",
             "mousemove", 726, y-3, "click", 1, "mousemove", 500, 20)
         time.sleep(.5)
     else:
-        tap(679, y)
+        tap(679, y, ready=True)
 
 
 def cash_payment(proc, home, amount):
-    tap(190, 680)
+    tap(190, 680, ready=True)
     wait_screen(proc, lambda rgb: rgb.count(FOOD) < 1000, "Zahlungsdialog fehlt")
     tap(160, 452)
     reserve(proc, home, "cash", amount)
@@ -229,11 +348,13 @@ def cash_payment(proc, home, amount):
 def double_tap():
     home = tmp / "normal"
     items = [("kaesekrainer", 2), ("bosna", 1), ("radler", 1)]
+    step("Doppeltipp: Bestellung aufnehmen")
     with launch(home) as proc:
         main_window(proc)
         for i, (x, y) in enumerate([(480, 160), (690, 160), (905, 530), (137, 215)], 1):
             click(x, y)
             wait_screen(proc, lambda rgb: rgb.count(PLUS) > 1400 * i, f"Bestellschritt {i} fehlt")
+        step("Doppeltipp: Barzahlung vorbereiten und buchen")
         cash_payment(proc, home, 1710)
         settle(proc, twice=True)
         with closing(sqlite3.connect(home / APP_ID / "demo.sqlite3")) as conn:
@@ -242,6 +363,7 @@ def double_tap():
                     and rgb.count(DISABLED) > 10000 and rgb.count(ACTIVE) < 1000,
                     "Bestellung nicht sichtbar geleert oder Verkauf nicht bestätigt")
         before = snapshot(home, items)
+    step("Doppeltipp: Neustart")
     with launch(home) as proc:
         main_window(proc)
         wait_screen(proc, lambda rgb: rgb.count(SUCCESS) > 3000, "Letzter Verkauf fehlt")
@@ -251,10 +373,85 @@ def double_tap():
     print("Doppeltipp, Bestellungsleerung und Neustart geprüft. Ein Verkauf über 1.710 Cent.")
 
 
+def catalog_and_archive():
+    home = tmp / "catalog"
+    db = home / APP_ID / "demo.sqlite3"
+    step("Sortiment: Artikel mit eigener Taste, Extra und USt")
+    with launch(home) as proc:
+        main_window(proc)
+        tap(496, 32)
+        tap(485, 121)
+        enter(proc, 680, 294, "Grillteller")
+        enter(proc, 700, 378, "8,90")
+        enter(proc, 846, 378, "Grillmix")
+        tap(926, 711)  # Violett
+        tap(958, 540)  # 20 % mit Extras
+        xdo("mousemove", 865, 626, "click", "--repeat", 5, 5)
+        tap(945, 673)
+        enter(proc, 668, 725, "Mais")
+        enter(proc, 809, 726, "1,10")
+        tap(482, 553)  # eine Position nach oben
+        tap(437, 239)  # Bosna ausblenden
+        tap(945, 33)
+        with closing(sqlite3.connect(db)) as conn:
+            expect_rows(proc, conn, """SELECT name,unit_price_cents,button_color,position,
+                vat_permille,vat_permille_with_extras FROM catalog_products WHERE button_label='Grillmix'""",
+                [("Grillteller", 890, "violet", 5, 100, 200)])
+            expect_rows(proc, conn, "SELECT visible FROM catalog_products WHERE name='Bosna'", [(0,)])
+        step("Sortiment: Sofortverkauf und Parken")
+        for park in [False, True]:
+            tap(702, 276, ready=True)
+            tap(284, 214)
+            tap(331, 310)
+            tap(703, 630)
+            if park:
+                tap(677, 33)
+                enter(proc, 325, 343, "Otto")
+                tap(753, 346)
+                with closing(sqlite3.connect(db)) as conn:
+                    expect_rows(proc, conn, "SELECT name FROM parked_orders", [("Otto",)])
+            else:
+                cash_payment(proc, home, 1000)
+                settle(proc)
+                with closing(sqlite3.connect(db)) as conn:
+                    expect_rows(proc, conn, "SELECT total_cents FROM sales", [(1000,)])
+    step("Sortiment: nach Neustart Preis ändern und archivieren")
+    with launch(home) as proc:
+        main_window(proc)
+        tap(185, 680)
+        wait_screen(proc, lambda rgb: rgb.count(bytes.fromhex("ece7ff")) > 10000, "Violette Taste fehlt")
+        tap(486, 33)
+        tap(335, 490)
+        enter(proc, 696, 378, "12,50")
+        tap(898, 123)
+        tap(945, 33)
+        with closing(sqlite3.connect(db)) as conn:
+            expect_rows(proc, conn, "SELECT unit_price_cents,archived FROM catalog_products WHERE button_label='Grillmix'",
+                        [(1250, 1)])
+    step("Sortiment: archivierte Parkposition zum Originalpreis kassieren")
+    with launch(home) as proc, closing(sqlite3.connect(db)) as conn:
+        main_window(proc)
+        tap(185, 680)
+        tap(663, 36, ready=True)
+        tap(616, button_y(proc, 536, 365, 510, bytes.fromhex("edf4ff")))
+        cash_payment(proc, home, 1000)
+        settle(proc)
+        expect_rows(proc, conn, "SELECT sale_id,method,amount_cents FROM payments ORDER BY id",
+                    [(1, "cash", 1000), (2, "cash", 1000)])
+        expect_rows(proc, conn, "SELECT name,unit_price_cents,vat_permille,line_total_cents FROM sale_lines",
+                    [("Grillteller", 890, 200, 1000)] * 2)
+        for (extras,) in conn.execute("SELECT extras_json FROM sale_lines"):
+            extra, = json.loads(extras)
+            assert (extra["name"], extra["priceCents"]) == ("Mais", 110)
+        assert not conn.execute("SELECT 1 FROM parked_orders").fetchall()
+    print("Sortiment, eigene Taste, Sofortverkauf, Archiv und Parkbestellung nach Neustart geprüft.")
+
+
 def parked_split_and_reversal():
     home = tmp / "parked"
     db = home / APP_ID / "demo.sqlite3"
 
+    step("Parken: erste Bestellung mit Extra, Notiz und Rabatt")
     with launch(home) as proc:
         main_window(proc)
         tap(480, 160)  # Käsekrainer
@@ -268,30 +465,34 @@ def parked_split_and_reversal():
         tap(510, 405)
         tap(353, 451)  # 10 %
         tap(682, 704)
-        tap(668, 31)
+        step("Parken: Name Anton")
+        tap(668, 31, ready=True)
         enter(proc, 325, 343, "Anton")
         tap(753, 346)
         with closing(sqlite3.connect(db)) as conn:
             expect_rows(proc, conn, "SELECT name,note,discount_cents FROM parked_orders", [("Anton", "Abholung", 84)])
         wait_screen(proc, lambda rgb: rgb.count(SUCCESS) > 3000, "Erste Bestellung fehlt")
-        tap(682, 167)  # Bosna
-        tap(661, 32)
+        step("Parken: zweite Bestellung Berta")
+        tap(682, 167, ready=True)  # Bosna
+        tap(661, 32, ready=True)
         enter(proc, 310, 303, "Berta")
         xdo("key", "Return")
         with closing(sqlite3.connect(db)) as conn:
             expect_rows(proc, conn, "SELECT name FROM parked_orders ORDER BY name", [("Anton",), ("Berta",)])
     with launch(home) as proc, closing(sqlite3.connect(db)) as conn:
+        step("Parken: Neustart und Wiederaufnahme Anton")
         main_window(proc)
         expect_rows(proc, conn, "SELECT name, note, discount_cents FROM parked_orders ORDER BY name", [
             ("Anton", "Abholung", 84), ("Berta", "", 0)])
-        tap(664, 32)
+        tap(664, 32, ready=True)
         tap(692, button_y(proc, 687, 330, 440, bytes.fromhex("edf4ff")))
-        tap(180, 682)
+        tap(180, 682, ready=True)
+        step("Parken: geteilte Zahlung")
         tap(479, 254)  # Bar + Karte
         enter(proc, 164, 311, "2,56")
         tap(244, 495)  # 10 Euro gegeben
         reserve(proc, home, "card", 256)
-        tap(662, 591)  # ohne Kartenbestätigung gesperrt
+        tap(662, 591, effect=False)  # ohne Kartenbestätigung gesperrt
         assert conn.execute("SELECT COUNT(*) FROM sales").fetchone() == (0,)
         confirm_card(proc, home, 375)
         settle(proc, twice=True)
@@ -302,19 +503,21 @@ def parked_split_and_reversal():
         assert note == "gut durch" and json.loads(extras)[0]["priceCents"] == 100
         assert conn.execute("SELECT vat_permille, gross_cents, vat_cents FROM sale_vat ORDER BY vat_permille").fetchall() == [
             (100, 495, 45), (200, 261, 44)]
-        tap(830, 32)
-        tap(800, 578)
+        step("Parken: Storno")
+        tap(830, 32, ready=True)
+        tap(800, 578, ready=True)
         enter(proc, 394, 495, "Teststorno")
-        tap(646, 591)
+        tap(646, 591, ready=True)
         wait_for(proc, lambda: conn.execute("SELECT COUNT(*) FROM sales").fetchone() == (2,),
                  "Storno fehlt")
         assert conn.execute("SELECT id, total_cents, reversal_of_sale_id, reversal_reason FROM sales ORDER BY id").fetchall() == [
             (1, 756, None, None), (2, -756, 1, "Teststorno")]
         assert conn.execute("SELECT sale_id, method, amount_cents, change_cents FROM payments ORDER BY id").fetchall() == [
             (1, "cash", 500, 500), (1, "card", 256, 0), (2, "cash", -500, -500), (2, "card", -256, 0)]
-        tap(664, 32)
+        step("Parken: Wiederaufnahme Berta mit Karte")
+        tap(664, 32, ready=True)
         tap(616, button_y(proc, 536, 365, 510, bytes.fromhex("edf4ff")))
-        tap(184, 680)
+        tap(184, 680, ready=True)
         tap(326, 265)  # Karte
         reserve(proc, home, "card", 490)
         confirm_card(proc, home, 435)
@@ -330,19 +533,22 @@ def parked_split_and_reversal():
 def interrupted_payment():
     for method, limited in [("cash", False), ("card", False), ("card", True)]:
         home = tmp / ("failed-journal-" + method + ("-limit" if limited else ""))
+        step(f"Journalfehler {method}{' mit Dateigrößenlimit' if limited else ''}")
         directory = home / APP_ID
         with launch(home) as proc:
             main_window(proc)
             tap(690, 160)
             if method == "card":
-                tap(190, 680)
+                tap(190, 680, ready=True)
                 tap(325, 265)
                 reserve(proc, home, method, 490)
                 confirm_card(proc, home, 436)
-                xdo("key", "Escape")
-                wait_screen(proc, lambda rgb: rgb.count(bytes.fromhex("fff1d6")) > 10000,
+                key("Escape")
+                wait_screen(proc, lambda rgb: rgb.count(WARNING) > 10000,
                             "Warnung zur externen Rückabwicklung fehlt")
-                xdo("key", "Escape")
+                key("Escape")
+                wait_screen(proc, lambda rgb: rgb.count(WARNING) < 1000,
+                            "Klärungsansicht schließt nicht")
             else:
                 cash_payment(proc, home, 490)
             with closing(sqlite3.connect(directory / "checkout.sqlite3")) as lock:
@@ -360,6 +566,7 @@ def interrupted_payment():
                 proc.kill()
                 proc.wait(timeout=5)
         with launch(home) as proc, closing(sqlite3.connect(directory / "demo.sqlite3")) as conn:
+            step(f"Journalfehler {method}: Neustart und Abgleich")
             main_window(proc)
             with closing(sqlite3.connect(directory / "checkout.sqlite3")) as journal:
                 expect_rows(proc, journal, "SELECT request,card_confirmed FROM reservation",
@@ -376,6 +583,7 @@ def interrupted_sale():
     home = tmp / "crash"
     directory = home / APP_ID
     items = [("bosna", 1)]
+    step("Abbruch vor COMMIT")
     with launch(home) as proc:
         main_window(proc)
         click(690, 160)
@@ -387,12 +595,13 @@ def interrupted_sale():
             with closing(sqlite3.connect(directory / "checkout.sqlite3")) as journal:
                 def pending():
                     return journal.execute("SELECT request FROM checkout").fetchone()
-                wait_for(proc, pending, "Kein dauerhaft gesicherter Vorgang", 4)
+                wait_for(proc, pending, "Kein dauerhaft gesicherter Vorgang")
                 request_id = json.loads(pending()[0])["requestId"]
             # Absturz vor COMMIT, solange die Schreibsperre gehalten wird.
             proc.kill()
             proc.wait(timeout=5)
 
+    step("Abbruch nach COMMIT ohne Bestätigung")
     with launch(home) as proc:
         main_window(proc)
         wait_screen(proc, lambda rgb: rgb.count(PENDING) > 3000, "Offener Vorgang fehlt")
@@ -410,6 +619,7 @@ def interrupted_sale():
             lock.rollback()
             wait_for(proc, lambda: lock.execute("SELECT COUNT(*) FROM sales").fetchone()[0],
                      "Fortgesetzter Verkauf fehlt")
+    step("Abbruch: Bestätigung nach Neustart")
     with launch(home) as proc:
         main_window(proc)
         wait_screen(proc, lambda rgb: rgb.count(SUCCESS) > 3000, "Verlorene Bestätigung fehlt")
@@ -422,11 +632,13 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="imbuss-desktop-") as workdir:
         tmp = Path(workdir)
         try:
+            catalog_and_archive()
             startup_errors()
             double_tap()
             interrupted_sale()
             interrupted_payment()
             parked_split_and_reversal()
         except Exception:
+            print(f"Fehlgeschlagener Schritt: {STEP[0]}")
             print((tmp / "app.log").read_text(errors="replace")[-1400:])
             raise

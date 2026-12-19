@@ -4,6 +4,7 @@ mod catalog;
 mod checkout;
 mod store;
 
+use catalog::Catalog;
 use checkout::{Checkout, Register, UNAVAILABLE};
 use store::{ParkedOrder, ReverseSaleRequest, SaleRequest, SaleResult, SalesPage};
 use tauri::{Manager, State};
@@ -39,6 +40,20 @@ fn park_order(
     order: ParkedOrder,
 ) -> Result<ParkedOrder, String> {
     register.park_order(&data_dir(&app)?, order)
+}
+
+#[tauri::command(async)]
+fn get_catalog(app: tauri::AppHandle, register: State<'_, Register>) -> Result<Catalog, String> {
+    register.get_catalog(&data_dir(&app)?)
+}
+
+#[tauri::command(async)]
+fn save_catalog(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    catalog: Catalog,
+) -> Result<Catalog, String> {
+    register.save_catalog(&data_dir(&app)?, catalog)
 }
 
 #[tauri::command(async)]
@@ -205,7 +220,9 @@ fn main() {
             release_payment,
             discard_parked_order,
             confirm_card_refund,
-            reverse_sale
+            reverse_sale,
+            get_catalog,
+            save_catalog
         ])
         .run(tauri::generate_context!())
         .expect("Die Kasse konnte nicht gestartet werden");

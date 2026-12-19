@@ -1,5 +1,5 @@
 import { hasVisibleContent } from './visibleText'
-import { PRODUCTS, type Product, type ProductExtra, type VatRate } from './catalog'
+import { PRODUCTS, vatRateFor, type CatalogProduct, type Product, type ProductExtra, type VatRate } from './catalog'
 
 export type { ProductExtra, VatRate } from './catalog'
 
@@ -303,6 +303,7 @@ function validateProduct(product: Product): void {
   assertText(product.name, 'Artikelname fehlt.')
   assertPrice(product.unitPriceCents)
   assertVatRate(product.vatRate)
+  if (product.vatRateWithExtras !== undefined) assertVatRate(product.vatRateWithExtras)
   assertExtras(product.extras)
 }
 
@@ -367,7 +368,17 @@ export function formatEuro(cents: number): string {
  * Positionen mit eigener lineId.
  */
 export function rateForSelection(product: Product, extras: readonly ProductExtra[]): VatRate {
-  return product.vatRate === 4.9 && extras.length ? 10 : product.vatRate
+  return vatRateFor(product, extras.length)
+}
+
+/** Wie catalog::matches_product. Die Beschriftung der Taste ist kein Verkaufsmerkmal. */
+export function matchesProduct(line: SaleLine, product?: CatalogProduct): boolean {
+  return !!product && !product.archived && product.productId === line.productId
+    && product.name === line.name && product.unitPriceCents === line.unitPriceCents
+    && rateForSelection(product, line.extras) === line.vatRate
+    && line.extras.every(item => product.extras.some(extra =>
+      extra.id === item.id && extra.name === item.name && extra.priceCents === item.priceCents,
+    ))
 }
 
 export function addProduct(
@@ -393,6 +404,7 @@ export function addProduct(
   if (isPlain && options.lineId === undefined) {
     const existingIndex = nextLines.findIndex(line =>
       line.productId === product.productId
+      && line.name === product.name
       && line.unitPriceCents === product.unitPriceCents
       && line.vatRate === product.vatRate
       && line.note === ''

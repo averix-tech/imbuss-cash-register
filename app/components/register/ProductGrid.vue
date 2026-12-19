@@ -1,11 +1,31 @@
 <script setup lang="ts">
-import { Coffee, Sandwich, Utensils } from '@lucide/vue'
+import { Coffee, CookingPot, LayoutGrid, Sandwich, Utensils } from '@lucide/vue'
 import ProductArt from './ProductArt.vue'
 import { computed } from 'vue'
-import type { Product, ProductCategory } from '../../domain/catalog'
+import { buttonLabelOf, isSellable, type Product, type ProductCategory } from '../../domain/catalog'
 import { formatEuro } from '../../domain/register'
+import { categoryTone, resolveTone, toneStyle } from '../catalog/palette'
 
-const categoryIcons = { speisen: Utensils, getraenke: Coffee, snacks: Sandwich }
+/** Produkte dürfen optional Tastenangaben aus dem Katalog mitbringen. */
+type GridProduct = Product & {
+  buttonLabel?: string
+  buttonColor?: Parameters<typeof resolveTone>[0]
+  visible?: boolean
+  archived?: boolean
+}
+
+const knownIcons = { speisen: Utensils, getraenke: Coffee, snacks: Sandwich } as const
+
+function categoryIcon(category: ProductCategory) {
+  const known = knownIcons[category.id as keyof typeof knownIcons]
+  if (known) return known
+  const label = category.label.toLocaleLowerCase('de-AT')
+  if (/getr[aä]nk|drink|kaffee|bier|wein|saft/.test(label)) return Coffee
+  if (/snack|s[uü][sß]|dessert|beilage|geb[aä]ck/.test(label)) return Sandwich
+  if (/speise|essen|men[uü]|grill|kebab|d[oö]ner|warm/.test(label)) return Utensils
+  if (/suppe|eintopf|topf/.test(label)) return CookingPot
+  return LayoutGrid
+}
 
 const props = defineProps<{
   products: readonly Product[]
@@ -19,40 +39,60 @@ const emit = defineEmits<{
 
 const groupedCategories = computed(() =>
   props.categories
-    .map(category => ({
-      ...category,
-      products: props.products.filter(product => product.categoryId === category.id),
-    }))
+    .map((category, index) => {
+      const tone = categoryTone(index)
+      const products = (props.products as readonly GridProduct[])
+        .filter(product => product.categoryId === category.id && isSellable(product))
+        .map(product => ({
+          product,
+          label: buttonLabelOf(product),
+          style: toneStyle(resolveTone(product.buttonColor, index)),
+        }))
+      return { ...category, domId: `category-${index}`, icon: categoryIcon(category), style: toneStyle(tone), products }
+    })
     .filter(category => category.products.length > 0),
+)
+
+/** Zeilenanteile wie im bewährten Layout (2 : 2 : 1,17), größere Sortimente scrollen. */
+const gridRows = computed(() =>
+  groupedCategories.value
+    .map(category => `minmax(min-content, ${Math.max(Math.ceil(category.products.length / 3), 1.17)}fr)`)
+    .join(' '),
 )
 </script>
 
 <template>
-  <div class="product-grid">
+  <div v-if="groupedCategories.length === 0" class="product-grid product-grid--empty" role="status">
+    <LayoutGrid :size="40" aria-hidden="true" />
+    <p class="empty-title">Keine Artikel in der Kasse</p>
+    <p class="empty-hint">Legen Sie unter „Sortiment“ Artikel an oder blenden Sie die Tasten ein.</p>
+  </div>
+  <div v-else class="product-grid" :style="{ gridTemplateRows: gridRows }">
     <section
       v-for="category in groupedCategories"
       :key="category.id"
       class="category-group"
-      :class="`category--${category.id}`"
-      :aria-labelledby="`category-${category.id}`"
+      :style="category.style"
+      :aria-labelledby="category.domId"
     >
-      <h2 :id="`category-${category.id}`">
-        <component :is="categoryIcons[category.id]" :size="21" />
-        {{ category.label }}
+      <h2 :id="category.domId">
+        <component :is="category.icon" :size="21" aria-hidden="true" />
+        <span class="category-label">{{ category.label }}</span>
       </h2>
       <div class="product-buttons">
         <button
-          v-for="product in category.products"
-          :key="product.productId"
+          v-for="entry in category.products"
+          :key="entry.product.productId"
           type="button"
           class="product-button"
+          :style="entry.style"
           :disabled="disabled"
-          :aria-label="`${product.name} hinzufügen, ${formatEuro(product.unitPriceCents)}`"
-          @click="emit('select', product)"
+          :aria-label="`${entry.label} hinzufügen, ${formatEuro(entry.product.unitPriceCents)}`"
+          @click="emit('select', entry.product)"
         >
-          <span class="product-name">{{ product.name }}</span>
-          <span class="product-price">{{ formatEuro(product.unitPriceCents) }}</span>
-          <ProductArt class="art" :product-id="product.productId" />
+          <span class="product-name">{{ entry.label }}</span>
+          <span class="product-price">{{ formatEuro(entry.product.unitPriceCents) }}</span>
+          <ProductArt class="art" :product-id="entry.product.productId" :name="entry.product.name" />
         </button>
       </div>
     </section>
@@ -62,7 +102,6 @@ const groupedCategories = computed(() =>
 <style scoped>
 .product-grid {
   display: grid;
-  grid-template-rows: 2fr 2fr 1.17fr;
   gap: clamp(12px, 2.3vh, 30px);
   min-height: 0;
   overflow-y: auto;
@@ -77,10 +116,9 @@ const groupedCategories = computed(() =>
   flex-direction: column;
   gap: clamp(7px, 1.2vh, 16px);
 }
-.category--getraenke { --tile: #dfedff; --border: #b9d5fa; --accent: #1756a4; }
-.category--snacks { --tile: #dff4e8; --border: #afdcc7; --accent: #096846; }
-h2 { display: flex; align-items: center; gap: 9px; }
-h2 svg { color: var(--accent); }
+h2 { display: flex; align-items: center; gap: 9px; min-width: 0; }
+h2 svg { flex: none; color: var(--accent); }
+.category-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .product-buttons {
   flex: 1;
   display: grid;
@@ -109,6 +147,10 @@ button.product-button {
   line-height: 1.12;
   max-width: 75%;
   overflow-wrap: anywhere;
+  display: -webkit-box;
+  -webkit-line-clamp: 3;
+  -webkit-box-orient: vertical;
+  overflow: hidden;
 }
 .product-price {
   color: var(--accent);
@@ -124,6 +166,23 @@ button.product-button {
   pointer-events: none;
   filter: drop-shadow(0 3px 1px #0f172a15);
 }
+.product-grid--empty {
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  justify-content: center;
+  gap: 8px;
+  height: 100%;
+  min-height: 240px;
+  margin: 0;
+  border: 2px dashed #cfdbea;
+  border-radius: 16px;
+  color: var(--muted, #53687f);
+  text-align: center;
+}
+.product-grid--empty p { margin: 0; }
+.empty-title { color: var(--ink, #122840); font-size: 1.25rem; font-weight: 750; }
+.empty-hint { max-width: 34ch; }
 @media (max-height: 700px) {
   .product-grid { gap: 10px; }
   .category-group { gap: 6px; }

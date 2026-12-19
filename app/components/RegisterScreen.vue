@@ -1,11 +1,12 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
-import { Clock3, History, PauseCircle, ReceiptText, StickyNote, Trash2, Wallet } from '@lucide/vue'
+import { Clock3, History, LayoutGrid, PauseCircle, ReceiptText, StickyNote, Trash2, Wallet } from '@lucide/vue'
 import '@fontsource-variable/dm-sans'
-import { PRODUCT_CATEGORIES, PRODUCTS } from '../domain/catalog'
+import { createDefaultCatalog, normalizeCatalog, type Catalog } from '../domain/catalog'
+import CatalogManager from './catalog/CatalogManager.vue'
 import {
   addProduct, calculateOrderSummary, createOrderDraft, createParkedOrder, createRequestId,
-  createSaleRequest, createSaleResult, formatEuro, incrementLine, removeLine, rateForSelection,
+  createSaleRequest, createSaleResult, formatEuro, incrementLine, matchesProduct, removeLine, rateForSelection,
   type Checkout, type OrderDraft, type ParkedOrder, type Payment, type SaleLine,
   type SaleRequest, type SaleResult,
 } from '../domain/register'
@@ -37,19 +38,27 @@ onMounted(() => {
 })
 onUnmounted(() => clearInterval(timer))
 
+const catalog = shallowRef(createDefaultCatalog())
+const productsById = computed(() => new Map(catalog.value.products.map(p => [p.productId, p])))
 const draft = ref<OrderDraft>(createOrderDraft([]))
 const summary = computed(() => calculateOrderSummary(draft.value))
 const parked = ref<ParkedOrder>()
 const orders = ref<ParkedOrder[]>([])
 const sales = ref<SaleHistoryEntry[]>([])
 const phase = ref<'checking' | 'blocked' | 'editing' | 'saving' | 'pending' | 'confirmed'>(
-  props.recoverCheckout ? 'checking' : 'editing',
+  props.recoverCheckout || props.storage?.getCatalog ? 'checking' : 'editing',
 )
-const modal = ref<'park' | 'history' | 'options' | 'line' | 'payment' | 'settlement' | null>(null)
+const modal = ref<'catalog' | 'park' | 'history' | 'options' | 'line' | 'payment' | 'settlement' | null>(null)
 const busy = ref(false)
 const locked = computed(() => phase.value !== 'editing' || busy.value || !!modal.value)
 const selectedLine = ref<SaleLine>()
-const availableExtras = computed(() => PRODUCTS.find(p => p.productId === selectedLine.value?.productId)?.extras)
+const historicalIds = computed(() => new Set(draft.value.lines
+  .filter(line => !matchesProduct(line, productsById.value.get(line.productId)))
+  .map(line => line.lineId)))
+const selectedProduct = computed(() => {
+  const line = selectedLine.value
+  return line && !historicalIds.value.has(line.lineId) ? productsById.value.get(line.productId) : undefined
+})
 const success = ref('')
 const error = ref('')
 const reservation = shallowRef<SaleRequest>()
@@ -57,20 +66,22 @@ const recovered = ref(false)
 const cardConfirmed = ref(false)
 const hasMore = ref(false)
 const cursors = ref<number[]>([])
-const shield = ref(false)
+const tapGuard = ref<'dialog' | 'sale' | null>(null)
 let shieldTimer: ReturnType<typeof setTimeout>
 onUnmounted(() => clearTimeout(shieldTimer))
-function suppressFollowupTap() {
-  shield.value = true
+// Nach einem Dialogwechsel darf der zweite Kontakt nicht die nächste Aktion auslösen.
+function guardTransition(kind: 'dialog' | 'sale' = 'dialog') {
+  tapGuard.value = kind
   clearTimeout(shieldTimer)
-  shieldTimer = setTimeout(() => { shield.value = false }, 450)
+  shieldTimer = setTimeout(() => { tapGuard.value = null }, 450)
 }
 let active: SaleRequest | undefined
 let unresolvedPark: ParkedOrder | undefined
 let releasing = false
+let paymentSubmitted = false
 let previousId: string | null = null
 let parkId: string | undefined
-let changedSincePark = false
+const changedSincePark = ref(false)
 
 function detail(problem: unknown): string {
   if (typeof problem === 'string') return problem
@@ -82,7 +93,9 @@ function reset() {
   parked.value = undefined
   reservation.value = undefined
   active = undefined
+  paymentSubmitted = false
   parkId = undefined
+  changedSincePark.value = false
   success.value = error.value = ''
 }
 
@@ -92,18 +105,64 @@ function closeDialog() {
 }
 
 function edit(change: () => SaleLine[], options: OrderOptionsValue = draft.value) {
-  if (phase.value !== 'editing' || busy.value || reservation.value || shield.value) return
+  if (phase.value !== 'editing' || busy.value || reservation.value || tapGuard.value === 'sale') return
   try {
     const lines = change()
     if (!lines.length) reset()
     else draft.value = createOrderDraft(lines, options.note, options.discountCents)
-    changedSincePark = true
+    changedSincePark.value = true
     active = undefined
     success.value = ''
     closeDialog()
   } catch (problem) {
     error.value = detail(problem)
   }
+}
+
+function matchesParkedLine(line: SaleLine, original: SaleLine) {
+  return line.productId === original.productId && line.name === original.name
+    && line.unitPriceCents === original.unitPriceCents && line.vatRate === original.vatRate
+    && line.quantity <= original.quantity && line.extras.length === original.extras.length
+    && line.extras.every((extra, i) => {
+      const stored = original.extras[i]
+      return stored && extra.id === stored.id && extra.name === stored.name && extra.priceCents === stored.priceCents
+    })
+}
+
+function saveCatalog(next: Catalog) {
+  void run(async store => {
+    if (!store.saveCatalog || !store.getCatalog) throw new Error('Sortiment kann nicht gespeichert werden.')
+    const updated = new Map(next.products.map(p => [p.productId, p]))
+    for (const line of draft.value.lines) {
+      if (matchesProduct(line, updated.get(line.productId))) continue
+      const original = parked.value?.lines.find(l => l.lineId === line.lineId)
+      if (!original || !matchesParkedLine(line, original)) {
+        throw new Error('„' + line.name + '“ ist in der offenen Bestellung. Bitte zuerst parken oder kassieren.')
+      }
+    }
+    const expected = normalizeCatalog({ ...next, revision: next.revision + 1 })
+    let saved: Catalog
+    try {
+      saved = normalizeCatalog(await store.saveCatalog(next))
+    } catch (problem) {
+      // Eine verlorene IPC-Antwort darf den Bildschirm nicht auf alten Preisen lassen.
+      try {
+        saved = normalizeCatalog(await store.getCatalog())
+      } catch {
+        closeDialog()
+        phase.value = 'blocked'
+        throw new Error('Sortiment konnte nicht geprüft werden. Bitte Speicher prüfen.')
+      }
+      if (saved.revision === next.revision) throw problem
+    }
+    catalog.value = saved
+    closeDialog()
+    guardTransition()
+    if (JSON.stringify(saved) !== JSON.stringify(expected)) {
+      throw new Error('Sortiment wurde zwischenzeitlich geändert. Gespeicherten Stand geladen. Bitte prüfen.')
+    }
+    success.value = 'Sortiment und Kassentasten gespeichert.'
+  })
 }
 
 function openEditor(id: string) {
@@ -115,8 +174,8 @@ function openEditor(id: string) {
 function updateLine(update: LineUpdate) {
   edit(() => draft.value.lines.map(line => {
     if (line.lineId !== update.lineId) return line
-    const product = PRODUCTS.find(p => p.productId === line.productId)
-    if (!product) throw new Error('Artikel fehlt im Sortiment.')
+    const product = selectedProduct.value
+    if (!product) return { ...line, note: update.note }
     return { ...line, ...update, vatRate: rateForSelection(product, update.extras) }
   }))
 }
@@ -152,7 +211,7 @@ async function persistDraft(store: RegisterStorage, name: string) {
     if (!sameOrder(saved, order)) throw new Error('Abweichende Parkbestätigung.')
     parked.value = saved
     unresolvedPark = undefined
-    changedSincePark = false
+    changedSincePark.value = false
   } catch (problem) {
     // Bis zur Rückleseprüfung bleibt auch eine neu erzeugte Park-ID gebunden.
     modal.value = null
@@ -166,6 +225,7 @@ function park(name: string) {
     await persistDraft(store, name)
     reset()
     closeDialog()
+    guardTransition()
     success.value = '„' + name + '“ wurde geparkt.'
   })
 }
@@ -173,10 +233,11 @@ function park(name: string) {
 function resume(order: ParkedOrder) {
   draft.value = createOrderDraft(order.lines, order.note, order.discountCents)
   parked.value = order
-  changedSincePark = false
+  changedSincePark.value = false
   parkId = order.id
   active = undefined
   closeDialog()
+  guardTransition()
 }
 
 function sameOrder(saved: ParkedOrder, expected: ParkedOrder) {
@@ -194,18 +255,20 @@ async function reconcilePark() {
       throw new Error('Gespeicherte Bestellung weicht ab. Bitte Speicher prüfen.')
     }
     parked.value = found
-    changedSincePark = !sameOrder(found, expected)
+    changedSincePark.value = !sameOrder(found, expected)
   } else if (parked.value) throw new Error('Die gespeicherte Bestellung fehlt.')
   unresolvedPark = undefined
-  error.value = found && !changedSincePark
+  error.value = found && !changedSincePark.value
     ? 'Parkbestellung gespeichert und wieder geöffnet.'
     : 'Änderungen nicht gespeichert. Bitte erneut parken.'
   phase.value = 'editing'
 }
 
 function discard(id: string) {
+  if (parked.value?.id === id && changedSincePark.value) return
   void run(async store => {
     await store.discard(id)
+    guardTransition()
     orders.value = orders.value.filter(o => o.id !== id)
     if (parked.value?.id === id) {
       reset()
@@ -258,6 +321,7 @@ function reverse(payload: StornoPayload) {
     const result = await book().catch(book)
     reversals.delete(payload.saleId)
     closeDialog()
+    guardTransition()
     success.value = 'Verkauf Nr. ' + payload.saleId + ' storniert · Gegenbuchung Nr. ' + result.saleId
     if (original.payments.some(p => p.method === 'card')) {
       success.value += ' · Kartenerstattung offen. Bitte im Verlauf bestätigen.'
@@ -271,7 +335,7 @@ function confirmSale(request: SaleRequest, result: SaleResult, recovered: boolea
     || result.changeCents !== expected.changeCents) {
     throw new Error('Die Bestätigung stimmt nicht mit der aktuellen Zahlung überein.')
   }
-  if (!recovered) suppressFollowupTap()
+  if (!recovered) guardTransition('sale')
   previousId = request.requestId
   reset()
   closeDialog()
@@ -300,6 +364,8 @@ async function recover() {
   phase.value = 'checking'
   error.value = ''
   try {
+    const current = props.recoverCheckout ? await props.recoverCheckout() : null
+    if (props.storage?.getCatalog) catalog.value = normalizeCatalog(await props.storage.getCatalog())
     if (unresolvedPark) {
       await reconcilePark()
       return
@@ -308,8 +374,17 @@ async function recover() {
       phase.value = 'editing'
       return
     }
-    const current = await props.recoverCheckout()
+    if (!active && draft.value.lines.length) {
+      // Nach einem Lesefehler im Sortiment gehört die letzte Bestätigung
+      // noch zum vorherigen Verkauf. Den offenen Entwurf nicht ersetzen.
+      if ((current && !current.result) || (current?.result?.requestId ?? null) !== previousId) {
+        throw new Error('Buchungsstatus hat sich geändert. Offene Bestellung bleibt erhalten.')
+      }
+      phase.value = 'editing'
+      return
+    }
     if (current?.reserved) {
+      if (current.result) throw new Error('Zahlung ist zugleich reserviert und bestätigt. Bitte Speicher prüfen.')
       const raw = current.request
       const request = createSaleRequest(raw, raw.requestId, raw.payments.map(p => ({ ...p, confirmed: true })), raw.parkedOrderId ?? undefined)
       if (active && JSON.stringify(active) !== JSON.stringify(request)) throw new Error('Abweichende Reservierung.')
@@ -346,6 +421,9 @@ async function recover() {
       if (!current.result || request.requestId === active.requestId || current.result.requestId !== request.requestId) {
         throw new Error('Abweichender offener Vorgang. Die aktuelle Bestellung bleibt erhalten. Bitte Speicher prüfen.')
       }
+      if (!paymentSubmitted) {
+        throw new Error('Die letzte Bestätigung gehört zu einer anderen Bestellung. Bitte Speicher prüfen.')
+      }
       previousId = request.requestId
       pending(active, 'Die letzte Bestätigung gehört zu einem anderen Verkauf. Aktuelle Buchung fortsetzen.')
       return
@@ -363,6 +441,7 @@ async function recover() {
 
 async function save(request: SaleRequest) {
   active = request
+  paymentSubmitted = true
   phase.value = 'saving'
   error.value = success.value = ''
   try {
@@ -378,6 +457,7 @@ async function save(request: SaleRequest) {
 
 function showReservation(request: SaleRequest, restored: boolean, confirmed: boolean) {
   reservation.value = request
+  paymentSubmitted = false
   releasing = false
   cardConfirmed.value = confirmed
   recovered.value = restored
@@ -403,9 +483,11 @@ function reserve(payments: Payment[]) {
     const request = createSaleRequest(draft.value, active?.requestId ?? createRequestId(),
       payments.map(p => ({ ...p, confirmed: true })), parked.value?.id)
     active = request
+    paymentSubmitted = false
     const id = await store.reserve({ ...request, payments }, previousId)
     if (id !== request.requestId) throw new Error('Abweichende Zahlungsreservierung.')
     showReservation(request, false, false)
+    guardTransition()
   })
 }
 
@@ -453,7 +535,7 @@ function checkout() {
   } else if (!locked.value && summary.value.itemCount) {
     error.value = ''
     const order = parked.value
-    if (order && changedSincePark) {
+    if (order && changedSincePark.value) {
       // Änderungen sichern, bevor eine externe Zahlung angefordert wird.
       void run(async store => {
         await persistDraft(store, order.name)
@@ -466,11 +548,14 @@ function checkout() {
 
 <template>
   <div class="register-screen" :aria-busy="busy || phase === 'saving' || phase === 'checking'">
-    <div v-if="shield" class="tap-shield" aria-hidden="true" />
+    <div v-if="tapGuard" class="tap-shield" aria-hidden="true" />
     <header class="topbar" :inert="!!modal">
       <img src="/stand.svg" width="40" height="40" alt="">
       <h1>Imbuss-bude</h1>
       <span class="mode-badge">Demomodus</span>
+      <button class="nav-button catalog" :disabled="locked" @click="error = ''; modal = 'catalog'">
+        <LayoutGrid :size="19" /> Sortiment
+      </button>
       <button class="nav-button park" :disabled="locked" @click="showParked"><PauseCircle :size="19" /> Parken & öffnen</button>
       <button class="nav-button history" :disabled="locked" @click="showHistory()"><History :size="19" /> Verlauf</button>
       <time><Clock3 :size="18" /> {{ time }}</time>
@@ -499,6 +584,7 @@ function checkout() {
 
         <OrderList
           :lines="draft.lines"
+          :historical-ids="historicalIds"
           :disabled="phase !== 'editing' || busy"
           @increment="id => edit(() => incrementLine(draft.lines, id))"
           @decrement="id => edit(() => incrementLine(draft.lines, id, -1))"
@@ -534,17 +620,20 @@ function checkout() {
       </section>
 
       <ProductGrid
-        :products="PRODUCTS"
-        :categories="PRODUCT_CATEGORIES"
-        :disabled="locked || shield"
+        :products="catalog.products"
+        :categories="catalog.categories"
+        :disabled="locked || tapGuard === 'sale'"
         @select="product => edit(() => addProduct(draft.lines, product))"
       />
     </main>
-    <LineEditor v-if="modal === 'line' && selectedLine" :line="selectedLine" :available-extras="availableExtras"
+    <CatalogManager v-if="modal === 'catalog'" :catalog="catalog" :busy="busy" :error="error"
+      @save="saveCatalog" @cancel="closeDialog" />
+    <LineEditor v-if="modal === 'line' && selectedLine" :line="selectedLine" :available-extras="selectedProduct?.extras"
+      :historical="!selectedProduct" :product="selectedProduct"
       :error="error" @save="updateLine" @cancel="closeDialog" />
     <OrderOptions v-if="modal === 'options'" :note="draft.note" :discount-cents="draft.discountCents"
       :subtotal-cents="summary.subtotalCents" :error="error" @save="options => edit(() => draft.lines, options)" @cancel="closeDialog" />
-    <ParkedOrders v-if="modal === 'park'" :draft="draft" :orders="orders" :current-name="parked?.name"
+    <ParkedOrders v-if="modal === 'park'" :draft="draft" :orders="orders" :current-name="parked?.name" :current-id="parked?.id" :modified="changedSincePark"
       :busy="busy" :error="error" @park="park" @resume="resume" @discard="discard" @close="closeDialog" />
     <PaymentDialog v-if="modal === 'payment'" :total-cents="summary.totalCents" :vat-groups="summary.vatGroups"
       :busy="busy" :error="error" @reserve="reserve" @cancel="closeDialog" />
@@ -645,7 +734,12 @@ button.nav-button {
   font-weight: 650;
 }
 .nav-button:disabled { opacity: .6; }
-.park { margin-left: auto; }
+.catalog { margin-left: auto; }
+@media (max-width: 990px) {
+  .topbar { gap: 8px; }
+  button.nav-button { padding-inline: 9px; }
+  time { padding-left: 10px; margin-left: 0; }
+}
 .order-head h2, .options span {
   overflow: hidden;
   white-space: nowrap;

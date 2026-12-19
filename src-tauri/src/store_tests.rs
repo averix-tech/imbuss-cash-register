@@ -1504,7 +1504,7 @@ fn migrates_phase_two_flags_and_card_reversals_conservatively() {
             ),
             1
         );
-        assert_eq!(count(&db, "PRAGMA user_version"), 4);
+        assert_eq!(count(&db, "PRAGMA user_version"), 5);
         assert_eq!(
             count(
                 &db,
@@ -1874,9 +1874,12 @@ fn takeaway_vat_and_ayran_are_exact_through_discount_and_reversal() {
     service
         .extras
         .push(catalog::product("kornspitz").unwrap().extras[0].clone());
-    assert!(catalog::check_lines(&[service.clone()]).is_err());
-    service.vat_rate = 100;
-    catalog::check_lines(&[service]).unwrap();
+    {
+        let conn = store.conn.lock().unwrap();
+        assert!(catalog::check_lines(&conn, &[service.clone()], &[]).is_err());
+        service.vat_rate = 100;
+        catalog::check_lines(&conn, &[service], &[]).unwrap();
+    }
     let mut order = payable_request("reduced", vec![bread, milk, product_line("cola", "c", 1)]);
     assert_eq!(
         parse_journal_request(&serde_json::to_string(&order).unwrap()).unwrap(),
@@ -1913,4 +1916,436 @@ fn takeaway_vat_and_ayran_are_exact_through_discount_and_reversal() {
             expected.iter().map(|v| -v).collect::<Vec<_>>()
         );
     }
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3: lokaler Katalog
+// ---------------------------------------------------------------------------
+
+fn find<'a>(catalog: &'a mut catalog::Catalog, id: &str) -> &'a mut catalog::CatalogProduct {
+    catalog
+        .products
+        .iter_mut()
+        .find(|product| product.product_id == id)
+        .unwrap()
+}
+
+fn langos() -> catalog::CatalogProduct {
+    catalog::CatalogProduct {
+        product_id: "langos".into(),
+        name: "Lángos".into(),
+        unit_price_cents: 550,
+        category_id: "speisen".into(),
+        vat_rate: 100,
+        extras: vec![
+            catalog::CatalogExtra {
+                id: "knoblauch".into(),
+                name: "Knoblauch".into(),
+                price_cents: 30,
+            },
+            catalog::CatalogExtra {
+                id: "kaese".into(),
+                name: "Käse".into(),
+                price_cents: 120,
+            },
+        ],
+        button_label: "Lángos 🔥".into(),
+        button_color: "rose".into(),
+        visible: true,
+        archived: false,
+        vat_rate_with_extras: 200,
+    }
+}
+
+fn catalog_line(product: &catalog::CatalogProduct, line_id: &str, extras: &[usize]) -> SaleLine {
+    let extras: Vec<LineExtra> = extras
+        .iter()
+        .map(|&index| LineExtra {
+            id: product.extras[index].id.clone(),
+            name: product.extras[index].name.clone(),
+            price_cents: product.extras[index].price_cents,
+        })
+        .collect();
+    SaleLine {
+        product_id: product.product_id.clone(),
+        name: product.name.clone(),
+        unit_price_cents: product.unit_price_cents,
+        quantity: 1,
+        line_id: line_id.into(),
+        vat_rate: if extras.is_empty() {
+            product.vat_rate
+        } else {
+            product.vat_rate_with_extras
+        },
+        extras,
+        note: String::new(),
+    }
+}
+
+#[test]
+fn catalog_is_seeded_once_and_changes_survive_restart() {
+    let db = TempDb::new("catalog-seed");
+    let mut expected = catalog::seed();
+    {
+        let store = Store::open(&db.path).unwrap();
+        let loaded = store.get_catalog().unwrap();
+        assert_eq!(loaded, expected);
+        assert_eq!(count(&db, "PRAGMA user_version"), 5);
+
+        // Umbenennen, Umsortieren, neue Kategorie, Tastenanpassung, neuer Artikel.
+        expected.categories.swap(0, 2);
+        expected.categories[0].label = "Snacks".into();
+        expected.categories.push(catalog::CatalogCategory {
+            id: "aktion".into(),
+            label: " Aktion ".into(),
+        });
+        let mut product = langos();
+        product.category_id = "aktion".into();
+        expected.products.insert(0, product);
+        let cola = find(&mut expected, "cola");
+        cola.button_label = "Coke".into();
+        cola.button_color = "blue".into();
+        cola.visible = false;
+        cola.unit_price_cents = 310;
+        find(&mut expected, "radler").archived = true;
+        let saved = store.save_catalog(expected.clone()).unwrap();
+        assert_eq!(saved.revision, 2);
+        expected.revision = 2;
+        expected.categories[3].label = "Aktion".into();
+        assert_eq!(saved, expected);
+    }
+    for _ in 0..2 {
+        let store = Store::open(&db.path).unwrap();
+        assert_eq!(store.get_catalog().unwrap(), expected);
+    }
+    // Auch eine erneut durchlaufene Migration (Version zurückgesetzt) befüllt nicht neu.
+    exec(&db, "PRAGMA user_version = 4;");
+    let store = Store::open(&db.path).unwrap();
+    assert_eq!(store.get_catalog().unwrap(), expected);
+}
+
+#[test]
+fn catalog_save_checks_revision_and_rolls_back_invalid_or_failed_writes() {
+    let db = TempDb::new("catalog-rollback");
+    let store = Store::open(&db.path).unwrap();
+    let original = store.get_catalog().unwrap();
+
+    let mut stale = original.clone();
+    stale.revision = 7;
+    let error = store.save_catalog(stale).unwrap_err();
+    assert!(error.contains("zwischenzeitlich geändert"), "{error}");
+
+    let mut removed = original.clone();
+    removed
+        .products
+        .retain(|product| product.product_id != "bosna");
+    assert!(store
+        .save_catalog(removed)
+        .unwrap_err()
+        .contains("nur archiviert"));
+
+    let mut unused_category = original.clone();
+    unused_category.categories.remove(2);
+    assert!(store
+        .save_catalog(unused_category)
+        .unwrap_err()
+        .contains("existiert nicht"));
+
+    // Simulierter Schreibabbruch mitten im Ersetzen.
+    exec(
+        &db,
+        "CREATE TRIGGER fail_catalog BEFORE INSERT ON catalog_extras WHEN NEW.id = 'butter' \
+         BEGIN SELECT RAISE(ABORT, 'simulierter Abbruch'); END;",
+    );
+    let mut changed = original.clone();
+    find(&mut changed, "bosna").unit_price_cents = 999;
+    assert!(store.save_catalog(changed.clone()).is_err());
+    assert_eq!(store.get_catalog().unwrap(), original);
+    exec(&db, "DROP TRIGGER fail_catalog;");
+
+    let saved = store.save_catalog(changed.clone()).unwrap();
+    assert_eq!(saved.revision, original.revision + 1);
+    // Zweites Speichern mit veralteter Revision wird abgelehnt.
+    assert!(store.save_catalog(changed).is_err());
+    drop(store);
+    assert_eq!(Store::open(&db.path).unwrap().get_catalog().unwrap(), saved);
+}
+
+#[test]
+fn phase_two_database_gets_catalog_without_touching_history() {
+    let db = TempDb::new("catalog-migrate");
+    {
+        let store = Store::open(&db.path).unwrap();
+        store.save_demo_sale(sample_request("before")).unwrap();
+        store.park_order(&parked("p", "Tisch")).unwrap();
+    }
+    exec(
+        &db,
+        "DROP TABLE catalog_extras; DROP TABLE catalog_products; DROP TABLE catalog_categories; \
+         DROP TABLE catalog_meta; PRAGMA user_version = 4;",
+    );
+    let before = count(&db, "SELECT SUM(total_cents) FROM sales");
+    let store = Store::open(&db.path).unwrap();
+    assert_eq!(store.get_catalog().unwrap(), catalog::seed());
+    assert_eq!(count(&db, "SELECT SUM(total_cents) FROM sales"), before);
+    let order = store.get_parked_order("p").unwrap().unwrap();
+    assert_eq!(order, parked("p", "Tisch"));
+    store
+        .save_demo_sale(parked_sale_request("after", &order, false))
+        .unwrap();
+}
+
+#[test]
+fn failed_catalog_migration_keeps_previous_schema() {
+    let db = TempDb::new("catalog-migrate-fail");
+    {
+        Store::open(&db.path).unwrap();
+    }
+    exec(
+        &db,
+        "DROP TABLE catalog_extras; DROP TABLE catalog_products; DROP TABLE catalog_categories; \
+         DROP TABLE catalog_meta; PRAGMA user_version = 4; \
+         CREATE TABLE catalog_extras (sabotage INTEGER);",
+    );
+    assert!(Store::open(&db.path).is_err());
+    assert_eq!(count(&db, "PRAGMA user_version"), 4);
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('catalog_meta', 'catalog_products')"
+        ),
+        0
+    );
+    exec(&db, "DROP TABLE catalog_extras;");
+    assert_eq!(
+        Store::open(&db.path).unwrap().get_catalog().unwrap(),
+        catalog::seed()
+    );
+}
+
+#[test]
+fn new_product_sells_immediately_with_extras_and_configured_vat() {
+    let db = TempDb::new("catalog-new-product");
+    let store = Store::open(&db.path).unwrap();
+    let mut catalog = store.get_catalog().unwrap();
+    let product = langos();
+    let plain = catalog_line(&product, "plain", &[]);
+    // Vor dem Anlegen unbekannt.
+    let error = store
+        .save_demo_sale(payable_request("too-early", vec![plain.clone()]))
+        .unwrap_err();
+    assert!(error.contains("nicht mehr im aktiven Sortiment"), "{error}");
+
+    catalog.products.push(product.clone());
+    store.save_catalog(catalog).unwrap();
+
+    let extra = catalog_line(&product, "extra", &[1, 0]);
+    let sale = store
+        .save_demo_sale(payable_request(
+            "langos",
+            vec![plain.clone(), extra.clone()],
+        ))
+        .unwrap();
+    assert_eq!(sale.total_cents, 550 + 550 + 150);
+    let record = store.list_sales().unwrap().pop().unwrap();
+    let rates: Vec<i64> = record
+        .vat_breakdown
+        .iter()
+        .map(|row| row.vat_rate)
+        .collect();
+    assert_eq!(rates, vec![100, 200]);
+    assert_eq!(record.lines[1].extras, extra.extras);
+
+    // Falscher Steuersatz, falscher Preis, fremdes Extra.
+    let mut wrong_vat = plain.clone();
+    wrong_vat.vat_rate = 200;
+    let mut wrong_price = plain.clone();
+    wrong_price.unit_price_cents = 1;
+    let mut foreign_extra = plain.clone();
+    foreign_extra.extras.push(LineExtra {
+        id: "butter".into(),
+        name: "Butter".into(),
+        price_cents: 50,
+    });
+    foreign_extra.vat_rate = 200;
+    for (index, line) in [wrong_vat, wrong_price, foreign_extra]
+        .into_iter()
+        .enumerate()
+    {
+        let error = store
+            .save_demo_sale(payable_request(&format!("bad-{index}"), vec![line]))
+            .unwrap_err();
+        assert!(error.starts_with("Position 1:"), "{error}");
+    }
+
+    // Archivierte Artikel sind nicht mehr verkaufbar, die Historie bleibt.
+    let mut catalog = store.get_catalog().unwrap();
+    find(&mut catalog, "langos").archived = true;
+    store.save_catalog(catalog).unwrap();
+    assert!(store
+        .save_demo_sale(payable_request("archived", vec![plain]))
+        .is_err());
+    assert_eq!(store.list_sales().unwrap().pop().unwrap(), record);
+}
+
+#[test]
+fn parked_lines_keep_original_terms_after_catalog_changes() {
+    let db = TempDb::new("catalog-parked");
+    let store = Store::open(&db.path).unwrap();
+    let order = ParkedOrder {
+        id: "tisch".into(),
+        name: "Tisch 4".into(),
+        lines: vec![
+            product_line("bosna", "b", 2),
+            {
+                let mut bread = product_line("kornspitz", "k", 1);
+                bread.extras = catalog::product("kornspitz").unwrap().extras[1..2].to_vec();
+                bread.vat_rate = 100;
+                bread
+            },
+            product_line("cola", "c", 1),
+        ],
+        note: String::new(),
+        discount_cents: 0,
+    };
+    store.park_order(&order).unwrap();
+    store.park_order(&parked("andere", "Andere")).unwrap();
+
+    // Preis-, Namens-, Steuer- und Extrasänderung sowie Archivierung.
+    let mut catalog = store.get_catalog().unwrap();
+    find(&mut catalog, "bosna").unit_price_cents = 590;
+    let bread = find(&mut catalog, "kornspitz");
+    bread.name = "Kornspitz XL".into();
+    bread.extras[1].price_cents = 70;
+    bread.vat_rate_with_extras = 200;
+    find(&mut catalog, "cola").archived = true;
+    store.save_catalog(catalog).unwrap();
+    drop(store);
+
+    let store = Store::open(&db.path).unwrap();
+    let stored = store.get_parked_order("tisch").unwrap().unwrap();
+    assert_eq!(stored, order);
+
+    // Unverändert neu parken, auch zusammen mit einem neuen Artikel.
+    let mut updated = stored.clone();
+    let mut fresh = product_line("bosna", "neu", 1);
+    fresh.unit_price_cents = 590;
+    updated.lines.push(fresh);
+    store.park_order(&updated).unwrap();
+
+    // Erfundene historische Konditionen und Mengenerhöhung werden abgelehnt.
+    let mut invented = updated.clone();
+    invented.lines[0].unit_price_cents = 300;
+    let mut more = updated.clone();
+    more.lines[0].quantity = 3;
+    let mut new_line_old_price = updated.clone();
+    new_line_old_price
+        .lines
+        .push(product_line("bosna", "erfunden", 1));
+    for bad in [invented, more, new_line_old_price] {
+        let error = store.park_order(&bad).unwrap_err();
+        assert!(error.starts_with("Position "), "{error}");
+    }
+    // Fremde Park-ID: gespeicherte Positionen einer anderen Bestellung zählen nicht.
+    let mut stolen = updated.clone();
+    stolen.id = "andere".into();
+    assert!(store.park_order(&stolen).is_err());
+    let mut copied = updated.clone();
+    copied.id = "kopie".into();
+    assert!(store.park_order(&copied).is_err());
+    let mut fake_sale = parked_sale_request("ohne-park", &updated, false);
+    fake_sale.parked_order_id = None;
+    fake_sale.lines[0].quantity = 2;
+    assert!(store.save_demo_sale(fake_sale).is_err());
+
+    // Geringere Menge zu Originalkonditionen ist erlaubt.
+    let mut fewer = updated.clone();
+    fewer.lines[0].quantity = 1;
+    store.park_order(&fewer).unwrap();
+    assert_eq!(store.get_parked_order("tisch").unwrap().unwrap(), fewer);
+
+    // Wiederaufnahme und Verkauf mit den gespeicherten Originalpositionen.
+    let gross: i64 = fewer
+        .lines
+        .iter()
+        .map(|line| {
+            (line.unit_price_cents + line.extras.iter().map(|e| e.price_cents).sum::<i64>())
+                * line.quantity
+        })
+        .sum();
+    let mut sale = parked_sale_request("tisch-sale", &fewer, false);
+    sale.payments = vec![cash(gross, gross)];
+    let result = store.save_demo_sale(sale.clone()).unwrap();
+    assert_eq!(result.total_cents, 490 + 270 + 290 + 590);
+    assert_eq!(store.save_demo_sale(sale).unwrap(), result);
+    assert!(store.get_parked_order("tisch").unwrap().is_none());
+    let record = store.list_sales().unwrap().pop().unwrap();
+    assert_eq!(record.lines[1].name, "Kornspitz");
+    assert_eq!(record.lines[1].vat_rate, 100);
+}
+
+#[test]
+fn history_reversal_and_retries_ignore_later_catalog_changes() {
+    let db = TempDb::new("catalog-history");
+    let store = Store::open(&db.path).unwrap();
+    let request = split_request("hist");
+    let sale = store.save_demo_sale(request.clone()).unwrap();
+    let before = store.list_sales().unwrap();
+
+    let mut catalog = store.get_catalog().unwrap();
+    for product in &mut catalog.products {
+        product.unit_price_cents += 100;
+        product.name.push_str(" neu");
+        product.vat_rate = 200;
+        product.vat_rate_with_extras = 200;
+        product.extras.clear();
+        product.archived = true;
+    }
+    store.save_catalog(catalog).unwrap();
+    drop(store);
+
+    let store = Store::open(&db.path).unwrap();
+    assert_eq!(store.list_sales().unwrap(), before);
+    assert_eq!(store.status(&request).unwrap(), Some(sale.clone()));
+    assert_eq!(store.save_demo_sale(request).unwrap(), sale);
+    let reversal = ReverseSaleRequest {
+        request_id: "hist-rev".into(),
+        sale_id: sale.sale_id,
+        reason: "Reklamation".into(),
+    };
+    let reversed = store.reverse_sale(&reversal).unwrap();
+    assert_eq!(store.reverse_sale(&reversal).unwrap(), reversed);
+    store.confirm_card_refund(reversed.sale_id).unwrap();
+    assert_eq!(store.list_sales().unwrap()[0].lines, before[0].lines);
+}
+
+#[test]
+fn history_checks_refund_amount_and_supports_legacy_reason() {
+    let db = TempDb::new("legacy-reason");
+    let (_, reversal) = build_phase_two_database(&db);
+    exec(
+        &db,
+        "UPDATE sales SET reversal_reason=char(8203) WHERE is_reversal=1",
+    );
+    let store = Store::open(&db.path).unwrap();
+    let page = store.list_sales_page(None).unwrap();
+    assert!(page.sales[0]
+        .reversal
+        .as_ref()
+        .unwrap()
+        .reason
+        .contains("Altbestand"));
+    store.confirm_card_refund(reversal).unwrap();
+    assert!(
+        store.list_sales_page(None).unwrap().sales[0]
+            .reversal
+            .as_ref()
+            .unwrap()
+            .card_refund_confirmed
+    );
+    exec(
+        &db,
+        "UPDATE payments SET amount_cents=amount_cents-1 WHERE sale_id=4 AND method='card'",
+    );
+    assert!(store.list_sales_page(None).is_err());
 }

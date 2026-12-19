@@ -1,3 +1,4 @@
+import type { Catalog } from '../../domain/catalog'
 import type { ParkedOrder, Payment, ProductExtra, SaleLine, SaleRequest, SaleResult, VatBreakdown } from '../../domain/register'
 
 export type LineUpdate = {
@@ -59,6 +60,8 @@ export type SalePage = {
 }
 
 export type RegisterStorage = {
+  getCatalog?: () => Promise<Catalog>
+  saveCatalog?: (catalog: Catalog) => Promise<Catalog>
   reserve: (request: SaleRequest, previousId: string | null) => Promise<string>
   confirmCard: (requestId: string) => Promise<void>
   release: (requestId: string) => Promise<string | null>

@@ -18,6 +18,9 @@ use std::sync::Mutex;
 const MIGRATION_0001: &str = include_str!("../migrations/0001_init.sql");
 const MIGRATION_0002: &str = include_str!("../migrations/0002_orders_payments.sql");
 const MIGRATION_0003: &str = include_str!("../migrations/0003_integrity.sql");
+const MIGRATION_0005: &str = include_str!("../migrations/0005_catalog.sql");
+/// Aktuelle Schemaversion (`PRAGMA user_version`).
+const SCHEMA_VERSION: i64 = 5;
 
 const MAX_REQUEST_ID_LEN: usize = 200;
 const MAX_ID_LEN: usize = 200;
@@ -99,6 +102,7 @@ pub struct SaleLine {
 }
 
 /// Gemeinsamer Bestellentwurf für Parken und Kassieren.
+#[cfg(test)]
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OrderDraft {
@@ -356,7 +360,7 @@ impl Store {
         if let Some(result) = Self::lookup(&conn, &validated)? {
             return Ok(Some(result));
         }
-        catalog::check_lines(&request.lines)?;
+        Self::check_catalog(&conn, &validated)?;
         Self::check_parked_available(&conn, &validated)?;
         Ok(None)
     }
@@ -415,6 +419,65 @@ impl Store {
         Err("Diese Buchungs-ID gehört zu einer anderen Bestellung.".into())
     }
 
+    /// Neue Positionen müssen dem aktiven Katalog entsprechen. Unveränderte
+    /// Positionen der tatsächlich gespeicherten Parkbestellung behalten ihre
+    /// ursprünglichen Konditionen. Bereits gebuchte Verkäufe werden vorher
+    /// über [`Store::lookup`] unabhängig vom Katalog erkannt.
+    fn check_catalog(conn: &Connection, validated: &ValidatedSale) -> Result<(), String> {
+        let snapshot = match &validated.parked_order_id {
+            Some(id) => load_parked_lines(conn, id)?,
+            None => Vec::new(),
+        };
+        let lines: Vec<SaleLine> = validated
+            .order
+            .lines
+            .iter()
+            .map(|line| line.line.clone())
+            .collect();
+        catalog::check_lines(conn, &lines, &snapshot)
+    }
+
+    /// Gibt an, ob bereits Verkäufe, Parkbestellungen oder Katalogänderungen
+    /// gespeichert sind. Leere Reste eines abgebrochenen Erststarts zählen nicht.
+    pub fn has_records(&self) -> Result<bool, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Datenbanksperre ist beschädigt")?;
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM sales) OR EXISTS(SELECT 1 FROM parked_orders) \
+             OR EXISTS(SELECT 1 FROM catalog_meta WHERE revision > 1)",
+            [],
+            |row| row.get(0),
+        )
+        .map_err(|e| format!("Datenbestand konnte nicht geprüft werden: {e}"))
+    }
+
+    /// Liefert den gespeicherten Artikelkatalog.
+    pub fn get_catalog(&self) -> Result<catalog::Catalog, String> {
+        let conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Datenbanksperre ist beschädigt")?;
+        catalog::load(&conn)
+    }
+
+    /// Speichert den vollständigen Katalog atomar mit Revisionsprüfung.
+    /// Verkäufe, Zahlungen und Parkbestellungen bleiben unverändert.
+    pub fn save_catalog(&self, catalog: catalog::Catalog) -> Result<catalog::Catalog, String> {
+        let mut conn = self
+            .conn
+            .lock()
+            .map_err(|_| "Datenbanksperre ist beschädigt".to_string())?;
+        let tx = conn
+            .transaction_with_behavior(TransactionBehavior::Immediate)
+            .map_err(|e| format!("Transaktion konnte nicht gestartet werden: {e}"))?;
+        let saved = catalog::replace(&tx, catalog)?;
+        tx.commit()
+            .map_err(|e| format!("Transaktion konnte nicht abgeschlossen werden: {e}"))?;
+        Ok(saved)
+    }
+
     fn check_parked_available(conn: &Connection, validated: &ValidatedSale) -> Result<(), String> {
         let Some(parked_id) = &validated.parked_order_id else {
             return Ok(());
@@ -469,7 +532,7 @@ impl Store {
         if let Some(result) = Self::lookup(&tx, &validated)? {
             return Ok(result);
         }
-        catalog::check_lines(&request.lines)?;
+        Self::check_catalog(&tx, &validated)?;
         Self::check_parked_available(&tx, &validated)?;
 
         tx.execute(
@@ -619,6 +682,10 @@ impl Store {
         if sold {
             return Err("Diese Parkbestellung wurde bereits abgerechnet.".into());
         }
+        // Nur die tatsächlich unter dieser ID gespeicherten Positionen dürfen
+        // ihre ursprünglichen Konditionen behalten.
+        let snapshot = load_parked_lines(&tx, &order.id)?;
+        catalog::check_lines(&tx, &order.lines, &snapshot)?;
         tx.execute(
             "INSERT INTO parked_orders \
              (id, name, note, discount_cents, created_at, updated_at) \
@@ -1417,9 +1484,8 @@ fn verify_reversal_sale(conn: &Connection, header: &SaleHeader) -> Result<Verifi
     validate_note(reason, MAX_REASON_LEN, "Stornogrund").map_err(|_| {
         "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".to_string()
     })?;
-    validate_visible_text(reason, MAX_REASON_LEN, "Stornogrund").map_err(|_| {
-        "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".to_string()
-    })?;
+    // Alte Gegenbuchungen konnten unsichtbare Gründe enthalten. Der Originaltext
+    // bleibt erhalten. Bei neuen Stornos ist sichtbarer Text zwingend.
     let original_header = load_sale_header_by_id(conn, original_id)?.ok_or_else(|| {
         "Gespeicherte Gegenbuchung ist inkonsistent und für Buchungen gesperrt.".to_string()
     })?;
@@ -1541,7 +1607,13 @@ fn build_sale_record(
     header: SaleHeader,
     reversal_header: Option<SaleHeader>,
 ) -> Result<SaleRecord, String> {
-    let lines = load_sale_lines(conn, header.id)?
+    let verified = if header.is_reversal {
+        verify_reversal_sale(conn, &header)?
+    } else {
+        verify_original_sale(conn, &header)?
+    };
+    let lines = verified
+        .lines
         .into_iter()
         .map(|stored| SaleLineRecord {
             line_id: stored.line.line_id,
@@ -1557,7 +1629,8 @@ fn build_sale_record(
             discounted_gross_cents: stored.discounted_gross_cents,
         })
         .collect();
-    let payments = load_sale_payments(conn, header.id)?
+    let payments = verified
+        .payments
         .into_iter()
         .map(|payment| PaymentRecord {
             method: payment.method,
@@ -1567,7 +1640,7 @@ fn build_sale_record(
             change_cents: payment.change_cents,
         })
         .collect();
-    let vat_breakdown = load_sale_vat(conn, header.id)?;
+    let vat_breakdown = verified.vat;
     let reversal = match &reversal_header {
         Some(reversal) => Some(reversal_info(conn, reversal)?),
         None => None,
@@ -1598,7 +1671,7 @@ fn build_sale_record(
 /// Zusammenfassung einer Gegenbuchung. `card_refund_cents` ist der positive
 /// Erstattungsbetrag; bestätigt ist er nur mit gespeichertem Zeitpunkt.
 fn reversal_info(conn: &Connection, reversal: &SaleHeader) -> Result<ReversalInfo, String> {
-    let payments = load_sale_payments(conn, reversal.id)?;
+    let payments = verify_reversal_sale(conn, reversal)?.payments;
     let mut card_refund_cents: i64 = 0;
     let mut card_refund_confirmed = false;
     for payment in payments
@@ -1617,7 +1690,11 @@ fn reversal_info(conn: &Connection, reversal: &SaleHeader) -> Result<ReversalInf
         sale_id: reversal.id,
         created_at: reversal.created_at.clone(),
         total_cents: reversal.total_cents,
-        reason: reversal.reversal_reason.clone().unwrap_or_default(),
+        reason: reversal
+            .reversal_reason
+            .clone()
+            .filter(|r| r.chars().any(is_visible_char))
+            .unwrap_or_else(|| "Altbestand ohne sichtbaren Stornogrund".into()),
         card_refund_cents,
         card_refund_confirmed,
     })
@@ -1741,8 +1818,7 @@ pub fn parse_journal_request(json: &str) -> Result<SaleRequest, String> {
     let mut total_cents: i64 = 0;
     for (index, line) in request.lines.iter_mut().enumerate() {
         line.line_id = format!("legacy-{index}");
-        line.vat_rate =
-            catalog::product_vat_rate(&line.product_id).unwrap_or(catalog::DEFAULT_VAT_RATE);
+        line.vat_rate = catalog::legacy_vat_rate(&line.product_id);
         let line_gross = line
             .unit_price_cents
             .checked_mul(line.quantity)
@@ -1791,7 +1867,7 @@ fn migrate_database(conn: &mut Connection) -> Result<(), String> {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|e| format!("Schemaversion konnte nicht gelesen werden: {e}"))?;
-    if version >= 4 {
+    if version >= SCHEMA_VERSION {
         return Ok(());
     }
 
@@ -1817,7 +1893,11 @@ fn migrate_database(conn: &mut Connection) -> Result<(), String> {
         if legacy {
             backfill_legacy_sales(&tx)?;
         }
-        tx.execute_batch("PRAGMA user_version = 4;")
+        tx.execute_batch(MIGRATION_0005)
+            .map_err(|e| format!("Artikelkatalog konnte nicht angelegt werden: {e}"))?;
+        // Einmalige Erstbefüllung; ein vorhandener Katalog bleibt unverändert.
+        catalog::seed_once(&tx)?;
+        tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
             .map_err(|e| format!("Schemaversion konnte nicht gespeichert werden: {e}"))?;
         tx.commit()
             .map_err(|e| format!("Migration konnte nicht abgeschlossen werden: {e}"))
@@ -1859,7 +1939,7 @@ fn backfill_legacy_sales(tx: &Transaction<'_>) -> Result<(), String> {
         };
         let mut by_rate: BTreeMap<i64, i64> = BTreeMap::new();
         for (line_id, product_id, gross_cents) in lines {
-            let rate = catalog::product_vat_rate(&product_id).unwrap_or(catalog::DEFAULT_VAT_RATE);
+            let rate = catalog::legacy_vat_rate(&product_id);
             tx.execute(
                 "UPDATE sale_lines SET vat_permille = ?1 WHERE id = ?2",
                 params![rate, line_id],
@@ -1954,7 +2034,7 @@ fn validate_note(note: &str, max_len: usize, label: &str) -> Result<(), String> 
 }
 
 /// Gleiche Unicode-Kategorien wie visibleText.ts, einschließlich leerer Füllzeichen.
-fn is_visible_char(c: char) -> bool {
+pub(crate) fn is_visible_char(c: char) -> bool {
     static INVISIBLE: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"[\p{Z}\p{C}\p{M}\p{Default_Ignorable_Code_Point}\x{2800}]").unwrap()
     });
@@ -2077,15 +2157,6 @@ fn vat_breakdown_from_gross(by_rate: &BTreeMap<i64, i64>) -> Result<Vec<VatBreak
         });
     }
     Ok(breakdown)
-}
-
-fn validate_order(
-    lines: &[SaleLine],
-    note: &str,
-    discount_cents: i64,
-) -> Result<ValidatedOrder, String> {
-    catalog::check_lines(lines)?;
-    calculate_order(lines, note, discount_cents)
 }
 
 fn calculate_order(
@@ -2246,12 +2317,7 @@ fn validate_parked_order(order: &ParkedOrder) -> Result<(), String> {
         return Err("Name der Parkbestellung ist ungültig".into());
     }
     validate_visible_text(&order.name, MAX_PARKED_NAME_LEN, "Name der Parkbestellung")?;
-    let draft = OrderDraft {
-        lines: order.lines.clone(),
-        note: order.note.clone(),
-        discount_cents: order.discount_cents,
-    };
-    validate_order(&draft.lines, &draft.note, draft.discount_cents)?;
+    calculate_order(&order.lines, &order.note, order.discount_cents)?;
     Ok(())
 }
 

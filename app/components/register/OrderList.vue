@@ -11,6 +11,7 @@ import {
 const props = defineProps<{
   lines: readonly SaleLine[]
   disabled?: boolean
+  historicalIds?: ReadonlySet<string>
 }>()
 
 const emit = defineEmits<{
@@ -148,6 +149,7 @@ watch(
         <span>Notiz: {{ lineNote(line) }}</span>
       </p>
 
+      <p v-if="historicalIds?.has(line.lineId)" class="line-note">Geparkt zum ursprünglichen Preis</p>
       <div class="line-bottom">
         <div class="qty-controls" role="group" :aria-label="`Menge ${lineLabel(line)}`">
           <button
@@ -161,7 +163,7 @@ watch(
           <strong aria-live="polite">{{ line.quantity }}</strong>
           <button
             type="button"
-            :disabled="disabled"
+            :disabled="disabled || historicalIds?.has(line.lineId)"
             :aria-label="`Menge von ${lineLabel(line)} erhöhen`"
             @click="emit('increment', lineKey(line))"
           >

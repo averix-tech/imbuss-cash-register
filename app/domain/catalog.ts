@@ -1,9 +1,14 @@
 import products from './products.json'
+import { trimVisibleText } from './visibleText'
 
-export type CategoryId = 'speisen' | 'getraenke' | 'snacks'
+/** Stabile, frei vergebene ID einer Warengruppe. */
+export type CategoryId = string
 
 /** Österreichischer Umsatzsteuersatz in Prozent. */
 export type VatRate = 4.9 | 10 | 20
+
+/** Auswählbare Steuersätze in der Reihenfolge der Oberfläche. */
+export const VAT_RATES: readonly VatRate[] = [4.9, 10, 20]
 
 /** Auswählbares Extra eines Produkts mit eigenem Preis in ganzzahligen Cent. */
 export type ProductExtra = {
@@ -23,14 +28,62 @@ export type Product = {
   unitPriceCents: number
   categoryId: CategoryId
   vatRate: VatRate
+  /** Steuersatz, sobald mindestens ein Extra gewählt ist. Fehlt er, gilt vatRate. */
+  vatRateWithExtras?: VatRate
   extras: ProductExtra[]
 }
+
+export type ButtonColor = 'auto' | 'orange' | 'blue' | 'green' | 'rose' | 'violet' | 'yellow'
+
+export const BUTTON_COLORS: readonly ButtonColor[] = ['auto', 'orange', 'blue', 'green', 'rose', 'violet', 'yellow']
+
+/** Farben, die „auto“ je nach Position der Warengruppe annimmt. */
+export const AUTO_CATEGORY_COLORS: readonly Exclude<ButtonColor, 'auto'>[] = ['orange', 'blue', 'green', 'rose', 'violet', 'yellow']
+
+export type CatalogProduct = Product & {
+  /** Beschriftung der Kassentaste; leer bedeutet Artikelname. */
+  buttonLabel: string
+  buttonColor: ButtonColor
+  visible: boolean
+  archived: boolean
+  vatRateWithExtras: VatRate
+}
+
+/**
+ * Lokal gespeichertes Sortiment. Die Reihenfolge der Arrays bestimmt die
+ * Position der Warengruppen und der Tasten innerhalb ihrer Warengruppe.
+ */
+export type Catalog = {
+  revision: number
+  categories: ProductCategory[]
+  products: CatalogProduct[]
+}
+
+/** Grenzen entsprechen den Prüfungen in src-tauri/src/store.rs. */
+export const MAX_PRICE_CENTS = 100_000_000
+export const MAX_EXTRAS_PER_PRODUCT = 50
+export const MAX_NAME_BYTES = 200
+export const MAX_ID_BYTES = 200
+export const MAX_CATEGORIES = 100
+export const MAX_PRODUCTS = 2000
 
 export const PRODUCT_CATEGORIES: readonly ProductCategory[] = [
   { id: 'speisen', label: 'Speisen' },
   { id: 'getraenke', label: 'Getränke' },
   { id: 'snacks', label: 'Snacks & Süßes' },
 ]
+
+/** Bestehende Ausnahmen beim Steuersatz mit Extras (Gebäck mit Belag/Service: 10 %). */
+const DEFAULT_RATES_WITH_EXTRAS: Readonly<Record<string, VatRate>> = { kornspitz: 10 }
+
+export function isVatRate(value: unknown): value is VatRate {
+  return value === 4.9 || value === 10 || value === 20
+}
+
+/** Formatiert einen Steuersatz deutsch, z. B. 4,9 %. */
+export function formatVatRate(rate: VatRate): string {
+  return `${String(rate).replace('.', ',')} %`
+}
 
 function validateExtra(productName: string, extra: ProductExtra): ProductExtra {
   if (typeof extra.id !== 'string' || extra.id.trim() === '') {
@@ -48,7 +101,7 @@ function validateExtra(productName: string, extra: ProductExtra): ProductExtra {
 export const PRODUCTS: readonly Product[] = products.map(product => {
   const category = PRODUCT_CATEGORIES.find(entry => entry.id === product.categoryId)
   if (!category) throw new Error(`Unbekannte Warengruppe für ${product.name}`)
-  if (product.vatRate !== 4.9 && product.vatRate !== 10 && product.vatRate !== 20) {
+  if (!isVatRate(product.vatRate)) {
     throw new RangeError(`Ungültiger Steuersatz für ${product.name}`)
   }
   const extras = product.extras.map(extra => validateExtra(product.name, extra))
@@ -61,6 +114,300 @@ export const PRODUCTS: readonly Product[] = products.map(product => {
     unitPriceCents: product.unitPriceCents,
     categoryId: category.id,
     vatRate: product.vatRate,
+    vatRateWithExtras: DEFAULT_RATES_WITH_EXTRAS[product.productId] ?? product.vatRate,
     extras,
   }
 })
+
+/** Steuersatz einer Auswahl: mit mindestens einem Extra gilt vatRateWithExtras. */
+export function vatRateFor(product: Product, extraCount: number): VatRate {
+  return extraCount > 0 ? product.vatRateWithExtras ?? product.vatRate : product.vatRate
+}
+
+/** Beschriftung der Kassentaste, bei leerer Beschriftung der Artikelname. */
+export function buttonLabelOf(product: Product & { buttonLabel?: string }): string {
+  return trimVisibleText(product.buttonLabel ?? '') ?? product.name
+}
+
+/** Nur sichtbare und nicht archivierte Produkte erscheinen im Tastenfeld. */
+export function isSellable(product: Product & { visible?: boolean, archived?: boolean }): boolean {
+  return product.visible !== false && product.archived !== true
+}
+
+/** Startsortiment aus der Demovorschau als bearbeitbarer Katalog. */
+export function createDefaultCatalog(): Catalog {
+  return {
+    revision: 0,
+    categories: PRODUCT_CATEGORIES.map(category => ({ ...category })),
+    products: PRODUCTS.map(product => ({
+      ...product,
+      extras: product.extras.map(extra => ({ ...extra })),
+      vatRateWithExtras: product.vatRateWithExtras ?? product.vatRate,
+      buttonLabel: '',
+      buttonColor: 'auto',
+      visible: true,
+      archived: false,
+    })),
+  }
+}
+
+/** Unabhängige Tiefenkopie eines Katalogs. */
+export function cloneCatalog(catalog: Catalog): Catalog {
+  return {
+    revision: catalog.revision,
+    categories: catalog.categories.map(category => ({ id: category.id, label: category.label })),
+    products: catalog.products.map(cloneCatalogProduct),
+  }
+}
+
+export function cloneCatalogProduct(product: CatalogProduct): CatalogProduct {
+  return {
+    productId: product.productId,
+    name: product.name,
+    unitPriceCents: product.unitPriceCents,
+    categoryId: product.categoryId,
+    vatRate: product.vatRate,
+    vatRateWithExtras: product.vatRateWithExtras,
+    extras: product.extras.map(extra => ({ id: extra.id, name: extra.name, priceCents: extra.priceCents })),
+    buttonLabel: product.buttonLabel,
+    buttonColor: product.buttonColor,
+    visible: product.visible,
+    archived: product.archived,
+  }
+}
+
+/** Verkaufsfähige Produkte in Tastenreihenfolge, nur aus bekannten Warengruppen. */
+export function sellableProducts(catalog: Catalog): CatalogProduct[] {
+  const known = new Set(catalog.categories.map(category => category.id))
+  return catalog.products.filter(product => isSellable(product) && known.has(product.categoryId))
+}
+
+export function utf8ByteLength(value: string): number {
+  return new TextEncoder().encode(value).length
+}
+
+/** Feldfehler mit stabilem Schlüssel, z. B. "product:bosna:name" oder "product:bosna:extra:scharf:price". */
+export type CatalogIssue = {
+  key: string
+  message: string
+}
+
+export class CatalogValidationError extends Error {
+  readonly issues: CatalogIssue[]
+
+  constructor(issues: CatalogIssue[]) {
+    super(issues[0]?.message ?? 'Sortiment ist ungültig.')
+    this.name = 'CatalogValidationError'
+    this.issues = issues
+  }
+}
+
+export const issueKey = {
+  category: (id: string, field: 'label' | 'id') => `category:${id}:${field}`,
+  product: (id: string, field: 'name' | 'price' | 'category' | 'vat' | 'vatWithExtras' | 'buttonLabel' | 'buttonColor' | 'extras' | 'id' | 'flags') =>
+    `product:${id}:${field}`,
+  extra: (productId: string, extraId: string, field: 'name' | 'price' | 'id') => `product:${productId}:extra:${extraId}:${field}`,
+}
+
+// eslint-disable-next-line no-control-regex
+const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
+
+function checkId(value: unknown, label: string): string | null {
+  if (typeof value !== 'string' || value.trim() === '') return `${label} fehlt.`
+  if (value.trim() !== value || CONTROL.test(value) || utf8ByteLength(value) > MAX_ID_BYTES) {
+    return `${label} ist ungültig.`
+  }
+  return null
+}
+
+function checkName(value: unknown, label: string): string | null {
+  if (typeof value !== 'string' || trimVisibleText(value) === null) return `${label} darf nicht leer sein.`
+  if (CONTROL.test(value)) return `${label} darf keine Steuerzeichen enthalten.`
+  if (utf8ByteLength(value.trim()) > MAX_NAME_BYTES) return `${label} ist zu lang (höchstens ${MAX_NAME_BYTES} Byte).`
+  return null
+}
+
+function checkPrice(value: unknown, minimum: 0 | 1, label: string): string | null {
+  if (typeof value !== 'number' || !Number.isSafeInteger(value)) return `${label} muss ein Betrag in Euro und Cent sein.`
+  if (value < minimum) return minimum === 1 ? `${label} muss größer als 0 € sein.` : `${label} darf nicht negativ sein.`
+  if (value > MAX_PRICE_CENTS) return `${label} darf höchstens 1.000.000,00 € betragen.`
+  return null
+}
+
+/**
+ * Prüft einen Katalog vollständig und liefert alle Feldfehler in deutscher
+ * Sprache. Ein leeres Ergebnis bedeutet: speicher- und verkaufsfähig.
+ */
+export function validateCatalog(catalog: Catalog): CatalogIssue[] {
+  const issues: CatalogIssue[] = []
+  const add = (key: string, message: string | null) => {
+    if (message) issues.push({ key, message })
+  }
+
+  if (!catalog || typeof catalog !== 'object') return [{ key: 'catalog', message: 'Sortiment fehlt.' }]
+  if (!Number.isSafeInteger(catalog.revision) || catalog.revision < 0) {
+    add('catalog', 'Sortimentsstand ist ungültig.')
+  }
+  if (!Array.isArray(catalog.categories) || !Array.isArray(catalog.products)) {
+    return [...issues, { key: 'catalog', message: 'Sortiment ist unvollständig.' }]
+  }
+  if (catalog.categories.length > MAX_CATEGORIES) add('catalog', `Höchstens ${MAX_CATEGORIES} Warengruppen möglich.`)
+  if (catalog.products.length > MAX_PRODUCTS) add('catalog', `Höchstens ${MAX_PRODUCTS} Artikel möglich.`)
+
+  const categoryIds = new Set<string>()
+  const categoryLabels = new Set<string>()
+  for (const category of catalog.categories) {
+    const idError = checkId(category.id, 'Warengruppen-ID')
+    add(issueKey.category(String(category.id), 'id'), idError)
+    if (!idError) {
+      if (categoryIds.has(category.id)) add(issueKey.category(category.id, 'id'), 'Warengruppen-ID ist doppelt vergeben.')
+      categoryIds.add(category.id)
+    }
+    const labelError = checkName(category.label, 'Name der Warengruppe')
+    add(issueKey.category(String(category.id), 'label'), labelError)
+    if (!labelError) {
+      const normalized = category.label.trim().toLocaleLowerCase('de-AT')
+      if (categoryLabels.has(normalized)) {
+        add(issueKey.category(category.id, 'label'), `Warengruppe „${category.label.trim()}“ gibt es bereits.`)
+      }
+      categoryLabels.add(normalized)
+    }
+  }
+
+  const productIds = new Set<string>()
+  for (const product of catalog.products) {
+    const pid = String(product.productId)
+    const idError = checkId(product.productId, 'Artikel-ID')
+    add(issueKey.product(pid, 'id'), idError)
+    if (!idError) {
+      if (productIds.has(pid)) add(issueKey.product(pid, 'id'), 'Artikel-ID ist doppelt vergeben.')
+      productIds.add(pid)
+    }
+    add(issueKey.product(pid, 'name'), checkName(product.name, 'Artikelname'))
+    add(issueKey.product(pid, 'price'), checkPrice(product.unitPriceCents, 1, 'Preis'))
+    if (!categoryIds.has(product.categoryId)) add(issueKey.product(pid, 'category'), 'Bitte eine Warengruppe wählen.')
+    if (!isVatRate(product.vatRate)) add(issueKey.product(pid, 'vat'), 'Steuersatz muss 4,9 %, 10 % oder 20 % sein.')
+    if (!isVatRate(product.vatRateWithExtras)) {
+      add(issueKey.product(pid, 'vatWithExtras'), 'Steuersatz mit Extras muss 4,9 %, 10 % oder 20 % sein.')
+    }
+    if (typeof product.buttonLabel !== 'string') {
+      add(issueKey.product(pid, 'buttonLabel'), 'Tastenbeschriftung ist ungültig.')
+    } else if (CONTROL.test(product.buttonLabel)) {
+      add(issueKey.product(pid, 'buttonLabel'), 'Tastenbeschriftung darf keine Steuerzeichen enthalten.')
+    } else if (utf8ByteLength(product.buttonLabel.trim()) > MAX_NAME_BYTES) {
+      add(issueKey.product(pid, 'buttonLabel'), `Tastenbeschriftung ist zu lang (höchstens ${MAX_NAME_BYTES} Byte).`)
+    }
+    if (!BUTTON_COLORS.includes(product.buttonColor)) add(issueKey.product(pid, 'buttonColor'), 'Bitte eine Tastenfarbe wählen.')
+    if (typeof product.visible !== 'boolean' || typeof product.archived !== 'boolean') {
+      add(issueKey.product(pid, 'flags'), 'Sichtbarkeit ist ungültig.')
+    }
+
+    if (!Array.isArray(product.extras)) {
+      add(issueKey.product(pid, 'extras'), 'Extras sind ungültig.')
+      continue
+    }
+    if (product.extras.length > MAX_EXTRAS_PER_PRODUCT) {
+      add(issueKey.product(pid, 'extras'), `Höchstens ${MAX_EXTRAS_PER_PRODUCT} Extras pro Artikel möglich.`)
+    }
+    const extraIds = new Set<string>()
+    const extraNames = new Set<string>()
+    for (const extra of product.extras) {
+      const eid = String(extra.id)
+      const extraIdError = checkId(extra.id, 'Extra-ID')
+      add(issueKey.extra(pid, eid, 'id'), extraIdError)
+      if (!extraIdError) {
+        if (extraIds.has(eid)) add(issueKey.extra(pid, eid, 'id'), 'Extra-ID ist doppelt vergeben.')
+        extraIds.add(eid)
+      }
+      const nameError = checkName(extra.name, 'Name des Extras')
+      add(issueKey.extra(pid, eid, 'name'), nameError)
+      if (!nameError) {
+        const normalized = extra.name.trim().toLocaleLowerCase('de-AT')
+        if (extraNames.has(normalized)) add(issueKey.extra(pid, eid, 'name'), `Extra „${extra.name.trim()}“ gibt es bereits.`)
+        extraNames.add(normalized)
+      }
+      add(issueKey.extra(pid, eid, 'price'), checkPrice(extra.priceCents, 0, 'Aufpreis'))
+    }
+  }
+  return issues
+}
+
+/**
+ * Liefert eine bereinigte Kopie (Namen und Beschriftungen ohne äußere
+ * Leerzeichen) oder wirft CatalogValidationError mit allen Feldfehlern.
+ */
+export function normalizeCatalog(catalog: Catalog): Catalog {
+  const issues = validateCatalog(catalog)
+  if (issues.length) throw new CatalogValidationError(issues)
+  const copy = cloneCatalog(catalog)
+  for (const category of copy.categories) category.label = category.label.trim()
+  for (const product of copy.products) {
+    product.name = product.name.trim()
+    product.buttonLabel = trimVisibleText(product.buttonLabel) ?? ''
+    for (const extra of product.extras) extra.name = extra.name.trim()
+  }
+  return copy
+}
+
+/** Wandelt einen Katalogartikel in den Basistyp für Warenkorb und Belege um. */
+export function toProduct(product: CatalogProduct): Product {
+  return {
+    productId: product.productId,
+    name: product.name,
+    unitPriceCents: product.unitPriceCents,
+    categoryId: product.categoryId,
+    vatRate: product.vatRate,
+    vatRateWithExtras: product.vatRateWithExtras,
+    extras: product.extras.map(extra => ({ ...extra })),
+  }
+}
+
+function randomToken(): string {
+  const cryptoApi = globalThis.crypto
+  if (cryptoApi?.randomUUID) return cryptoApi.randomUUID().replace(/-/g, '').slice(0, 10)
+  return Math.random().toString(36).slice(2, 12).padEnd(10, '0')
+}
+
+/** Erzeugt eine neue, nicht vergebene stabile ID wie "artikel-3f9a…". */
+export function createUniqueId(prefix: string, existing: Iterable<string>, token: () => string = randomToken): string {
+  const taken = new Set(existing)
+  for (let attempt = 0; attempt < 100; attempt++) {
+    const id = `${prefix}-${token()}`
+    if (!taken.has(id)) return id
+  }
+  throw new Error('Es konnte keine freie ID erzeugt werden.')
+}
+
+/** Verschiebt ein Element unveränderlich; Ziel außerhalb des Arrays wird ignoriert. */
+export function moveItem<T>(items: readonly T[], from: number, to: number): T[] {
+  const next = [...items]
+  if (from < 0 || from >= next.length || to < 0 || to >= next.length || from === to) return next
+  const [item] = next.splice(from, 1)
+  next.splice(to, 0, item as T)
+  return next
+}
+
+/**
+ * Verschiebt einen Artikel innerhalb seiner Warengruppe um eine Position
+ * (direction -1 nach vorne, +1 nach hinten). Andere Artikel behalten ihre Plätze.
+ */
+export function moveProductWithinCategory(
+  productsInOrder: readonly CatalogProduct[],
+  productId: string,
+  direction: -1 | 1,
+  includeArchived = false,
+): CatalogProduct[] {
+  const product = productsInOrder.find(entry => entry.productId === productId)
+  if (!product) return [...productsInOrder]
+  const peers = productsInOrder
+    .map((entry, index) => ({ entry, index }))
+    .filter(({ entry }) => entry.categoryId === product.categoryId && (includeArchived || !entry.archived))
+  const position = peers.findIndex(({ entry }) => entry.productId === productId)
+  const neighbour = peers[position + direction]
+  if (position < 0 || !neighbour) return [...productsInOrder]
+  const next = [...productsInOrder]
+  const own = peers[position]!.index
+  next[own] = neighbour.entry
+  next[neighbour.index] = product
+  return next
+}

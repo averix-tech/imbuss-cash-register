@@ -2,6 +2,7 @@
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import RegisterScreen from '../app/components/RegisterScreen.vue'
+import { createDefaultCatalog, type Catalog } from '../app/domain/catalog'
 import { createSaleRequest, createSaleResult, type SaleRequest, type SaleResult, type ParkedOrder } from '../app/domain/register'
 
 enableAutoUnmount(afterEach)
@@ -440,4 +441,125 @@ it('zeigt vor erfolgreicher Reservierung bei Journalfehler keine Zahlungsbestät
   await screen.get('.retry').trigger('click')
   await flushPromises()
   expect(screen.get('.order-line').text()).toContain('Käsekrainer')
+})
+
+it('verkauft neue Tasten mit dem gespeicherten Artikel, Extra und passendem Steuersatz', async () => {
+  let catalog = createDefaultCatalog()
+  const storage = {
+    ...ledger(),
+    getCatalog: vi.fn(async () => catalog),
+    saveCatalog: vi.fn(async (next: Catalog) => {
+      catalog = { ...next, revision: next.revision + 1 }
+      throw new Error('Antwort nach Commit verloren')
+    }),
+  }
+  const saveSale = vi.fn(async (request: SaleRequest) => createSaleResult(request, 5))
+  const screen = mount(RegisterScreen, { props: { storage, saveSale } })
+  await flushPromises()
+  await screen.get('.catalog').trigger('click')
+  await screen.get('.add-product').trigger('click')
+  await screen.get('#cm-name').setValue('Grillteller')
+  await screen.get('#cm-price').setValue('8,90')
+  await screen.get('#cm-button-label').setValue('Grillmix')
+  await screen.findAll('[aria-labelledby="cm-vat-extras"] button')[2]!.trigger('click')
+  await screen.get('.add-extra').trigger('click')
+  await screen.get('.extra-name-input').setValue('Mais')
+  await screen.get('[aria-label="Aufpreis von Extra 1"]').setValue('1,10')
+  await screen.get('.save-button').trigger('click')
+  await flushPromises()
+  expect(storage.saveCatalog).toHaveBeenCalledTimes(1)
+  expect(storage.getCatalog).toHaveBeenCalledTimes(2)
+  await screen.get('[aria-label^="Grillmix hinzufügen"]').trigger('click')
+  expect(screen.get('.order-line').text()).toContain('10 % USt')
+  await screen.get('.edit-button').trigger('click')
+  await screen.get('.extra-option').trigger('click')
+  await screen.get('.save-button').trigger('click')
+  expect(screen.get('.order-line').text()).toContain('20 % USt')
+  await cash(screen)
+  const request = saveSale.mock.calls[0]![0]
+  expect(request.lines[0]).toMatchObject({
+    name: 'Grillteller', unitPriceCents: 890, vatRate: 20,
+    extras: [{ name: 'Mais', priceCents: 110 }],
+  })
+  expect(request.payments[0]?.amountCents).toBe(1000)
+})
+
+it('erhält archivierte Parkpositionen mit alten Extras und verhindert Verlust neuer Positionen', async () => {
+  const catalog = createDefaultCatalog()
+  const product = catalog.products.find(p => p.productId === 'bosna')!
+  const old = { ...bosna.lines[0]!, extras: [{ ...product.extras[0]! }] }
+  product.extras[0]!.priceCents += 300
+  product.archived = true
+  const order = { id: 'gast', name: 'Otto', lines: [old], note: '', discountCents: 0 }
+  const storage = { ...ledger(), getCatalog: async () => catalog }
+  storage.listParked.mockResolvedValue([order])
+  storage.park.mockImplementation(async (updated: ParkedOrder) => updated)
+  const saveSale = vi.fn(async (request: SaleRequest) => createSaleResult(request, 1))
+  const screen = mount(RegisterScreen, { props: { storage, saveSale } })
+  await flushPromises()
+  expect(screen.find('[aria-label^="Bosna hinzufügen"]').exists()).toBe(false)
+  await screen.get('.park').trigger('click')
+  await flushPromises()
+  await screen.get('.resume-button').trigger('click')
+  expect(screen.get('.tap-shield').exists()).toBe(true)
+  expect(screen.get('[aria-label$="erhöhen"]').attributes('disabled')).toBeDefined()
+  await screen.get('.edit-button').trigger('click')
+  expect(screen.get('.extra-option').attributes('disabled')).toBeDefined()
+  await screen.get('textarea').setValue('Ohne Zwiebel')
+  await screen.get('.save-button').trigger('click')
+  await screen.get('.product-button').trigger('click')
+  await screen.get('.park').trigger('click')
+  await flushPromises()
+  await screen.get('.discard-button').trigger('click')
+  expect(screen.get('.discard-card').text()).toContain('ungespeicherte Änderungen')
+  expect(screen.get('.confirm-discard-button').attributes('disabled')).toBeDefined()
+  await screen.get('.cancel-discard').trigger('click')
+  await screen.get('.dialog-head .icon-button').trigger('click')
+  await screen.get('.checkout-button').trigger('click')
+  await flushPromises()
+  expect(storage.park.mock.calls[0]![0].lines[0]).toEqual({ ...old, note: 'Ohne Zwiebel' })
+  expect(storage.park.mock.calls[0]![0].lines).toHaveLength(2)
+  expect(storage.discard).not.toHaveBeenCalled()
+})
+
+it('überschreibt bei einem Katalogfehler keinen Entwurf mit der letzten Verkaufsbestätigung', async () => {
+  const catalog = createDefaultCatalog()
+  const storage = {
+    ...ledger(),
+    getCatalog: vi.fn().mockResolvedValueOnce(catalog).mockRejectedValueOnce('Lesefehler').mockResolvedValue(catalog),
+    saveCatalog: vi.fn().mockRejectedValue('Schreibfehler'),
+  }
+  const recoverCheckout = async () => ({ request: bosna, result: createSaleResult(bosna, 12) })
+  const screen = mount(RegisterScreen, { props: { storage, recoverCheckout, saveSale: vi.fn() } })
+  await flushPromises()
+  await screen.get('.checkout-button').trigger('click')
+  await screen.get('.product-button').trigger('click')
+  await screen.get('.catalog').trigger('click')
+  await screen.get('#cm-price').setValue('7')
+  await screen.get('.save-button').trigger('click')
+  await flushPromises()
+  expect(screen.get('[role="alert"]').text()).toContain('zuerst parken')
+  expect(storage.saveCatalog).not.toHaveBeenCalled()
+  await screen.get('#cm-price').setValue('4,50')
+  await screen.get('#cm-button-label').setValue('Käse')
+  await screen.get('.save-button').trigger('click')
+  await flushPromises()
+  await screen.get('.retry').trigger('click')
+  await flushPromises()
+  expect(screen.get('.order-line').text()).toContain('Käsekrainer')
+  expect(screen.get('.checkout-button').text()).toBe('Kassieren')
+})
+
+it('fasst eine umbenannte Parkposition nicht mit neuen Artikeln zum gleichen Preis zusammen', async () => {
+  const catalog = createDefaultCatalog()
+  catalog.products.find(p => p.productId === 'bosna')!.name = 'Neue Bosna'
+  const storage = { ...ledger(), getCatalog: async () => catalog }
+  storage.listParked.mockResolvedValue([{ ...bosna, name: 'Otto', id: 'alt' }])
+  const screen = mount(RegisterScreen, { props: { storage, saveSale: vi.fn() } })
+  await flushPromises()
+  await screen.get('.park').trigger('click')
+  await flushPromises()
+  await screen.get('.resume-button').trigger('click')
+  await screen.get('[aria-label^="Neue Bosna hinzufügen"]').trigger('click')
+  expect(screen.findAll('.line-title strong').map(node => node.text())).toEqual(['Bosna', 'Neue Bosna'])
 })

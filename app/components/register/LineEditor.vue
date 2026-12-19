@@ -8,10 +8,13 @@ import {
   type ProductExtra,
   type SaleLine,
 } from '../../domain/register'
+import { formatVatRate, type Product } from '../../domain/catalog'
 import type { LineUpdate } from './types'
 
 const props = defineProps<{
   line: SaleLine
+  historical?: boolean
+  product?: Product
   availableExtras?: readonly ProductExtra[]
   busy?: boolean
   error?: string
@@ -130,8 +133,11 @@ onUnmounted(() => {
 
         <section class="section" aria-labelledby="line-editor-extras">
           <h3 id="line-editor-extras">Extras</h3>
-          <p v-if="options.some(extra => extra.id === 'service')" class="muted">
-            Unbelegt zum Mitnehmen 4,9 % USt · Mit Butter oder Service vor Ort 10 % USt
+          <p v-if="historical" class="muted">
+            Geparkte Position aus einem früheren Sortiment. Preis, USt und Extras bleiben erhalten.
+          </p>
+          <p v-else-if="product?.vatRateWithExtras && product.vatRateWithExtras !== product.vatRate" class="muted">
+            Ohne Extras {{ formatVatRate(product.vatRate) }} USt · Mit Extras {{ formatVatRate(product.vatRateWithExtras) }} USt
           </p>
           <p v-if="options.length === 0" class="muted">
             Für diesen Artikel sind keine Extras hinterlegt.
@@ -144,7 +150,7 @@ onUnmounted(() => {
               class="extra-option"
               :class="{ selected: isSelected(extra.id) }"
               :aria-pressed="isSelected(extra.id)"
-              :disabled="busy"
+              :disabled="busy || historical"
               @click="toggleExtra(extra)"
             >
               <span class="extra-check" aria-hidden="true">

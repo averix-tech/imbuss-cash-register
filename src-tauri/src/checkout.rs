@@ -3,6 +3,7 @@
 //! IPC-Rückgabewert lässt sich deshalb auch nach einem Prozessabbruch abgleichen.
 #[cfg(test)]
 use crate::catalog;
+use crate::catalog::Catalog;
 use crate::store::{
     open_database, parse_journal_request, ParkedOrder, PaymentMethod, ReverseSaleRequest,
     SaleRequest, SaleResult, SalesPage, Store,
@@ -140,6 +141,19 @@ impl Register {
         })
     }
 
+    pub fn get_catalog(&self, dir: &Path) -> Result<Catalog, String> {
+        self.with_session(dir, false, |session| {
+            session.store.get_catalog().map_err(financial_error)
+        })
+    }
+
+    /// Katalogänderungen sind nur ohne offene oder ungeklärte Zahlung erlaubt.
+    pub fn save_catalog(&self, dir: &Path, catalog: Catalog) -> Result<Catalog, String> {
+        self.with_session(dir, true, |session| {
+            session.store.save_catalog(catalog).map_err(financial_error)
+        })
+    }
+
     pub fn list_parked_orders(&self, dir: &Path) -> Result<Vec<ParkedOrder>, String> {
         self.with_session(dir, false, |session| {
             session.store.list_parked_orders().map_err(financial_error)
@@ -247,18 +261,29 @@ impl Session {
         }
         let sales_path = dir.join("demo.sqlite3");
         let journal_path = dir.join("checkout.sqlite3");
-        let exists = sales_path.try_exists().map_err(|_| UNAVAILABLE)?;
         let marker = dir.join("register.initialized");
-        if exists != journal_path.try_exists().map_err(|_| UNAVAILABLE)?
-            || (!exists && marker.exists())
-            || (exists
-                && [&sales_path, &journal_path]
-                    .iter()
-                    .any(|p| p.metadata().map_or(true, |m| m.len() == 0)))
+        let initialized = marker.try_exists().map_err(|_| UNAVAILABLE)?;
+        let sales_exists = sales_path.try_exists().map_err(|_| UNAVAILABLE)?;
+        let journal_exists = journal_path.try_exists().map_err(|_| UNAVAILABLE)?;
+        let empty = |p: &Path| p.metadata().map_or(true, |m| m.len() == 0);
+        // Nach abgeschlossener Einrichtung müssen beide Dateien vollständig
+        // vorhanden sein. Fehlende oder geleerte Dateien werden nie neu angelegt.
+        if initialized
+            && (!sales_exists || !journal_exists || empty(&sales_path) || empty(&journal_path))
         {
             return Err(PAIR.into());
         }
+        // Auch ohne Marker darf ein verwaistes Journal keine neue
+        // Verkaufsdatei erhalten. Das Journal entsteht erst nach dem Ledger.
+        if journal_exists && !empty(&journal_path) && (!sales_exists || empty(&sales_path)) {
+            return Err(PAIR.into());
+        }
         let store = Store::open(&sales_path).map_err(|_| UNAVAILABLE)?;
+        let ledger_data = store.has_records().map_err(|_| UNAVAILABLE)?;
+        // Buchungen ohne zugehöriges Journal: kein leeres Journal anlegen.
+        if ledger_data && (!journal_exists || empty(&journal_path)) {
+            return Err(PAIR.into());
+        }
         let journal = open_database(&journal_path).map_err(|_| UNAVAILABLE)?;
         journal
             .busy_timeout(std::time::Duration::from_secs(2))
@@ -272,27 +297,43 @@ impl Session {
         journal
             .execute_batch("PRAGMA main.synchronous=EXTRA; PRAGMA ledger.synchronous=FULL;")
             .map_err(|_| UNAVAILABLE)?;
-        let paired:i64=journal.query_row("SELECT (SELECT count(*) FROM main.sqlite_master WHERE name='register_pair') + (SELECT count(*) FROM ledger.sqlite_master WHERE name='register_pair')",[],|row|row.get(0)).map_err(|_|PAIR)?;
-        if paired == 0 && !marker.exists() {
-            if exists {
-                // Alte Installationen nur mit vorhandenem Journal übernehmen.
+        let (in_journal, in_ledger):(bool,bool)=journal.query_row("SELECT EXISTS(SELECT 1 FROM main.sqlite_master WHERE name='register_pair'), EXISTS(SELECT 1 FROM ledger.sqlite_master WHERE name='register_pair')",[],|row|Ok((row.get(0)?,row.get(1)?))).map_err(|_|PAIR)?;
+        let data = ledger_data || has_journal_data(&journal)?;
+        // Erststart oder nie abgeschlossene Einrichtung ohne Daten, oder
+        // Übernahme einer Altinstallation, deren Verkaufsdatei noch keine
+        // Paarkennung trägt. Ein bestehendes Paar wird nie neu angelegt.
+        if !initialized && (!data || (!in_ledger && !in_journal)) {
+            if data {
+                // Vorhandene Buchungen nur mit dem zugehörigen Journal übernehmen.
                 let known:bool=journal.query_row("SELECT EXISTS(SELECT 1 FROM main.checkout) OR NOT EXISTS(SELECT 1 FROM ledger.sales)",[],|r|r.get(0)).map_err(|_|PAIR)?;
                 if !known {
                     return Err(PAIR.into());
                 }
             }
-            journal.execute_batch("BEGIN IMMEDIATE;
+            // Eine dateiübergreifende Transaktion ist bei WAL nicht atomar.
+            // Teilweise angelegte Paarkennungen einer nie abgeschlossenen
+            // Einrichtung werden deshalb vollständig neu erzeugt.
+            let tx = journal.unchecked_transaction().map_err(|_| UNAVAILABLE)?;
+            tx.execute_batch("
              CREATE TABLE IF NOT EXISTS main.checkout(slot INTEGER PRIMARY KEY CHECK(slot=1), request TEXT NOT NULL);
-             CREATE TABLE main.reservation(slot INTEGER PRIMARY KEY CHECK(slot=1),request TEXT NOT NULL, card_confirmed INTEGER NOT NULL DEFAULT 0 CHECK(card_confirmed IN (0,1)));
-             CREATE TABLE main.released(request_id TEXT PRIMARY KEY,request TEXT NOT NULL,card_confirmed INTEGER NOT NULL,cleared_at TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS main.reservation(slot INTEGER PRIMARY KEY CHECK(slot=1),request TEXT NOT NULL, card_confirmed INTEGER NOT NULL DEFAULT 0 CHECK(card_confirmed IN (0,1)));
+             CREATE TABLE IF NOT EXISTS main.released(request_id TEXT PRIMARY KEY,request TEXT NOT NULL,card_confirmed INTEGER NOT NULL,cleared_at TEXT NOT NULL);
+             CREATE TABLE IF NOT EXISTS main.register_pending(slot INTEGER PRIMARY KEY CHECK(slot=1),token TEXT NOT NULL);
+             DROP TABLE IF EXISTS main.register_pair;
+             DROP TABLE IF EXISTS ledger.register_pair;
+             DELETE FROM main.register_pending;
              CREATE TABLE main.register_pair(slot INTEGER PRIMARY KEY CHECK(slot=1),token TEXT NOT NULL);
              CREATE TABLE ledger.register_pair(slot INTEGER PRIMARY KEY CHECK(slot=1),token TEXT NOT NULL);
              INSERT INTO main.register_pair VALUES(1,hex(randomblob(16)));
              INSERT INTO ledger.register_pair SELECT * FROM main.register_pair;
-             COMMIT;").map_err(|_|UNAVAILABLE)?;
-        } else if paired != 2 {
+            ").map_err(|_|UNAVAILABLE)?;
+            tx.commit().map_err(|_| UNAVAILABLE)?;
+        } else if !(in_journal && in_ledger) {
             return Err(PAIR.into());
         }
+        journal
+            .execute_batch("CREATE TABLE IF NOT EXISTS main.register_pending(slot INTEGER PRIMARY KEY CHECK(slot=1),token TEXT NOT NULL);")
+            .map_err(|_| UNAVAILABLE)?;
         let session = Self { store, journal };
         session.check_pair()?;
         session
@@ -311,13 +352,49 @@ impl Session {
         Ok(session)
     }
 
+    /// Prüft die gemeinsame Generation beider Dateien und schließt eine durch
+    /// Absturz unterbrochene Weiterschaltung ab. Jede Teilweiterschaltung
+    /// schreibt nur eine Datei; ein veraltetes oder fremdes Gegenstück passt
+    /// weder zur aktuellen noch zur vorgemerkten Generation.
     fn check_pair(&self) -> Result<(), String> {
-        let matched:bool=self.journal.query_row("SELECT EXISTS(SELECT 1 FROM main.register_pair j JOIN ledger.register_pair s ON j.token=s.token WHERE j.slot=1 AND s.slot=1)",[],|r|r.get(0)).map_err(|_|PAIR)?;
-        if matched {
-            Ok(())
-        } else {
-            Err(PAIR.into())
+        type Tokens = (String, String, Option<String>);
+        let (journal, ledger, pending): Tokens = self
+            .journal
+            .query_row(
+                "SELECT j.token, s.token, (SELECT token FROM main.register_pending WHERE slot=1) \
+                 FROM main.register_pair j, ledger.register_pair s WHERE j.slot=1 AND s.slot=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+            )
+            .optional()
+            .map_err(|_| PAIR)?
+            .ok_or(PAIR)?;
+        match pending {
+            None if journal == ledger => Ok(()),
+            Some(next) if ledger == next || ledger == journal => self.finish_rotation(),
+            _ => Err(PAIR.into()),
         }
+    }
+
+    /// Zweiter und dritter Schritt der Weiterschaltung: erst die
+    /// Verkaufsdatei, dann das Journal übernimmt die vorgemerkte Generation.
+    /// Beide Schritte betreffen jeweils nur eine Datei und sind einzeln atomar.
+    fn finish_rotation(&self) -> Result<(), String> {
+        self.journal
+            .execute(
+                "UPDATE ledger.register_pair SET token=(SELECT token FROM main.register_pending WHERE slot=1) \
+                 WHERE slot=1 AND EXISTS(SELECT 1 FROM main.register_pending WHERE slot=1)",
+                [],
+            )
+            .map_err(|_| UNKNOWN)?;
+        let tx = self.journal.unchecked_transaction().map_err(|_| UNKNOWN)?;
+        tx.execute_batch(
+            "UPDATE main.register_pair SET token=(SELECT token FROM main.register_pending WHERE slot=1) \
+             WHERE slot=1 AND EXISTS(SELECT 1 FROM main.register_pending WHERE slot=1);
+             DELETE FROM main.register_pending;",
+        )
+        .map_err(|_| UNKNOWN)?;
+        tx.commit().map_err(|_| UNKNOWN.into())
     }
 
     fn acknowledge(&self, result: &SaleResult) -> Result<(), String> {
@@ -423,12 +500,16 @@ impl Session {
     }
 
     // Beide Dateien tragen dieselbe Generation. Bei auseinanderlaufenden
-    // Sicherungen oder unterbrochenem Dateipaar-Commit bleibt die Kasse gesperrt.
+    // Sicherungen bleibt die Kasse gesperrt. Eine Transaktion über beide
+    // Dateien wäre mit WAL nicht atomar; deshalb merkt das Journal die neue
+    // Generation zusammen mit der Journaländerung vor, und
+    // [`Session::finish_rotation`] überträgt sie danach schrittweise.
     fn rotate(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
-        tx.execute_batch(
-            "UPDATE main.register_pair SET token=hex(randomblob(16));
-            UPDATE ledger.register_pair SET token=(SELECT token FROM main.register_pair);",
+        tx.execute(
+            "INSERT OR REPLACE INTO main.register_pending(slot,token) VALUES(1,hex(randomblob(16)))",
+            [],
         )
+        .map(|_| ())
         .map_err(|_| UNKNOWN.into())
     }
 
@@ -459,6 +540,7 @@ impl Session {
         .map_err(|_| UNKNOWN)?;
         Self::rotate(&tx)?;
         tx.commit().map_err(|_| UNKNOWN)?;
+        self.finish_rotation()?;
         Ok(request.request_id)
     }
 
@@ -474,7 +556,8 @@ impl Session {
         )
         .map_err(|_| UNKNOWN)?;
         Self::rotate(&tx)?;
-        tx.commit().map_err(|_| UNKNOWN.into())
+        tx.commit().map_err(|_| UNKNOWN)?;
+        self.finish_rotation()
     }
 
     fn release(&self, id: &str) -> Result<Option<String>, String> {
@@ -498,6 +581,7 @@ impl Session {
         }
         Self::rotate(&tx)?;
         tx.commit().map_err(|_| UNKNOWN)?;
+        self.finish_rotation()?;
         Ok(previous.map(|r| r.request_id))
     }
 
@@ -528,6 +612,32 @@ impl Session {
     }
 }
 
+/// Gibt an, ob das Journal bereits Kassendaten enthält.
+fn has_journal_data(journal: &Connection) -> Result<bool, String> {
+    for table in ["checkout", "reservation", "released", "checkout_anchor"] {
+        let exists: bool = journal
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=?1)",
+                [table],
+                |r| r.get(0),
+            )
+            .map_err(|_| PAIR)?;
+        if exists {
+            let rows: bool = journal
+                .query_row(
+                    &format!("SELECT EXISTS(SELECT 1 FROM main.{table})"),
+                    [],
+                    |r| r.get(0),
+                )
+                .map_err(|_| PAIR)?;
+            if rows {
+                return Ok(true);
+            }
+        }
+    }
+    Ok(false)
+}
+
 const PAIR:&str="Verkaufsdaten und Zahlungsjournal fehlen oder gehören nicht zusammen. Bitte beide Dateien aus derselben Sicherung wiederherstellen.";
 
 fn has_card(request: &SaleRequest) -> bool {
@@ -551,6 +661,7 @@ fn planned(request: &SaleRequest) -> SaleRequest {
 mod tests {
     use super::*;
     use crate::store::{Payment, PaymentMethod, SaleLine};
+    use rusqlite::OptionalExtension;
     use std::path::PathBuf;
 
     struct Directory(PathBuf);
@@ -935,5 +1046,207 @@ mod tests {
         drop(register);
         fs::copy(older, db).unwrap();
         assert_eq!(Register::default().recover(&dir.0).unwrap_err(), PAIR);
+    }
+
+    fn tokens(dir: &Path) -> (String, String, Option<String>) {
+        let journal = Connection::open(dir.join("checkout.sqlite3")).unwrap();
+        let ledger = Connection::open(dir.join("demo.sqlite3")).unwrap();
+        (
+            journal
+                .query_row("SELECT token FROM register_pair", [], |r| r.get(0))
+                .unwrap(),
+            ledger
+                .query_row("SELECT token FROM register_pair", [], |r| r.get(0))
+                .unwrap(),
+            journal
+                .query_row("SELECT token FROM register_pending", [], |r| r.get(0))
+                .optional()
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn catalog_changes_wait_for_open_payments_and_keep_recovery_intact() {
+        let dir = Directory::new();
+        let register = Register::default();
+        register.recover(&dir.0).unwrap();
+        let catalog = register.get_catalog(&dir.0).unwrap();
+        assert_eq!(catalog.revision, 1);
+
+        // Offene Reservierung sperrt Katalogänderungen.
+        reserve_cash(&register, &dir.0, "offen", None);
+        let mut changed = catalog.clone();
+        changed
+            .products
+            .iter_mut()
+            .find(|p| p.product_id == "bosna")
+            .unwrap()
+            .unit_price_cents = 520;
+        assert_eq!(
+            register.save_catalog(&dir.0, changed.clone()).unwrap_err(),
+            UNKNOWN
+        );
+        assert_eq!(register.get_catalog(&dir.0).unwrap(), catalog);
+        let sale = register.save(bosna("offen"), None).unwrap();
+
+        // Nach der Buchung erlaubt; Neustart, Abgleich und Wiederholung bleiben gleich.
+        let saved = register.save_catalog(&dir.0, changed).unwrap();
+        assert_eq!(saved.revision, 2);
+        drop(register);
+        let restarted = Register::default();
+        let open = restarted.recover(&dir.0).unwrap().unwrap();
+        assert_eq!(open.result, Some(sale.clone()));
+        assert_eq!(restarted.save(bosna("offen"), None).unwrap(), sale);
+        assert_eq!(restarted.get_catalog(&dir.0).unwrap(), saved);
+
+        // Alter Preis ist für neue Verkäufe ungültig, der neue sofort verkaufbar.
+        let mut stale = bosna("alt");
+        stale.payments[0].confirmed = false;
+        assert!(restarted
+            .reserve(&dir.0, stale, Some("offen".into()))
+            .unwrap_err()
+            .contains("aktuellen Sortiment"));
+        let mut fresh = bosna("neu");
+        fresh.lines[0].unit_price_cents = 520;
+        fresh.payments[0].amount_cents = 520;
+        fresh.payments[0].tendered_cents = 520;
+        let mut reserved = fresh.clone();
+        reserved.payments[0].confirmed = false;
+        restarted
+            .reserve(&dir.0, reserved, Some("offen".into()))
+            .unwrap();
+        assert_eq!(restarted.save(fresh, None).unwrap().total_cents, 520);
+    }
+
+    #[test]
+    fn interrupted_first_start_is_completed_without_data() {
+        // Verkaufsdatei angelegt, Journal fehlt, keine Einrichtung abgeschlossen.
+        let dir = Directory::new();
+        Store::open(&dir.0.join("demo.sqlite3")).unwrap();
+        Register::default().recover(&dir.0).unwrap();
+
+        // Leere Journaldatei und halbe Paarkennung aus abgebrochenem Erststart.
+        let dir = Directory::new();
+        Store::open(&dir.0.join("demo.sqlite3")).unwrap();
+        File::create(dir.0.join("checkout.sqlite3")).unwrap();
+        Connection::open(dir.0.join("demo.sqlite3"))
+            .unwrap()
+            .execute_batch("CREATE TABLE register_pair(slot INTEGER PRIMARY KEY, token TEXT NOT NULL); INSERT INTO register_pair VALUES(1,'halb');")
+            .unwrap();
+        let register = Register::default();
+        assert!(register.recover(&dir.0).unwrap().is_none());
+        reserve_cash(&register, &dir.0, "erst", None);
+        register.save(bosna("erst"), None).unwrap();
+        drop(register);
+        assert!(Register::default().recover(&dir.0).unwrap().is_some());
+    }
+
+    #[test]
+    fn orphaned_reservation_cannot_recreate_sales_database() {
+        let dir = Directory::new();
+        let register = Register::default();
+        register.recover(&dir.0).unwrap();
+        reserve_cash(&register, &dir.0, "offen", None);
+        drop(register);
+        fs::remove_file(dir.0.join("register.initialized")).unwrap();
+        let sales = dir.0.join("demo.sqlite3");
+        fs::remove_file(&sales).unwrap();
+        assert_eq!(Register::default().recover(&dir.0).unwrap_err(), PAIR);
+        assert!(!sales.exists());
+    }
+
+    #[test]
+    fn established_pairs_are_never_recreated_without_marker() {
+        let dir = Directory::new();
+        let register = Register::default();
+        register.recover(&dir.0).unwrap();
+        reserve_cash(&register, &dir.0, "da", None);
+        register.save(bosna("da"), None).unwrap();
+        drop(register);
+        fs::remove_file(dir.0.join("register.initialized")).unwrap();
+        // Journal einer anderen Kasse mit Paarkennung, Verkaufsdatei mit Daten.
+        let other = dir.0.join("andere");
+        Register::default().recover(&other).unwrap();
+        let journal = dir.0.join("checkout.sqlite3");
+        let backup = dir.0.join("journal.bak");
+        fs::rename(&journal, &backup).unwrap();
+        fs::copy(other.join("checkout.sqlite3"), &journal).unwrap();
+        assert_eq!(Register::default().recover(&dir.0).unwrap_err(), PAIR);
+        // Journal fehlt ganz: nicht stillschweigend neu anlegen.
+        fs::remove_file(&journal).unwrap();
+        assert_eq!(Register::default().recover(&dir.0).unwrap_err(), PAIR);
+        assert!(!journal.exists());
+        fs::rename(&backup, &journal).unwrap();
+        let open = Register::default().recover(&dir.0).unwrap().unwrap();
+        assert_eq!(open.result.unwrap().total_cents, 490);
+    }
+
+    #[test]
+    fn interrupted_generation_switch_is_completed_but_stale_files_stay_blocked() {
+        let dir = Directory::new();
+        let register = Register::default();
+        register.recover(&dir.0).unwrap();
+        drop(register);
+        let (start, _, _) = tokens(&dir.0);
+        let journal = Connection::open(dir.0.join("checkout.sqlite3")).unwrap();
+        let ledger = Connection::open(dir.0.join("demo.sqlite3")).unwrap();
+
+        // Absturz nach dem Journal-Commit, vor der Verkaufsdatei.
+        journal
+            .execute("INSERT INTO register_pending VALUES(1,'neu1')", [])
+            .unwrap();
+        Register::default().recover(&dir.0).unwrap();
+        assert_eq!(tokens(&dir.0), ("neu1".into(), "neu1".into(), None));
+
+        // Absturz nach der Verkaufsdatei, vor dem Abschluss im Journal.
+        journal
+            .execute("INSERT INTO register_pending VALUES(1,'neu2')", [])
+            .unwrap();
+        ledger
+            .execute("UPDATE register_pair SET token='neu2'", [])
+            .unwrap();
+        Register::default().recover(&dir.0).unwrap();
+        assert_eq!(tokens(&dir.0), ("neu2".into(), "neu2".into(), None));
+
+        // Veraltete Verkaufsdatei passt weder zur aktuellen noch zur vorgemerkten Generation.
+        journal
+            .execute("INSERT INTO register_pending VALUES(1,'neu3')", [])
+            .unwrap();
+        ledger
+            .execute("UPDATE register_pair SET token=?1", [&start])
+            .unwrap();
+        assert_eq!(Register::default().recover(&dir.0).unwrap_err(), PAIR);
+        journal.execute("DELETE FROM register_pending", []).unwrap();
+        assert_eq!(Register::default().recover(&dir.0).unwrap_err(), PAIR);
+
+        // Reguläre Weiterschaltung hinterlässt keine Vormerkung.
+        ledger
+            .execute("UPDATE register_pair SET token='neu2'", [])
+            .unwrap();
+        let register = Register::default();
+        register.recover(&dir.0).unwrap();
+        reserve_cash(&register, &dir.0, "x", None);
+        let (a, b, pending) = tokens(&dir.0);
+        assert_eq!((a == b, pending), (true, None));
+        assert_ne!(a, "neu2");
+    }
+
+    #[test]
+    fn foreign_sale_with_reserved_id_is_not_taken_as_confirmation() {
+        let dir = Directory::new();
+        let register = Register::default();
+        register.recover(&dir.0).unwrap();
+        let mut req = bosna("fremd");
+        req.payments[0].method = PaymentMethod::Card;
+        req.payments[0].confirmed = false;
+        register.reserve(&dir.0, req.clone(), None).unwrap();
+        // Eine außerhalb des Zahlungsablaufs entstandene Buchung mit derselben ID.
+        Store::open(&dir.0.join("demo.sqlite3"))
+            .unwrap()
+            .save_demo_sale(planned(&req))
+            .unwrap();
+        assert_eq!(register.recover(&dir.0).unwrap_err(), UNKNOWN);
+        assert!(register.save(planned(&req), None).is_err());
+        assert!(register.confirm_card(&dir.0, "fremd").is_err());
     }
 }
