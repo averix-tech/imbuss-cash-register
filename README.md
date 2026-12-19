@@ -221,8 +221,10 @@ Zugriff auf den lokalen Kassenspeicher.
 3. Nach dem Kassieren „Beleg“ oder „Küchenbon“ wählen. „Drucken“ öffnet den
    Systemdialog. Dort das passende Papier wählen (Layout für 80 mm) oder
    in eine PDF-Datei drucken. Der Küchenbon enthält Mengen, Extras und
-   Hinweise, aber keine Preise. Nach dem ersten Druckaufruf gilt ein
-   weiterer Belegdruck als Kopie, auch wenn der Systemdialog abgebrochen wurde.
+   Hinweise, aber keine Preise. Erst den Ausdruck prüfen und „Ausdruck vollständig“
+   bestätigen. Bei Abbruch oder Papiermangel „Nicht gedruckt“ wählen und den
+   Drucker prüfen. Der Druck ändert keine Buchung. Nach einem Neustart lässt
+   sich der Beleg als Kopie ausgeben.
 4. Über „Verlauf“ nach Belegnummer, Stornonummer oder Wiener Datum suchen.
    Auch Referenzen wie „V-12“ oder „S-13“ aus der CSV sind möglich.
    Küchenbons aus dem Verlauf sind als „NACHDRUCK“ gekennzeichnet.
@@ -352,26 +354,65 @@ Hinweis mit „Sicherung prüfen“. Fehlt eine aktuelle geprüfte Sicherung,
 weist die Kasse auf die Überfälligkeit hin. Freien Platz und Schreibrechte
 prüfen und die Kontrolle erneut starten.
 
-Die Kopien liegen auf demselben Gerät. Für den Ausfall des Datenträgers
-regelmäßig einen vollständigen geprüften Ordner auf ein getrenntes,
-geschütztes Medium kopieren. Änderungen seit der letzten Sicherung und
-ungeparkte Entwürfe sind darin nicht enthalten.
+Lokale Kopien enthalten auch die RKSV-Konfiguration und den AES-Schlüssel.
+Das Gerät und den Datenordner vor unbefugtem Zugriff schützen. Wird die
+Festplatte beschädigt, können alle lokalen Kopien zusammen verloren gehen.
+
+### Geschützte Sicherung auf einem getrennten Medium
+
+1. Offene Entwürfe parken und Zahlungen nach Möglichkeit abschließen. Unter
+   **Schicht → Datensicherung** einen vollständigen Dateipfad auf einem
+   angeschlossenen Laufwerk angeben, etwa `/media/USB/stand-2026-12-19.imbuss`.
+   Für jeden Stand einen neuen Dateinamen wählen.
+2. Ein langes, eigenes Passwort (mindestens zehn Zeichen) zweimal eingeben.
+   Getrennt verwahren. Ohne Passwort ist die Sicherung nicht nutzbar.
+3. **Sicherung erstellen** wählen, danach **Diese Datei jetzt prüfen**.
+   Passwort erneut eingeben und **Sicherung prüfen** wählen. Datum,
+   Kassennummer, letzte Fiskalbelegnummer, Verkäufe und Parkbestellungen
+   vergleichen. Erst danach das Medium sicher auswerfen. Regelmäßig und
+   insbesondere nach Schichtende wiederholen.
+4. Bei Speicherfehlern freien Platz auf Kasse und Medium sowie Schreibrechte
+   prüfen. Bei beschädigter Datei eine weitere Kopie prüfen. Die letzte
+   funktionierende Sicherung behalten. Ungeparkte Entwürfe und Änderungen
+   nach dem Sicherungszeitpunkt sind nicht enthalten. DEP-Dateien und
+   CSV-Exporte separat aufbewahren.
+
+Die portable Datei enthält beide SQLite-Datenbanken samt Belegen,
+Einstellungen und Journal. Die Kasse verwendet Argon2id und
+XChaCha20-Poly1305. Für die Probeöffnung braucht sie zusätzlichen lokalen
+Speicher für temporäre Datenbankkopien. Das Archiv wird im Arbeitsspeicher
+verarbeitet. Beim Einlesen gilt eine Obergrenze von 2 GiB.
 
 ### Wiederherstellung auf einem Ersatzgerät
 
-1. App schließen. Den bisherigen Datenordner vollständig und getrennt
-   aufbewahren, einschließlich eventuell vorhandener WAL-Dateien.
-2. Im leeren Datenverzeichnis der Kasse die beiden Dateien `demo.sqlite3`
-   und `checkout.sqlite3` aus demselben geprüften Ordner bereitstellen.
-   Keine einzelnen Dateien mit einem anderen Stand mischen. Ordner mit
-   dem Präfix `.neu-` sind unvollständig.
-3. Kasse starten. Bei unklarer Zuordnung oder einem neueren Datenformat
-   bleibt die Kasse gesperrt. Die passende Sicherung und App-Version
-   verwenden. Uneindeutige Altbestände vor jeder weiteren Buchung mit
-   dem bisherigen Verlauf und gegebenenfalls dem Terminal abgleichen.
-4. Vor dem Weiterverkauf die letzte Verkaufsnummer, Zahlungsbeträge,
-   Parkbestellungen und das Sortiment mit den Aufzeichnungen vergleichen.
-   Neuere Vorgänge zuerst klären, damit keine Zahlung doppelt erfolgt.
+1. Alte Kasse außer Betrieb nehmen und den vollständigen Datenordner
+   einschließlich WAL-Dateien getrennt erhalten. Den letzten Originalbeleg
+   und unabhängige Aufzeichnungen zum Vergleich bereithalten.
+2. Auf einer unbenutzten Installation vor der ersten Änderung **Schicht →
+   Datensicherung** öffnen. Datei und Passwort eintragen. **Sicherung prüfen**
+   wählen und den Datenstand abgleichen. Nur wenn alle Vorgänge enthalten
+   sind, das Kontrollkästchen aktivieren und die Wiederherstellung bestätigen.
+3. Die Kasse prüft die Sicherung erneut und übernimmt das Datenbankpaar in
+   einem Schritt in den Unterordner `Bestand`. Ab jetzt liegen dort auch die
+   lokalen Sicherungen und Exporte. Das ursprüngliche leere Paar bleibt inaktiv.
+   Nach einer Unterbrechung die App neu starten und den angezeigten Stand prüfen.
+4. Der Verkauf bleibt gesperrt. Bei Fiskalbelegen den QR-Inhalt des letzten
+   tatsächlich ausgegebenen Originalbelegs scannen oder einfügen. Ohne
+   Fiskalbelege den letzten Stand anhand der Aufzeichnungen prüfen. Erst nach
+   diesem unabhängigen Vergleich bestätigen. Bei Abweichung keine Zahlung
+   anfordern. Den neuesten vollständigen Stand beschaffen und auf einer
+   unbenutzten Installation prüfen.
+5. Übernommene Zahlungen mit Terminal und Bargeld abgleichen. Den Tagesbericht,
+   offene Schicht und Parkbestellungen kontrollieren. Die frühere Kasse darf
+   nicht parallel weiterbuchen.
+
+`register.control` hält lokal die gemeinsame Kennung, Generation und das
+Ende der Fiskalkette fest. So erkennt die Kasse auch das gemeinsame Zurücksetzen
+beider Datenbanken gegenüber diesem Kontrollstand. Keine Kontroll- oder
+Markierungsdateien aus Sicherungen kopieren. Eine Ersatzkasse ohne eigene
+Vorgeschichte kann neuere Vorgänge auf einem anderen Gerät nicht selbst
+erkennen. Ein QR-Code aus der importierten Sicherung reicht für den
+unabhängigen Vergleich nicht aus.
 
 ## Wiederaufnahme eines Verkaufs
 

@@ -21,6 +21,32 @@
 //! einen kleineren Zähler als `known` und wird nie durch eine Vormerkung
 //! legitimiert. Zusätzlich hält das Journal die zuletzt bestätigte Buchung
 //! (`confirmed_sale`) dauerhaft fest; sie muss in der Verkaufsdatei vorhanden sein.
+//!
+//! # Kontrollstand und Wiederherstellung
+//!
+//! Zusätzlich hält `register.control` (siehe [`control`]) außerhalb des
+//! Paars Paarkennung, Generation und fiskalischen Kettenstand fest. Damit
+//! wird auch das gemeinsame Zurückspielen beider Dateien auf einen älteren,
+//! in sich konsistenten Stand erkannt. Für die Integration gibt es:
+//!
+//! * [`assess_restore`]: lesende Prüfung eines Wiederherstellungsstands
+//!   gegen den Kontrollstand einer Zielinstallation.
+//! * [`Register::recover_trial`]: isolierte Probeöffnung ohne Freigabe; es
+//!   wird weder gebucht noch ein Kontrollstand angelegt.
+//! * [`Register::continuity`]: Betriebsart (produktiv, gesperrt, Probe) mit
+//!   deutscher Handlungsanweisung.
+//! * [`Register::accept_restore`]: Freigabe eines gesperrten Stands nach
+//!   Kontinuitätsnachweis ([`ContinuityEvidence`]).
+//!
+//! # Buchungsnachweis
+//!
+//! `save` meldet Erfolg erst, wenn das Journal die vollständige Anfrage
+//! enthält, die Verkaufsdatei genau diese Anfrage (alle Positionen und
+//! Zahlungsanteile) dem Verkauf zuordnet und die Verankerung dauerhaft
+//! zurückgelesen wurde. Eine identische Wiederholung liefert dasselbe
+//! Ergebnis ohne Schreibzugriff, auch bei vollem Speicher.
+mod control;
+// Schnittstellen für die Einbindung in Befehle und Wiederherstellung.
 #[cfg(test)]
 use crate::catalog;
 use crate::catalog::Catalog;
@@ -30,11 +56,14 @@ use crate::store::{
     PaymentMethod, ReverseSaleRequest, SaleRecord, SaleRequest, SaleResult, SalesPage, SalesQuery,
     Shift, ShiftsPage, Store, NEWER_SCHEMA, NO_OPEN_SHIFT, SCHEMA_VERSION,
 };
+pub use control::{assess_restore, ContinuityEvidence, Hold, RestoreVerdict};
+use control::{Fingerprint, Mode};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use std::{
+    cell::{Cell, RefCell},
     fs::{self, File},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Mutex,
 };
 
@@ -45,6 +74,11 @@ const UNKNOWN: &str =
 const LOCKED: &str = "Die Datenbank ist gesperrt. Schließen Sie andere Zugriffe und prüfen Sie den Buchungsstatus erneut.";
 const PAIR: &str = "Verkaufsdaten und Zahlungsjournal fehlen oder gehören nicht zusammen. Bitte beide Dateien aus derselben Sicherung wiederherstellen.";
 const OPEN_PAYMENT: &str = "Eine Zahlung ist noch offen. Bitte zuerst abschließen oder freigeben, dann die Schicht schließen.";
+/// SQLITE_FULL oder erschöpfter Speicher. Eine bestätigte Kartenzahlung
+/// bleibt im Journal und wird beim Fortsetzen ohne neue Belastung übernommen.
+pub const FULL: &str = "Der Speicher ist voll. Der Vorgang wurde nicht als gebucht gemeldet und nichts doppelt gespeichert. Bitte Speicherplatz freigeben und danach den Buchungsstatus prüfen. Eine bereits bestätigte Kartenzahlung wird dabei übernommen und nicht erneut belastet.";
+/// Ein- oder Ausgabefehler beim Schreiben.
+pub const IO: &str = "Schreibfehler des lokalen Speichers. Der Buchungsstatus wird beim nächsten Abgleich geklärt. Bitte nicht erneut kassieren, sondern die Kasse neu starten und den Verkauf abgleichen.";
 const LEGACY: &str = "Der vorhandene Altbestand ist nicht eindeutig: Das Zahlungsjournal passt nicht zur letzten Buchung der Verkaufsdatei. Bitte beide Dateien aus derselben Sicherung wiederherstellen oder den Bestand vor der Weiterarbeit abgleichen lassen. Es wurde nichts gebucht.";
 
 /// Tabellen des Journals. Zeilen entstehen erst durch die jeweiligen Abläufe.
@@ -71,40 +105,239 @@ pub struct Checkout {
 struct Session {
     store: Store,
     journal: Connection,
+    dir: PathBuf,
+    mode: Mode,
+    /// Sperre bis zum Kontinuitätsnachweis.
+    hold: Cell<Option<Hold>>,
+    /// Zuletzt dauerhaft geschriebener Kontrollstand.
+    persisted: RefCell<Option<Fingerprint>>,
+}
+
+// Beim Start eines Kindprozesses kann dieser bis exec kurz eine Kopie
+// des Dateideskriptors halten. Die Sperre beim Schließen explizit lösen.
+struct RegisterLock(PathBuf, File);
+
+impl Drop for RegisterLock {
+    fn drop(&mut self) {
+        let _ = self.1.unlock();
+    }
 }
 
 #[derive(Default)]
 struct RegisterState {
     session: Option<Session>,
     blocked: bool,
+    /// Probeöffnung: keine Schreibzugriffe, kein Kontrollstand.
+    trial: bool,
     // Auch beim Neuöffnen nach einem Schreibfehler bleibt die Kasse exklusiv.
-    lock: Option<File>,
+    lock: Option<RegisterLock>,
+}
+
+/// Zugriffsart einer Register-Operation.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Access {
+    Read,
+    Write,
+    /// Schreibend und nur ohne offene oder ungeklärte Zahlung.
+    Settled,
+}
+
+/// Betriebsart der geöffneten Kasse.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub enum ContinuityMode {
+    Productive,
+    Hold,
+    Trial,
+}
+
+/// Kontinuitätsstatus für Oberfläche und Wiederherstellung.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Continuity {
+    pub mode: ContinuityMode,
+    pub hold: Option<Hold>,
+    /// Deutsche Handlungsanweisung, falls nicht produktiv.
+    pub message: Option<String>,
+    pub generation: i64,
+    pub fiscal_receipts: u64,
+    /// Erwarteter Nachweis: `lastReceipt` oder `noFiscalHistory`.
+    pub evidence: Option<&'static str>,
+}
+
+// Test-Haltepunkte an jeder Commit-Grenze des Schreibpfads. Im Test kann
+// dort ein Prozessabbruch (Panik) oder Speicherfehler ausgelöst werden.
+#[cfg(test)]
+type BoundaryHook = Box<dyn FnMut(&'static str)>;
+
+#[cfg(test)]
+thread_local! {
+    static BOUNDARY: RefCell<Option<BoundaryHook>> = RefCell::new(None);
+}
+
+#[cfg(test)]
+fn set_boundary(hook: Option<BoundaryHook>) {
+    BOUNDARY.with(|b| *b.borrow_mut() = hook);
+}
+
+fn boundary(point: &'static str) {
+    #[cfg(test)]
+    {
+        let hook = BOUNDARY.with(|b| b.borrow_mut().take());
+        if let Some(mut hook) = hook {
+            // Hook vor dem Aufruf zurücklegen: eine Panik im Hook bleibt so
+            // ohne Doppelbelegung des RefCell.
+            let restore = std::panic::AssertUnwindSafe(|| hook(point));
+            let outcome = std::panic::catch_unwind(restore);
+            BOUNDARY.with(|b| {
+                let mut slot = b.borrow_mut();
+                if slot.is_none() {
+                    *slot = Some(hook);
+                }
+            });
+            if let Err(panic) = outcome {
+                std::panic::resume_unwind(panic);
+            }
+        }
+    }
+    #[cfg(not(test))]
+    let _ = point;
 }
 
 #[derive(Default)]
 pub struct Register(Mutex<RegisterState>);
 
+pub const NOT_EMPTY: &str = "Diese Kasse enthält bereits Daten. Nur auf einer unbenutzten Ersatzkasse wiederherstellen. Vorhandene Daten bleiben erhalten.";
+
 impl Register {
+    /// Atomarer Wechsel ausschließlich von der unbenutzten Ersteinrichtung.
+    /// Die neue Kasse bleibt auch bei einem Abbruch nach rename gesperrt.
+    pub(crate) fn install_clean(
+        &self,
+        root: &Path,
+        stage: &Path,
+        target: &Path,
+    ) -> Result<(), String> {
+        let mut state = self.0.lock().map_err(|_| UNAVAILABLE)?;
+        let live = state.session.as_ref().ok_or(UNKNOWN)?;
+        if state.blocked || live.dir != root || target.try_exists().map_err(|_| UNAVAILABLE)? {
+            return Err(NOT_EMPTY.into());
+        }
+        live.writable()?;
+        live.check_pair()?;
+        if live.store.has_records()?
+            || live.current()?.is_some()
+            || live.fingerprint()?.fiscal_count != 0
+        {
+            let comparison = assess_restore(stage, Some(root))?;
+            return Err(
+                if matches!(
+                    comparison.verdict,
+                    RestoreVerdict::Stale | RestoreVerdict::Diverged
+                ) {
+                    comparison.message
+                } else {
+                    NOT_EMPTY.into()
+                },
+            );
+        }
+        let assessment = assess_restore(stage, None)?;
+        let trial = Register::default();
+        trial.recover_trial(stage)?;
+        let guard = trial.0.lock().map_err(|_| UNAVAILABLE)?;
+        let head = guard.session.as_ref().ok_or(UNKNOWN)?.fingerprint()?;
+        if head.generation != assessment.generation
+            || head.fiscal_count != assessment.fiscal_receipts
+        {
+            return Err(PAIR.into());
+        }
+        control::write(
+            stage,
+            &control::ControlFile::new(head, Some(Hold::Transfer)),
+        )?;
+        // An den unveränderten Kontrollstand der leeren Installation binden.
+        let original = fs::read(root.join(control::FILE)).map_err(|_| UNAVAILABLE)?;
+        let origin = stage.join("register.origin");
+        fs::write(&origin, original)
+            .and_then(|_| File::options().write(true).open(&origin)?.sync_all())
+            .map_err(|_| UNAVAILABLE)?;
+        control::write_marker(stage)?;
+        drop(guard);
+        drop(trial);
+        fs::rename(stage, target).map_err(|_| UNAVAILABLE)?;
+        state.blocked = true;
+        state.session = None;
+        Ok(())
+    }
+
+    /// Öffnet die Kasse produktiv, gleicht Paar und Kontrollstand ab und
+    /// liefert den letzten oder offenen Vorgang. Ein übertragener Bestand
+    /// mit RKSV-Belegen oder ein verlorener Kontrollstand wird geöffnet, aber
+    /// bis [`Register::accept_restore`] gegen Buchungen gesperrt
+    /// ([`Register::continuity`]).
     pub fn recover(&self, dir: &Path) -> Result<Option<Checkout>, String> {
+        self.open_checked(dir, Mode::Productive)
+    }
+
+    /// Isolierte Probeöffnung eines wiederhergestellten Stands.
+    ///
+    /// Gleicher Prüfweg wie [`Register::recover`], aber ohne Freigabe: Es
+    /// wird weder ein Kontrollstand noch eine Einrichtungsmarke angelegt, und
+    /// alle buchenden oder ändernden Operationen dieser Instanz werden
+    /// abgelehnt. Lesende Operationen (Belege, Berichte, Sortiment, Status)
+    /// funktionieren. Ein späteres produktives `recover` desselben
+    /// Verzeichnisses behandelt den Stand weiterhin als übertragen.
+    pub fn recover_trial(&self, dir: &Path) -> Result<Option<Checkout>, String> {
+        self.open_checked(dir, Mode::Trial)
+    }
+
+    fn open_checked(&self, dir: &Path, mode: Mode) -> Result<Option<Checkout>, String> {
         let mut state = self.0.lock().map_err(|_| UNAVAILABLE)?;
         // Nach einem E/A-Fehler niemals die alte Verbindung weiterverwenden.
         state.session = None;
         state.blocked = true;
-        let session = Session::open(dir, &mut state.lock)?;
-        let current = session.current()?;
-        // Ein bereits gespeicherter Verkauf wird vor jeder Erfolgsanzeige
-        // dauerhaft verankert und erneut geprüft.
-        if let Some(Checkout {
-            request,
-            result: Some(result),
-            ..
-        }) = &current
-        {
-            session.anchor_recovered(&request.request_id, result)?;
-        }
+        state.trial = mode == Mode::Trial;
+        let session = Session::open(dir, &mut state.lock, mode)?;
+        let current = session.recover_current()?;
         state.session = Some(session);
         state.blocked = false;
         Ok(current)
+    }
+
+    /// Betriebsart und gegebenenfalls nötiger Kontinuitätsnachweis.
+    pub fn continuity(&self, dir: &Path) -> Result<Continuity, String> {
+        self.with_session(dir, Access::Read, |session| session.continuity())
+    }
+
+    /// Gibt einen gesperrten Stand ([`Hold`]) nach geprüftem
+    /// Kontinuitätsnachweis für den produktiven Betrieb frei.
+    ///
+    /// Bei RKSV-Belegen muss der QR-Inhalt genau dem letzten Beleg des
+    /// Bestands entsprechen; ein älterer oder unbekannter Beleg zeigt einen
+    /// veralteten Stand an und wird abgelehnt. Ohne RKSV-Belege genügt die
+    /// ausdrückliche Bestätigung. Ein älterer, fremder oder abweichender
+    /// Stand gegenüber dem Kontrollstand ist nie freigebbar. Ohne Sperre
+    /// ist der Aufruf wirkungslos.
+    pub fn accept_restore(
+        &self,
+        dir: &Path,
+        evidence: ContinuityEvidence,
+    ) -> Result<Continuity, String> {
+        let mut state = self.0.lock().map_err(|_| UNAVAILABLE)?;
+        if state.trial {
+            return Err(control::TRIAL.into());
+        }
+        state.session = None;
+        state.blocked = true;
+        let session = Session::open(dir, &mut state.lock, Mode::Productive)?;
+        session.recover_current()?;
+        // Ein abgelehnter Nachweis ändert nichts: die Kasse bleibt lesbar gesperrt.
+        let accepted = session
+            .accept(&evidence)
+            .and_then(|()| session.continuity());
+        state.session = Some(session);
+        state.blocked = false;
+        accepted
     }
 
     pub fn reserve(
@@ -113,44 +346,73 @@ impl Register {
         request: SaleRequest,
         previous_id: Option<String>,
     ) -> Result<String, String> {
-        self.with_session(dir, false, |session| {
+        self.with_session(dir, Access::Write, |session| {
             session.reserve(request, previous_id.as_deref())
         })
     }
 
+    /// Idempotent: eine bereits bestätigte Reservierung bleibt unverändert.
     pub fn confirm_card(&self, dir: &Path, id: &str) -> Result<(), String> {
-        self.with_session(dir, false, |session| session.confirm_card(id))
+        self.with_session(dir, Access::Write, |session| session.confirm_card(id))
     }
 
     pub fn release(&self, dir: &Path, id: &str) -> Result<Option<String>, String> {
-        self.with_session(dir, false, |session| session.release(id))
+        self.with_session(dir, Access::Write, |session| session.release(id))
     }
 
+    /// Bucht den vorbereiteten Verkauf. Erfolg nur nach überprüfter,
+    /// dauerhafter Zuordnung der vollständigen Anfrage zum Verkauf. Eine
+    /// identische Wiederholung nach verlorener Bestätigung liefert dasselbe
+    /// Ergebnis ohne Schreibzugriff.
     pub fn save(
         &self,
         request: SaleRequest,
         _previous_id: Option<String>,
     ) -> Result<SaleResult, String> {
         let mut state = self.0.lock().map_err(|_| UNAVAILABLE)?;
-        // Bei jedem Fehler bleibt die Kasse bis zum erfolgreichen Abgleich gesperrt.
-        let session = if state.blocked {
-            None
-        } else {
-            state.session.take()
+        if state.blocked {
+            return Err(UNKNOWN.into());
         }
-        .ok_or(UNKNOWN)?;
-        let outcome = session
-            .prepare(&request)
-            .and_then(|()| session.store.save_demo_sale(request).map_err(storage_error));
+        let session = state.session.as_ref().ok_or(UNKNOWN)?;
+        // Verlorene Bestätigung: nur lesen, auch gesperrt oder bei vollem Speicher.
+        match session.replayed(&request) {
+            Ok(Some(result)) => return Ok(result),
+            Ok(None) => {}
+            Err(error) => {
+                state.blocked = true;
+                return Err(error);
+            }
+        }
+        // Weder gesperrt noch Probe noch ungesicherter Kontrollstand: sonst
+        // wurde nichts geschrieben, die Sitzung bleibt nutzbar.
+        session.writable()?;
+        session.sync_control()?;
+        // Bei jedem weiteren Fehler bleibt die Kasse bis zum erfolgreichen Abgleich gesperrt.
+        let session = state.session.take().ok_or(UNKNOWN)?;
+        let outcome = session.prepare(&request).and_then(|()| {
+            boundary("verkauf-vorbereitet");
+            let saved = session.store.save_demo_sale(request.clone());
+            boundary("verkauf-gespeichert");
+            saved.map_err(storage_error)
+        });
         // Generationswechsel auch nach einem Fehler abschließen; schlägt das
         // fehl, holt der nächste Abgleich ihn nach.
         let settled = session.settle_generation();
         match outcome {
             Ok(result) => {
-                // Erfolg erst nach dauerhaft verankerter und geprüfter Verkaufsnummer.
-                if settled.is_err() || session.anchor(&result).is_err() {
+                // Erfolg erst nach dauerhaft verankerter und geprüfter Zuordnung.
+                if let Err(error) = settled
+                    .and_then(|()| session.anchor(&result))
+                    .and_then(|()| session.verify_booked(&request, &result))
+                {
                     state.blocked = true;
-                    return Err(UNKNOWN.into());
+                    return Err(classified(error));
+                }
+                // Auch bei einem Fehler nach dem Commit erst nach dem
+                // Wiederanlauf Erfolg anzeigen. Die Buchungs-ID bleibt erhalten.
+                if let Err(error) = session.sync_control() {
+                    state.blocked = true;
+                    return Err(error);
                 }
                 state.session = Some(session);
                 Ok(result)
@@ -170,11 +432,11 @@ impl Register {
     /// Änderung (`VACUUM INTO`, unabhängig vom WAL). Anschließend wird die
     /// Kopie mit [`verify_backup`] geprüft. Liefert die gesicherte Generation.
     pub fn backup(&self, dir: &Path, target: &Path) -> Result<i64, String> {
-        self.with_session(dir, false, |session| session.backup(target))
+        self.with_session(dir, Access::Read, |session| session.backup(target))
     }
 
     pub fn backup_identity(&self, dir: &Path) -> Result<(String, i64), String> {
-        self.with_session(dir, false, |session| {
+        self.with_session(dir, Access::Read, |session| {
             session.check_pair()?;
             Ok((
                 pair_token(&session.journal, "main")?.ok_or(PAIR)?,
@@ -186,7 +448,7 @@ impl Register {
     fn with_session<T>(
         &self,
         dir: &Path,
-        require_settled: bool,
+        access: Access,
         action: impl FnOnce(&Session) -> Result<T, String>,
     ) -> Result<T, String> {
         let mut state = self.0.lock().map_err(|_| UNAVAILABLE)?;
@@ -194,24 +456,45 @@ impl Register {
             return Err(UNKNOWN.into());
         }
         if state.session.is_none() {
-            let session = Session::open(dir, &mut state.lock)?;
+            let mode = if state.trial {
+                Mode::Trial
+            } else {
+                Mode::Productive
+            };
+            let session = Session::open(dir, &mut state.lock, mode)?;
             state.session = Some(session);
         }
         let session = state.session.as_ref().ok_or(UNAVAILABLE)?;
-        if require_settled {
+        if session.dir != dir {
+            return Err(PAIR.into());
+        }
+        if access != Access::Read {
+            session.writable()?;
+            // Ein nicht gesicherter Kontrollstand wird vor jeder weiteren
+            // Änderung nachgeholt; sonst wird nichts geändert.
+            session.sync_control()?;
+        }
+        if access == Access::Settled {
             session.ensure_settled()?;
         }
-        action(session)
+        let outcome = action(session).map_err(classified);
+        if access != Access::Read {
+            let synced = session.sync_control();
+            if outcome.is_ok() {
+                synced?;
+            }
+        }
+        outcome
     }
 
     pub fn park_order(&self, dir: &Path, order: ParkedOrder) -> Result<ParkedOrder, String> {
-        self.with_session(dir, true, |session| {
+        self.with_session(dir, Access::Settled, |session| {
             session.ledger_change(|store| store.park_order(&order).map_err(financial_error))
         })
     }
 
     pub fn get_catalog(&self, dir: &Path) -> Result<Catalog, String> {
-        self.with_session(dir, false, |session| {
+        self.with_session(dir, Access::Read, |session| {
             session.check_pair()?;
             session.store.get_catalog().map_err(financial_error)
         })
@@ -219,25 +502,25 @@ impl Register {
 
     /// Katalogänderungen sind nur ohne offene oder ungeklärte Zahlung erlaubt.
     pub fn save_catalog(&self, dir: &Path, catalog: Catalog) -> Result<Catalog, String> {
-        self.with_session(dir, true, |session| {
+        self.with_session(dir, Access::Settled, |session| {
             session.ledger_change(|store| store.save_catalog(catalog).map_err(financial_error))
         })
     }
 
     pub fn list_parked_orders(&self, dir: &Path) -> Result<Vec<ParkedOrder>, String> {
-        self.with_session(dir, false, |session| {
+        self.with_session(dir, Access::Read, |session| {
             session.store.list_parked_orders().map_err(financial_error)
         })
     }
 
     pub fn get_parked_order(&self, dir: &Path, id: &str) -> Result<Option<ParkedOrder>, String> {
-        self.with_session(dir, false, |session| {
+        self.with_session(dir, Access::Read, |session| {
             session.store.get_parked_order(id).map_err(financial_error)
         })
     }
 
     pub fn list_sales(&self, dir: &Path, before: Option<i64>) -> Result<SalesPage, String> {
-        self.with_session(dir, false, |session| {
+        self.with_session(dir, Access::Read, |session| {
             session
                 .store
                 .list_sales_page(before)
@@ -246,13 +529,13 @@ impl Register {
     }
 
     pub fn discard(&self, dir: &Path, id: &str) -> Result<(), String> {
-        self.with_session(dir, true, |session| {
+        self.with_session(dir, Access::Settled, |session| {
             session.ledger_change(|store| store.discard_parked_order(id).map_err(financial_error))
         })
     }
 
     pub fn refund(&self, dir: &Path, id: i64) -> Result<(), String> {
-        self.with_session(dir, true, |session| {
+        self.with_session(dir, Access::Settled, |session| {
             session.ledger_change(|store| store.confirm_card_refund(id).map_err(financial_error))
         })
     }
@@ -262,7 +545,7 @@ impl Register {
         dir: &Path,
         request: ReverseSaleRequest,
     ) -> Result<SaleResult, String> {
-        self.with_session(dir, true, |session| {
+        self.with_session(dir, Access::Settled, |session| {
             session.ledger_change(|store| store.reverse_sale(&request).map_err(financial_error))
         })
     }
@@ -276,18 +559,22 @@ impl Register {
             request["action"].as_str(),
             Some("status" | "reveal" | "findSpecial")
         );
-        self.with_session(dir, !read, |session| {
-            session.check_pair()?;
-            if read {
-                session.store.fiscal(dir, request)
-            } else {
-                session.ledger_change(|store| store.fiscal(dir, request))
-            }
-        })
+        self.with_session(
+            dir,
+            if read { Access::Read } else { Access::Settled },
+            |session| {
+                session.check_pair()?;
+                if read {
+                    session.store.fiscal(dir, request)
+                } else {
+                    session.ledger_change(|store| store.fiscal(dir, request))
+                }
+            },
+        )
     }
 
     pub fn business(&self, dir: &Path) -> Result<crate::store::ReceiptBusiness, String> {
-        self.with_session(dir, false, |s| s.store.business())
+        self.with_session(dir, Access::Read, |s| s.store.business())
     }
 
     pub fn save_business(
@@ -295,7 +582,7 @@ impl Register {
         dir: &Path,
         business: crate::store::ReceiptBusiness,
     ) -> Result<(), String> {
-        self.with_session(dir, true, |s| {
+        self.with_session(dir, Access::Settled, |s| {
             s.check_pair()?;
             if s.store
                 .replayed_business(&business)
@@ -309,7 +596,7 @@ impl Register {
 
     /// Aktuell offene Schicht mit Sollbestand, sonst `None`.
     pub fn get_shift(&self, dir: &Path) -> Result<Option<Shift>, String> {
-        self.with_session(dir, false, |session| {
+        self.with_session(dir, Access::Read, |session| {
             session.check_pair()?;
             session.store.current_shift().map_err(financial_error)
         })
@@ -317,7 +604,7 @@ impl Register {
 
     /// Abgeschlossene Schichten, neueste zuerst.
     pub fn list_shifts(&self, dir: &Path, before_id: Option<i64>) -> Result<ShiftsPage, String> {
-        self.with_session(dir, false, |session| {
+        self.with_session(dir, Access::Read, |session| {
             session.check_pair()?;
             session
                 .store
@@ -331,7 +618,7 @@ impl Register {
     /// Eine Wiederholung mit gleicher Buchungs-ID liefert dieselbe Schicht
     /// ohne neuen Datenstand (unter der Kassensperre geprüft).
     pub fn open_shift(&self, dir: &Path, request: OpenShiftRequest) -> Result<Shift, String> {
-        self.with_session(dir, false, |session| {
+        self.with_session(dir, Access::Write, |session| {
             session.check_pair()?;
             if let Some(shift) = session
                 .store
@@ -345,27 +632,27 @@ impl Register {
     }
 
     pub fn pending_movement(&self, dir: &Path) -> Result<Option<CashMovementRequest>, String> {
-        self.with_session(dir, false, |s| {
+        self.with_session(dir, Access::Read, |s| {
             s.check_pair()?;
             s.store.pending_movement()
         })
     }
 
     pub fn prepare_movement(&self, dir: &Path, request: CashMovementRequest) -> Result<(), String> {
-        self.with_session(dir, true, |s| {
+        self.with_session(dir, Access::Settled, |s| {
             s.ledger_change(|store| store.prepare_movement(&request))
         })
     }
 
     pub fn acknowledge_movement(&self, dir: &Path, id: &str, booked: bool) -> Result<(), String> {
-        self.with_session(dir, true, |s| {
+        self.with_session(dir, Access::Settled, |s| {
             s.ledger_change(|store| store.acknowledge_movement(id, booked))
         })
     }
 
     /// Begründete Einlage oder Entnahme in der offenen Schicht.
     pub fn cash_movement(&self, dir: &Path, request: CashMovementRequest) -> Result<Shift, String> {
-        self.with_session(dir, false, |session| {
+        self.with_session(dir, Access::Write, |session| {
             session.check_pair()?;
             if let Some(shift) = session
                 .store
@@ -384,7 +671,7 @@ impl Register {
     /// Schließt die Schicht. Solange eine Zahlung reserviert oder ihr
     /// Buchungsstatus ungeklärt ist, bleibt die Schicht offen.
     pub fn close_shift(&self, dir: &Path, request: CloseShiftRequest) -> Result<Shift, String> {
-        self.with_session(dir, false, |session| {
+        self.with_session(dir, Access::Write, |session| {
             session.check_pair()?;
             if let Some(shift) = session
                 .store
@@ -405,7 +692,7 @@ impl Register {
 
     /// Tagesbericht für das UTC-Intervall `[from, to)`.
     pub fn daily_report(&self, dir: &Path, from: &str, to: &str) -> Result<DailyReport, String> {
-        self.with_session(dir, false, |session| {
+        self.with_session(dir, Access::Read, |session| {
             session.check_pair()?;
             session
                 .store
@@ -416,7 +703,7 @@ impl Register {
 
     /// Wiener Kalendertage mit Buchungen (für Probe-Wiederherstellungen).
     pub fn booking_days(&self, dir: &Path) -> Result<Vec<String>, String> {
-        self.with_session(dir, false, |session| {
+        self.with_session(dir, Access::Read, |session| {
             session.check_pair()?;
             session.store.booking_days().map_err(financial_error)
         })
@@ -424,7 +711,7 @@ impl Register {
 
     /// Vollständiger geprüfter Beleg, auch für Stornos.
     pub fn get_receipt(&self, dir: &Path, sale_id: i64) -> Result<SaleRecord, String> {
-        self.with_session(dir, false, |session| {
+        self.with_session(dir, Access::Read, |session| {
             session.check_pair()?;
             session.store.get_receipt(sale_id).map_err(financial_error)
         })
@@ -432,7 +719,7 @@ impl Register {
 
     /// Belegsuche nach Original-/Stornonummer und Wiener Datum.
     pub fn search_sales(&self, dir: &Path, query: SalesQuery) -> Result<SalesPage, String> {
-        self.with_session(dir, false, |session| {
+        self.with_session(dir, Access::Read, |session| {
             session.check_pair()?;
             session.store.search_sales(&query).map_err(financial_error)
         })
@@ -442,8 +729,32 @@ impl Register {
 fn storage_error(message: String) -> String {
     if message.contains("database is locked") || message.contains("database table is locked") {
         LOCKED.into()
+    } else if is_full(&message) {
+        FULL.into()
+    } else if is_io(&message) {
+        IO.into()
     } else {
         UNKNOWN.into()
+    }
+}
+
+fn is_full(message: &str) -> bool {
+    message.contains("database or disk is full") || message == FULL
+}
+
+fn is_io(message: &str) -> bool {
+    message.contains("disk I/O error") || message == IO
+}
+
+/// Speicher- und E/A-Fehler erhalten eine eindeutige Handlungsanweisung;
+/// alle anderen Meldungen bleiben unverändert.
+fn classified(message: String) -> String {
+    if is_full(&message) {
+        FULL.into()
+    } else if is_io(&message) {
+        IO.into()
+    } else {
+        message
     }
 }
 
@@ -683,8 +994,12 @@ pub fn verify_backup(dir: &Path) -> Result<i64, String> {
 }
 
 impl Session {
-    fn open(dir: &Path, guard: &mut Option<File>) -> Result<Self, String> {
+    fn open(dir: &Path, guard: &mut Option<RegisterLock>, mode: Mode) -> Result<Self, String> {
         private_directory(dir).map_err(|_| UNAVAILABLE)?;
+        // Die Sperre gilt genau für das geöffnete Verzeichnis.
+        if guard.as_ref().is_some_and(|locked| locked.0 != dir) {
+            *guard = None;
+        }
         if guard.is_none() {
             let lock = File::options()
                 .create(true)
@@ -694,12 +1009,24 @@ impl Session {
                 .map_err(|_| UNAVAILABLE)?;
             lock.try_lock()
                 .map_err(|_| "Die Kasse ist bereits geöffnet. Schließen Sie das andere Fenster.")?;
-            *guard = Some(lock);
+            *guard = Some(RegisterLock(dir.to_path_buf(), lock));
+        }
+        if dir
+            .join("register.restored")
+            .try_exists()
+            .map_err(|_| UNAVAILABLE)?
+            || dir.join("Bestand").is_dir()
+        {
+            return Err("Kassenstand wurde gewechselt. Kasse bitte neu starten.".into());
         }
         let sales_path = dir.join("demo.sqlite3");
         let journal_path = dir.join("checkout.sqlite3");
-        let marker = dir.join("register.initialized");
-        let initialized = marker.try_exists().map_err(|_| UNAVAILABLE)?;
+        // Einrichtungsmarke oder Kontrollstand: beide belegen ein bestehendes Paar.
+        let initialized = dir
+            .join(control::MARKER)
+            .try_exists()
+            .map_err(|_| UNAVAILABLE)?
+            || control::exists(dir)?;
         let sales_exists = sales_path.try_exists().map_err(|_| UNAVAILABLE)?;
         let journal_exists = journal_path.try_exists().map_err(|_| UNAVAILABLE)?;
         let empty = |p: &Path| p.metadata().map_or(true, |m| m.len() == 0);
@@ -774,14 +1101,175 @@ impl Session {
             }
         }
         upgrade_generation(&journal)?;
-        let session = Self { store, journal };
+        let session = Self {
+            store,
+            journal,
+            dir: dir.to_path_buf(),
+            mode,
+            hold: Cell::new(None),
+            persisted: RefCell::new(None),
+        };
         session.check_pair()?;
-        if !marker.exists() {
-            File::create_new(marker)
-                .and_then(|f| f.sync_all())
-                .map_err(|_| UNAVAILABLE)?;
-        }
+        let current = session.fingerprint()?;
+        let (hold, persisted) = control::reconcile(dir, &session.journal, &current, mode)?;
+        session.hold.set(hold);
+        *session.persisted.borrow_mut() = persisted;
         Ok(session)
+    }
+
+    /// Aktueller, abgeschlossener Stand des Paars.
+    fn fingerprint(&self) -> Result<Fingerprint, String> {
+        let (known, pending, ledger) = self.generation()?;
+        if pending.is_some() || known != ledger {
+            return Err(UNKNOWN.into());
+        }
+        let (fiscal_count, fiscal_qr) = control::fiscal_head(&self.journal, "ledger")?;
+        Ok(Fingerprint {
+            pair: pair_token(&self.journal, "main")?.ok_or(PAIR)?,
+            generation: known,
+            fiscal_count,
+            fiscal_qr,
+        })
+    }
+
+    /// Schreibt den Kontrollstand nach einer Änderung fort. Der neue Stand
+    /// muss den zuletzt geschriebenen fortsetzen.
+    fn sync_control(&self) -> Result<(), String> {
+        if self.mode == Mode::Trial {
+            return Ok(());
+        }
+        self.check_pair()?;
+        let current = self.fingerprint()?;
+        let previous = self.persisted.borrow().clone();
+        if previous.as_ref() == Some(&current) {
+            return Ok(());
+        }
+        if let Some(previous) = &previous {
+            control::continues(previous, &current, &self.journal, "ledger")?;
+        }
+        control::write(
+            &self.dir,
+            &control::ControlFile::new(current.clone(), self.hold.get()),
+        )?;
+        *self.persisted.borrow_mut() = Some(current);
+        Ok(())
+    }
+
+    /// Buchende oder ändernde Operationen nur produktiv und ohne Sperre.
+    fn writable(&self) -> Result<(), String> {
+        if self.mode == Mode::Trial {
+            return Err(control::TRIAL.into());
+        }
+        match self.hold.get() {
+            Some(hold) => Err(hold.message().into()),
+            None => Ok(()),
+        }
+    }
+
+    fn continuity(&self) -> Result<Continuity, String> {
+        self.check_pair()?;
+        let current = self.fingerprint()?;
+        let hold = self.hold.get();
+        let mode = match (self.mode, hold) {
+            (Mode::Trial, _) => ContinuityMode::Trial,
+            (_, Some(_)) => ContinuityMode::Hold,
+            _ => ContinuityMode::Productive,
+        };
+        let message = match mode {
+            ContinuityMode::Trial => Some(control::TRIAL.to_string()),
+            ContinuityMode::Hold => hold.map(|h| h.message().to_string()),
+            ContinuityMode::Productive => None,
+        };
+        let evidence = hold.map(|_| {
+            if current.fiscal_count > 0 {
+                "lastReceipt"
+            } else {
+                "noFiscalHistory"
+            }
+        });
+        Ok(Continuity {
+            mode,
+            hold,
+            message,
+            generation: current.generation,
+            fiscal_receipts: current.fiscal_count,
+            evidence,
+        })
+    }
+
+    /// Prüft den Nachweis und gibt den Stand frei.
+    fn accept(&self, evidence: &ContinuityEvidence) -> Result<(), String> {
+        if self.hold.get().is_none() {
+            return Ok(());
+        }
+        let current = self.fingerprint()?;
+        control::check_evidence(evidence, &current, &self.journal)?;
+        control::release(&self.dir, &current, evidence)?;
+        self.hold.set(None);
+        *self.persisted.borrow_mut() = Some(current);
+        Ok(())
+    }
+
+    /// Letzter oder offener Vorgang; ein bereits gespeicherter Verkauf wird
+    /// vor jeder Erfolgsanzeige dauerhaft verankert und erneut geprüft.
+    fn recover_current(&self) -> Result<Option<Checkout>, String> {
+        let current = self.current()?;
+        if let Some(Checkout {
+            request,
+            result: Some(result),
+            ..
+        }) = &current
+        {
+            self.anchor_recovered(&request.request_id, result)?;
+            self.verify_booked(request, result)?;
+        }
+        Ok(current)
+    }
+
+    /// Identische Wiederholung eines bereits gebuchten Verkaufs.
+    fn replayed(&self, request: &SaleRequest) -> Result<Option<SaleResult>, String> {
+        let Some(current) = self.current()? else {
+            return Ok(None);
+        };
+        match current {
+            Checkout {
+                reserved: false,
+                request: booked,
+                result: Some(result),
+                ..
+            } if booked == *request => {
+                self.anchor_recovered(&booked.request_id, &result)?;
+                self.verify_booked(request, &result)?;
+                Ok(Some(result))
+            }
+            _ => Ok(None),
+        }
+    }
+
+    /// Erfolgsnachweis: Journal enthält genau diese vollständige Anfrage, die
+    /// Verkaufsdatei ordnet sie vollständig diesem Verkauf zu, und die
+    /// bestätigte Buchung ist dauerhaft verankert.
+    fn verify_booked(&self, request: &SaleRequest, result: &SaleResult) -> Result<(), String> {
+        let stored = self.last_checkout()?.ok_or(UNKNOWN)?;
+        if stored.request != *request
+            || stored.result.as_ref() != Some(result)
+            || result.request_id != request.request_id
+        {
+            return Err(UNKNOWN.into());
+        }
+        let confirmed: Option<(String, i64)> = self
+            .journal
+            .query_row(
+                "SELECT request_id, sale_id FROM main.confirmed_sale WHERE slot=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(sql_error)?;
+        if confirmed != Some((result.request_id.clone(), result.sale_id)) {
+            return Err(UNKNOWN.into());
+        }
+        Ok(())
     }
 
     /// Prüft Paarkennung, Generationsstand und die zuletzt bestätigte
@@ -842,6 +1330,7 @@ impl Session {
                     if updated != 1 {
                         return Err(UNKNOWN.into());
                     }
+                    boundary("generation-verkaufsdatei");
                 }
                 let updated = self
                     .journal
@@ -854,6 +1343,7 @@ impl Session {
                 if updated != 1 {
                     return Err(UNKNOWN.into());
                 }
+                boundary("generation-abgeschlossen");
                 Ok(())
             }
             _ => Err(PAIR.into()),
@@ -890,18 +1380,19 @@ impl Session {
 
     /// Verankert eine bestätigte Buchung dauerhaft und liest sie zur Prüfung zurück.
     fn anchor(&self, result: &SaleResult) -> Result<(), String> {
-        let tx = self.journal.unchecked_transaction().map_err(|_| UNKNOWN)?;
+        let tx = self.journal.unchecked_transaction().map_err(sql_error)?;
         tx.execute(
             "INSERT OR REPLACE INTO checkout_anchor(slot,request_id,sale_id) VALUES(1,?1,?2)",
             rusqlite::params![result.request_id, result.sale_id],
         )
-        .map_err(|_| UNKNOWN)?;
+        .map_err(sql_error)?;
         tx.execute(
             "INSERT OR REPLACE INTO confirmed_sale(slot,request_id,sale_id) VALUES(1,?1,?2)",
             rusqlite::params![result.request_id, result.sale_id],
         )
-        .map_err(|_| UNKNOWN)?;
-        tx.commit().map_err(|_| UNKNOWN)?;
+        .map_err(sql_error)?;
+        tx.commit().map_err(sql_error)?;
+        boundary("verankert");
         let stored: (String, Option<i64>, String, i64) = self
             .journal
             .query_row(
@@ -910,7 +1401,7 @@ impl Session {
                 [],
                 |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
-            .map_err(|_| UNKNOWN)?;
+            .map_err(sql_error)?;
         if stored
             != (
                 result.request_id.clone(),
@@ -939,7 +1430,7 @@ impl Session {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
-            .map_err(|_| UNKNOWN)?;
+            .map_err(sql_error)?;
         let anchored: Option<(String, Option<i64>)> = self
             .journal
             .query_row(
@@ -948,7 +1439,7 @@ impl Session {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
-            .map_err(|_| UNKNOWN)?;
+            .map_err(sql_error)?;
         let expected = (result.request_id.clone(), result.sale_id);
         if let Some((_, sale_id)) = &confirmed {
             if *sale_id > result.sale_id {
@@ -973,7 +1464,7 @@ impl Session {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
-            .map_err(|_| UNKNOWN)?;
+            .map_err(sql_error)?;
         if let Some((id, sale)) = anchor {
             let c = current.as_ref().ok_or(PAIR)?;
             if c.request.request_id != id
@@ -995,7 +1486,7 @@ impl Session {
                 |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
-            .map_err(|_| UNKNOWN)?;
+            .map_err(sql_error)?;
         if let Some((json, card_confirmed)) = reserved {
             let request: SaleRequest = serde_json::from_str(&json).map_err(|_| UNKNOWN)?;
             if request.payments.iter().any(|p| p.confirmed)
@@ -1026,7 +1517,7 @@ impl Session {
                 r.get(0)
             })
             .optional()
-            .map_err(|_| UNKNOWN)?;
+            .map_err(sql_error)?;
         let Some(json) = json else { return Ok(None) };
         let request = parse_journal_request(&json).map_err(|_| UNKNOWN)?;
         let result = self.store.status(&request).map_err(storage_error)?;
@@ -1062,7 +1553,7 @@ impl Session {
                 "UPDATE main.register_generation SET pending=known+1 WHERE slot=1 AND pending IS NULL",
                 [],
             )
-            .map_err(|_| UNKNOWN)?;
+            .map_err(sql_error)?;
         if updated != 1 {
             return Err(UNKNOWN.into());
         }
@@ -1083,10 +1574,12 @@ impl Session {
         {
             return Err(NEWER_SCHEMA.into());
         }
-        let tx = self.journal.unchecked_transaction().map_err(|_| UNKNOWN)?;
+        let tx = self.journal.unchecked_transaction().map_err(sql_error)?;
         Self::rotate(&tx)?;
-        tx.commit().map_err(|_| UNKNOWN)?;
+        tx.commit().map_err(sql_error)?;
+        boundary("aenderung-vorgemerkt");
         let outcome = action(&self.store);
+        boundary("aenderung-gespeichert");
         let settled = self.settle_generation();
         let value = outcome?;
         settled?;
@@ -1140,8 +1633,8 @@ impl Session {
             return Err(NO_OPEN_SHIFT.into());
         }
         let json = serde_json::to_string(&request).map_err(|_| UNKNOWN)?;
-        let tx = self.journal.unchecked_transaction().map_err(|_| UNKNOWN)?;
-        let inserted=tx.execute("INSERT INTO main.reservation(slot,request) SELECT 1,?1 WHERE NOT EXISTS(SELECT 1 FROM released WHERE request_id=?2)",rusqlite::params![json,request.request_id]).map_err(|_|UNKNOWN)?;
+        let tx = self.journal.unchecked_transaction().map_err(sql_error)?;
+        let inserted=tx.execute("INSERT INTO main.reservation(slot,request) SELECT 1,?1 WHERE NOT EXISTS(SELECT 1 FROM released WHERE request_id=?2)",rusqlite::params![json,request.request_id]).map_err(sql_error)?;
         if inserted != 1 {
             return Err(UNKNOWN.into());
         }
@@ -1150,9 +1643,10 @@ impl Session {
             "INSERT OR REPLACE INTO checkout_anchor(slot,request_id) VALUES(1,?1)",
             [&request.request_id],
         )
-        .map_err(|_| UNKNOWN)?;
+        .map_err(sql_error)?;
         Self::rotate(&tx)?;
-        tx.commit().map_err(|_| UNKNOWN)?;
+        tx.commit().map_err(sql_error)?;
+        boundary("reserviert");
         self.settle_generation()?;
         Ok(request.request_id)
     }
@@ -1162,14 +1656,19 @@ impl Session {
         if !c.reserved || c.request.request_id != id || !has_card(&c.request) {
             return Err(UNKNOWN.into());
         }
-        let tx = self.journal.unchecked_transaction().map_err(|_| UNKNOWN)?;
+        if c.card_confirmed {
+            // Wiederholte Bestätigung derselben Zahlung: kein neuer Stand.
+            return Ok(());
+        }
+        let tx = self.journal.unchecked_transaction().map_err(sql_error)?;
         tx.execute(
             "UPDATE main.reservation SET card_confirmed=1 WHERE slot=1",
             [],
         )
-        .map_err(|_| UNKNOWN)?;
+        .map_err(sql_error)?;
         Self::rotate(&tx)?;
-        tx.commit().map_err(|_| UNKNOWN)?;
+        tx.commit().map_err(sql_error)?;
+        boundary("karte-bestaetigt");
         self.settle_generation()
     }
 
@@ -1179,21 +1678,22 @@ impl Session {
             return Err(UNKNOWN.into());
         }
         let previous = self.last_checkout()?.and_then(|c| c.result);
-        let tx = self.journal.unchecked_transaction().map_err(|_| UNKNOWN)?;
-        tx.execute("INSERT INTO released SELECT ?1,request,card_confirmed,datetime('now') FROM reservation WHERE slot=1",[id]).map_err(|_|UNKNOWN)?;
+        let tx = self.journal.unchecked_transaction().map_err(sql_error)?;
+        tx.execute("INSERT INTO released SELECT ?1,request,card_confirmed,datetime('now') FROM reservation WHERE slot=1",[id]).map_err(sql_error)?;
         tx.execute("DELETE FROM reservation WHERE slot=1", [])
-            .map_err(|_| UNKNOWN)?;
+            .map_err(sql_error)?;
         tx.execute("DELETE FROM checkout_anchor", [])
-            .map_err(|_| UNKNOWN)?;
+            .map_err(sql_error)?;
         if let Some(sale) = &previous {
             tx.execute(
                 "INSERT INTO checkout_anchor(slot,request_id,sale_id) VALUES(1,?1,?2)",
                 rusqlite::params![sale.request_id, sale.sale_id],
             )
-            .map_err(|_| UNKNOWN)?;
+            .map_err(sql_error)?;
         }
         Self::rotate(&tx)?;
-        tx.commit().map_err(|_| UNKNOWN)?;
+        tx.commit().map_err(sql_error)?;
+        boundary("freigegeben");
         self.settle_generation()?;
         Ok(previous.map(|r| r.request_id))
     }
@@ -1206,9 +1706,9 @@ impl Session {
             if current.request != *request {
                 return Err(UNKNOWN.into());
             }
-            let tx = self.journal.unchecked_transaction().map_err(|_| UNKNOWN)?;
+            let tx = self.journal.unchecked_transaction().map_err(sql_error)?;
             Self::rotate(&tx)?;
-            return tx.commit().map_err(|_| UNKNOWN.into());
+            return tx.commit().map_err(sql_error);
         }
         if planned(&current.request) != *request || (has_card(request) && !current.card_confirmed) {
             return Err(UNKNOWN.into());
@@ -1216,16 +1716,16 @@ impl Session {
         let json = serde_json::to_string(request).map_err(|_| UNKNOWN)?;
         // Nur das Journal schreiben. Bei gesperrtem Verkaufsbestand kann
         // die bestätigte Zahlung danach mit derselben ID fortgesetzt werden.
-        let tx = self.journal.unchecked_transaction().map_err(|_| UNKNOWN)?;
+        let tx = self.journal.unchecked_transaction().map_err(sql_error)?;
         tx.execute(
             "INSERT OR REPLACE INTO main.checkout(slot,request) VALUES(1,?1)",
             [json],
         )
-        .map_err(|_| UNKNOWN)?;
+        .map_err(sql_error)?;
         tx.execute("DELETE FROM main.reservation", [])
-            .map_err(|_| UNKNOWN)?;
+            .map_err(sql_error)?;
         Self::rotate(&tx)?;
-        tx.commit().map_err(|_| UNKNOWN.into())
+        tx.commit().map_err(sql_error)
     }
 }
 
@@ -1408,6 +1908,8 @@ mod tests {
 
     #[path = "fiscal_test.rs"]
     mod fiscal_test;
+    #[path = "recovery_test.rs"]
+    mod recovery_test;
     fn bosna(id: &str) -> SaleRequest {
         let product = catalog::product("bosna").unwrap();
         SaleRequest {
@@ -1586,7 +2088,9 @@ mod tests {
             confirmed: true,
         }];
         assert!(register
-            .with_session(&dir.0, false, |session| session.store.status(&tampered))
+            .with_session(&dir.0, Access::Read, |session| session
+                .store
+                .status(&tampered))
             .is_err());
 
         // Ein manipuliertes Journal darf den bestätigten Verkauf nicht als
@@ -2303,11 +2807,13 @@ mod tests {
             assert_eq!(after, before + 1, "{name}");
             assert!(register.backup(&dir, &new).is_err(), "{name}");
             drop(register);
-            for (ledger, journal, accepted) in [
-                (&old, &new, false),
-                (&new, &old, false),
-                (&old, &old, true),
-                (&new, &new, true),
+            // Ein gemeinsam zurückgespieltes, in sich konsistentes älteres
+            // Paar widerspricht dem Kontrollstand außerhalb des Paars.
+            for (ledger, journal, expected) in [
+                (&old, &new, Err(PAIR)),
+                (&new, &old, Err(PAIR)),
+                (&old, &old, Err(control::STALE)),
+                (&new, &new, Ok(())),
             ] {
                 restore(
                     &dir,
@@ -2315,10 +2821,11 @@ mod tests {
                     &journal.join("checkout.sqlite3"),
                 );
                 let outcome = Register::default().recover(&dir);
-                assert_eq!(outcome.is_ok(), accepted, "{name}: {outcome:?}");
-                if !accepted {
-                    assert_eq!(outcome.unwrap_err(), PAIR, "{name}");
-                }
+                assert_eq!(
+                    outcome.as_ref().map(|_| ()).map_err(String::as_str),
+                    expected,
+                    "{name}: {outcome:?}"
+                );
             }
             assert_eq!(verify_backup(&new).unwrap(), after);
             // Gemischte Sicherung wird bereits bei der Prüfung abgelehnt.
@@ -2573,6 +3080,9 @@ mod tests {
             register.save(bosna("eins"), None).unwrap();
             reserve_cash(&register, &dir, "zwei", Some("eins".into()));
             drop(register);
+            // Installation aus der Zeit vor dem Kontrollstand: leere Marke.
+            fs::remove_file(dir.join(control::FILE)).unwrap();
+            fs::write(dir.join(control::MARKER), b"").unwrap();
             if older {
                 let journal_copy = dir.join("journal.sqlite3");
                 fs::copy(dir.join("checkout.sqlite3"), &journal_copy).unwrap();

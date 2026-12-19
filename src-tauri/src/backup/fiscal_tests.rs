@@ -11,9 +11,9 @@ use serde_json::{json, Value};
 use std::path::PathBuf;
 
 /// Temporäres Verzeichnis, das beim Verlassen entfernt wird.
-struct Temp(PathBuf);
+pub(super) struct Temp(pub(super) PathBuf);
 impl Temp {
-    fn new(name: &str) -> Self {
+    pub(super) fn new(name: &str) -> Self {
         let path = std::env::temp_dir().join(format!(
             "imbuss-fiscal-backup-{name}-{}-{}",
             std::process::id(),
@@ -32,16 +32,16 @@ impl Drop for Temp {
     }
 }
 
-fn send(reg: &Register, dir: &Path, data: Value) -> Value {
+pub(super) fn send(reg: &Register, dir: &Path, data: Value) -> Value {
     reg.fiscal(dir, data.clone())
         .unwrap_or_else(|e| panic!("{data}: {e}"))
 }
 
-fn special(kind: &str, id: &str) -> Value {
+pub(super) fn special(kind: &str, id: &str) -> Value {
     json!({"action":"receipt","kind":kind,"requestId":id})
 }
 
-fn today() -> String {
+pub(super) fn today() -> String {
     let ms = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
@@ -51,7 +51,7 @@ fn today() -> String {
 
 /// Registrierte Testkasse: Einrichtung, signierter Startbeleg, Meldung und
 /// dokumentierte positive Startbelegprüfung. Liefert den Test-AES-Schlüssel.
-fn commission(reg: &Register, dir: &Path) -> String {
+pub(super) fn commission(reg: &Register, dir: &Path) -> String {
     test_time(None);
     test_card(true);
     reg.recover(dir).unwrap();
@@ -97,7 +97,7 @@ fn commission(reg: &Register, dir: &Path) -> String {
     key
 }
 
-fn bosna(id: &str) -> SaleRequest {
+pub(super) fn bosna(id: &str) -> SaleRequest {
     let product = crate::catalog::product("bosna").unwrap();
     SaleRequest {
         request_id: id.into(),
@@ -126,7 +126,7 @@ fn bosna(id: &str) -> SaleRequest {
 
 /// Barverkauf wie an der Kasse: Schicht, Vormerkung (mit Verweis auf den
 /// zuletzt abgeschlossenen Vorgang), Abschluss.
-fn sell(reg: &Register, dir: &Path, id: &str, previous: Option<&str>) -> i64 {
+pub(super) fn sell(reg: &Register, dir: &Path, id: &str, previous: Option<&str>) -> i64 {
     if reg.get_shift(dir).unwrap().is_none() {
         reg.open_shift(
             dir,
@@ -144,6 +144,29 @@ fn sell(reg: &Register, dir: &Path, id: &str, previous: Option<&str>) -> i64 {
     reg.save(bosna(id), None)
         .unwrap_or_else(|e| panic!("{id}: {e}"))
         .sale_id
+}
+
+/// QR-Inhalt des zuletzt ausgegebenen Belegs (Kontinuitätsnachweis).
+pub(super) fn last_qr(reg: &Register, dir: &Path) -> String {
+    send(reg, dir, json!({"action":"status"}))["lastReceipt"]["qrPayload"]
+        .as_str()
+        .unwrap()
+        .to_string()
+}
+
+/// Übertragener RKSV-Bestand: erst gesperrt, nach Nachweis produktiv.
+pub(super) fn accept_last(copy: &Register, target: &Path, qr: &str) {
+    assert_eq!(
+        copy.continuity(target).unwrap().hold,
+        Some(crate::checkout::Hold::Transfer)
+    );
+    copy.accept_restore(
+        target,
+        crate::checkout::ContinuityEvidence::LastReceipt {
+            qr_code: qr.to_string(),
+        },
+    )
+    .unwrap();
 }
 
 fn stamp(t: SystemTime) -> u128 {
@@ -174,14 +197,14 @@ fn copy_set(from: &Path, to: &Path) {
 }
 
 /// Stellt das Datenbankpaar einer Sicherung in einem eigenen Verzeichnis wieder her.
-fn restore_pair(set: &Path, target: &Path) {
+pub(super) fn restore_pair(set: &Path, target: &Path) {
     private_directory(target).unwrap();
     for name in ["demo.sqlite3", "checkout.sqlite3"] {
         fs::copy(set.join(name), target.join(name)).unwrap();
     }
 }
 
-fn fiscal_rows(dir: &Path) -> Vec<(i64, String, String)> {
+pub(super) fn fiscal_rows(dir: &Path) -> Vec<(i64, String, String)> {
     let db =
         Connection::open_with_flags(dir.join("demo.sqlite3"), OpenFlags::SQLITE_OPEN_READ_ONLY)
             .unwrap();
@@ -198,7 +221,12 @@ fn fiscal_rows(dir: &Path) -> Vec<(i64, String, String)> {
 
 /// Exportiert den DEP und prüft ihn mit dem unabhängigen Node-Prüfer
 /// (DEP, separater Test-AES-Schlüssel, QR-Nutzdaten in Belegreihenfolge).
-fn export_and_check(reg: &Register, dir: &Path, aes: &str, work: &Path) -> (Value, String) {
+pub(super) fn export_and_check(
+    reg: &Register,
+    dir: &Path,
+    aes: &str,
+    work: &Path,
+) -> (Value, String) {
     let export = send(reg, dir, json!({"action":"export"}));
     let dep_path = PathBuf::from(export["path"].as_str().unwrap());
     let codes: Vec<String> = fiscal_rows(dir)
@@ -278,6 +306,7 @@ fn commissioned_register_backup_restores_chain_and_valid_dep() {
     restore_pair(&set, &target);
     let copy = Register::default();
     copy.recover(&target).unwrap();
+    accept_last(&copy, &target, &last_qr(&reg, dir));
     // Kettenzustand, Umsatzzähler, Status und Belege stimmen überein.
     assert_eq!(fiscal_rows(&target), fiscal_rows(dir));
     assert_eq!(
@@ -338,12 +367,14 @@ fn backup_during_outage_restores_outage_and_recovers_with_collective_receipt() {
         .join("sicherungen")
         .join(format!("stand-{}", stamp(now)));
     assert!(verify_backup(&set).is_ok());
+    let qr = last_qr(&reg, dir);
     drop(reg);
 
     let target = restored_dir.0.join("kasse");
     restore_pair(&set, &target);
     let copy = Register::default();
     copy.recover(&target).unwrap();
+    accept_last(&copy, &target, &qr);
     let status = send(&copy, &target, json!({"action":"status"}));
     assert_eq!(status["outage"]["unsignedReceipts"], 1);
     assert_eq!(

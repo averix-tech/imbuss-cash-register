@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
+import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { ChefHat, Store, Clock3, History, LayoutGrid, PauseCircle, ReceiptText, ShieldAlert, StickyNote, Trash2, Wallet } from '@lucide/vue'
 import '@fontsource-variable/dm-sans'
 import { createDefaultCatalog, normalizeCatalog, type Catalog } from '../domain/catalog'
@@ -26,6 +26,7 @@ import type { FiscalOutage } from './fiscal/types'
 import type { OperationsTab } from './operations/types'
 import SalesHistory from './register/SalesHistory.vue'
 
+const emit = defineEmits<{ restored: [] }>()
 const props = defineProps<{
   storage?: RegisterStorage
   recoverCheckout?: () => Promise<Checkout | null>
@@ -188,6 +189,8 @@ const success = ref('')
 const error = ref('')
 const reservation = shallowRef<SaleRequest>()
 const recovered = ref(false)
+/** Bestätigte Buchung wurde erst beim Wiederanlauf erkannt. */
+const recoveredSale = ref(false)
 const cardConfirmed = ref(false)
 const hasMore = ref(false)
 const cursors = ref<number[]>([])
@@ -200,6 +203,25 @@ function guardTransition(kind: 'dialog' | 'sale' = 'dialog') {
   clearTimeout(shieldTimer)
   shieldTimer = setTimeout(() => { tapGuard.value = null }, 450)
 }
+/**
+ * Tastaturbedienung: Enter/Leertaste lösen Schaltflächen aus, ohne den
+ * Berührungsschutz zu treffen. Während eines Dialogwechsels und bei gehaltener
+ * Taste (Autorepeat) wird die Aktivierung deshalb verworfen.
+ */
+function keyGuard(event: KeyboardEvent) {
+  if (event.key !== 'Enter' && event.key !== ' ') return
+  if (!tapGuard.value && !(event.type === 'keydown' && event.repeat)) return
+  event.preventDefault()
+  event.stopPropagation()
+}
+onMounted(() => {
+  window.addEventListener('keydown', keyGuard, true)
+  window.addEventListener('keyup', keyGuard, true)
+})
+onUnmounted(() => {
+  window.removeEventListener('keydown', keyGuard, true)
+  window.removeEventListener('keyup', keyGuard, true)
+})
 let active: SaleRequest | undefined
 let unresolvedPark: ParkedOrder | undefined
 let releasing = false
@@ -207,6 +229,9 @@ let paymentSubmitted = false
 let previousId: string | null = null
 let parkId: string | undefined
 const changedSincePark = ref(false)
+
+/** Antwort liegt vor, passt aber nicht zur gesendeten Zahlung: Status unklar. */
+class ConfirmationMismatch extends Error {}
 
 function detail(problem: unknown): string {
   if (typeof problem === 'string') return problem
@@ -223,7 +248,20 @@ function reset() {
   paymentSubmitted = false
   parkId = undefined
   changedSincePark.value = false
+  confirmClear.value = false
+  recoveredSale.value = false
   success.value = error.value = ''
+}
+
+/** „Leeren“ verwirft ungespeicherte Änderungen einer Parkbestellung erst beim zweiten Tippen. */
+const confirmClear = ref(false)
+function clearOrder() {
+  if (locked.value) return
+  if (parked.value && changedSincePark.value && !confirmClear.value) {
+    confirmClear.value = true
+    return
+  }
+  reset()
 }
 
 function closeDialog() {
@@ -241,6 +279,7 @@ function edit(change: () => SaleLine[], options: OrderOptionsValue = draft.value
     } else if (!lines.length) reset()
     else draft.value = createOrderDraft(lines, options.note, options.discountCents)
     changedSincePark.value = !!lines.length || !!parked.value
+    confirmClear.value = false
     active = undefined
     success.value = ''
     closeDialog()
@@ -527,10 +566,11 @@ function reverse(payload: StornoPayload) {
 }
 
 function confirmSale(request: SaleRequest, result: SaleResult, recovered: boolean, reversal?: number | null) {
-  const expected = createSaleResult(request, result.saleId)
-  if (result.requestId !== request.requestId || result.totalCents !== expected.totalCents
-    || result.changeCents !== expected.changeCents) {
-    throw new Error('Die Bestätigung stimmt nicht mit der aktuellen Zahlung überein.')
+  const validId = Number.isSafeInteger(result.saleId) && result.saleId > 0
+  const expected = validId ? createSaleResult(request, result.saleId) : undefined
+  if (!expected || result.requestId !== request.requestId
+    || result.totalCents !== expected.totalCents || result.changeCents !== expected.changeCents) {
+    throw new ConfirmationMismatch('Die Bestätigung stimmt nicht mit der aktuellen Zahlung überein.')
   }
   if (!recovered) guardTransition('sale')
   previousId = request.requestId
@@ -546,21 +586,46 @@ function confirmSale(request: SaleRequest, result: SaleResult, recovered: boolea
     success.value += ' Status der Kartenerstattung im Verlauf prüfen.'
   }
   lastReceipt.value = { saleId: result.saleId, mode: recovered ? 'copy' : 'original', kitchen: !reversal }
+  recoveredSale.value = recovered
   phase.value = recovered ? 'confirmed' : 'editing'
   void afterBooking()
+}
+
+function describePayments(request: SaleRequest): string {
+  return request.payments.map(p =>
+    (p.method === 'cash' ? 'Bar ' : 'Karte ') + formatEuro(p.amountCents) + (p.tipCents ? ' + Trinkgeld ' + formatEuro(p.tipCents) : ''),
+  ).join(' + ')
 }
 
 function pending(request: SaleRequest, message: string) {
   active = request
   draft.value = createOrderDraft(request.lines, request.note, request.discountCents)
-  const payments = request.payments.map(p =>
-    (p.method === 'cash' ? 'Bar ' : 'Karte ') + formatEuro(p.amountCents) + (p.tipCents ? ' + Trinkgeld ' + formatEuro(p.tipCents) : ''),
-  ).join(' + ')
-  error.value = message + ' ' + payments + '. Bitte keine erneute Zahlung anfordern.'
+  error.value = message + ' ' + describePayments(request) + '. Bitte keine erneute Zahlung anfordern.'
   phase.value = 'pending'
 }
 
+/** Beim Sperren gehaltene Anfrage, damit die Abgleichsanzeige Bestellung und Zahlung zeigt. */
+const heldRequest = shallowRef<SaleRequest>()
+watch(phase, next => { heldRequest.value = next === 'blocked' ? active : undefined })
+const heldSummary = computed(() => heldRequest.value && calculateOrderSummary(heldRequest.value))
+
+/** Bedienhilfe passend zum wiederhergestellten Zustand. */
+const recoveryHelp = computed(() => {
+  if (phase.value === 'confirmed' && recoveredSale.value) {
+    return 'Dieser Verkauf wurde bereits gebucht. Nicht erneut kassieren. '
+      + 'Hat der Gast keinen Beleg, „Kopie“ drucken. Danach „Neue Bestellung“ tippen.'
+  }
+  if (phase.value === 'pending') {
+    return 'Die Zahlung ist bereits erfasst. „Verkauf fortsetzen“ bucht genau diese Zahlung ohne neue Belastung. '
+      + 'Die Bestellung bleibt bis zur Bestätigung gesperrt.'
+  }
+  return ''
+})
+
+let recoverToken = 0
 async function recover() {
+  // Nur die jüngste Prüfung darf den Zustand setzen (verzögerte Antworten verwerfen).
+  const token = ++recoverToken
   phase.value = 'checking'
   error.value = ''
   try {
@@ -568,6 +633,7 @@ async function recover() {
     if (props.storage?.getCatalog) catalog.value = normalizeCatalog(await bounded(props.storage.getCatalog()), true)
     if (props.storage?.operations) shiftOpen.value = !!(await props.storage.operations.getShift())
     if (props.storage?.operations?.fiscal) await updateFiscal()
+    if (token !== recoverToken) return
     void checkBackup()
     if (unresolvedPark) {
       await reconcilePark()
@@ -607,6 +673,11 @@ async function recover() {
     }
     if (reservation.value && !current) throw new Error('Gesicherte Zahlung fehlt. Bitte Speicher prüfen.')
     if (!reservation.value && active && current?.result && current.request.requestId === previousId) {
+      // Wurde die Zahlung bereits zur Buchung gesendet, bleibt genau diese Anfrage gebunden.
+      if (paymentSubmitted) {
+        pending(active, 'Buchung noch nicht bestätigt.')
+        return
+      }
       active = undefined
       phase.value = 'editing'
       return
@@ -637,6 +708,7 @@ async function recover() {
       pending(request, 'Buchung noch offen.')
     }
   } catch (problem) {
+    if (token !== recoverToken) return
     error.value = detail(problem)
     phase.value = 'blocked'
   }
@@ -652,9 +724,18 @@ async function save(request: SaleRequest) {
     confirmSale(request, result, false)
   } catch (problem) {
     modal.value = null
-    error.value = detail(problem)
-    phase.value = props.recoverCheckout ? 'blocked' : 'editing'
-    if (!props.recoverCheckout) reservation.value = undefined
+    if (props.recoverCheckout) {
+      error.value = detail(problem)
+      phase.value = 'blocked'
+    } else if (problem instanceof ConfirmationMismatch) {
+      // Antwort ohne Journalabgleich unklar: Anfrage und ID halten, keine neue Zahlung.
+      reservation.value = undefined
+      pending(request, 'Bestätigung passt nicht zur Zahlung. Buchungsstatus unklar.')
+    } else {
+      error.value = detail(problem)
+      phase.value = 'editing'
+      reservation.value = undefined
+    }
   }
 }
 
@@ -681,7 +762,7 @@ function journal(action: (store: RegisterStorage) => Promise<void>) {
 }
 
 function reserve(payments: Payment[]) {
-  if (phase.value !== 'editing' || busy.value || unresolvedPark || modal.value !== 'payment') return
+  if (phase.value !== 'editing' || busy.value || unresolvedPark || modal.value !== 'payment' || preview.value) return
   journal(async store => {
     const request = createSaleRequest(draft.value, active?.requestId ?? createRequestId(),
       payments.map(p => ({ ...p, confirmed: true })), parked.value?.id)
@@ -705,7 +786,7 @@ function finishRelease() {
 
 function release() {
   const order = reservation.value
-  if (!order) return
+  if (!order || preview.value) return
   journal(async store => {
     releasing = true
     previousId = await store.release(order.requestId)
@@ -715,7 +796,7 @@ function release() {
 
 function confirmCard() {
   const order = reservation.value
-  if (!order) return
+  if (!order || preview.value) return
   journal(async store => {
     await store.confirmCard(order.requestId)
     cardConfirmed.value = true
@@ -724,14 +805,18 @@ function confirmCard() {
 
 function settle() {
   const order = reservation.value
-  if (!order || busy.value || phase.value !== 'editing') return
+  if (!order || busy.value || phase.value !== 'editing' || preview.value) return
   if (!cardConfirmed.value && order.payments.some(p => p.method === 'card')) return
   void save(order)
 }
 
 function checkout() {
+  // Aus der Druckansicht heraus wird nie gebucht.
+  if (preview.value || busy.value) return
   if (phase.value === 'confirmed') {
+    guardTransition()
     phase.value = 'editing'
+    recoveredSale.value = false
     success.value = ''
   } else if (phase.value === 'pending' && active) {
     void save(active)
@@ -800,9 +885,22 @@ function checkout() {
     <div v-if="phase === 'checking'" class="storage-screen" role="status">Buchungsstatus wird geprüft …</div>
     <div v-else-if="phase === 'blocked'" class="storage-screen">
       <section role="alertdialog" aria-modal="true" aria-labelledby="problem" aria-describedby="hint">
-        <h2 id="problem">{{ unresolvedPark ? 'Parkbestellung prüfen' : active ? 'Buchungsstatus ungeklärt' : 'Kasse nicht bereit' }}</h2>
+        <h2 id="problem">{{ unresolvedPark ? 'Parkbestellung prüfen' : heldRequest ? 'Buchungsstatus ungeklärt' : 'Kasse nicht bereit' }}</h2>
         <p id="hint">{{ error }}</p>
-        <p v-if="active">Bitte keine Zahlung wiederholen. Prüfen Sie zuerst die letzte Buchung.</p>
+        <template v-if="heldRequest && heldSummary">
+          <dl class="held-order" aria-label="Erhaltene Bestellung">
+            <div><dt>Bestellung</dt><dd>{{ heldRequest.lines.map(line => line.quantity + ' × ' + line.name).join(' · ') }}</dd></div>
+            <div><dt>Gesamt</dt><dd class="held-total">{{ formatEuro(heldSummary.totalCents) }}</dd></div>
+            <div><dt>Zahlung</dt><dd>{{ describePayments(heldRequest) }}</dd></div>
+          </dl>
+          <p class="held-intro">Die Bestellung bleibt erhalten. So gleichen Sie ab:</p>
+          <ol class="held-steps">
+            <li>Nicht erneut kassieren und keine neue Kartenzahlung starten.</li>
+            <li v-if="heldRequest.payments.some(p => p.method === 'card')">Am Kartenterminal die letzte Transaktion prüfen.</li>
+            <li v-if="heldRequest.payments.some(p => p.method === 'cash')">Erhaltenes Bargeld getrennt bereithalten.</li>
+            <li>Desktop-App und Speicherplatz prüfen, dann „Erneut prüfen“ tippen.</li>
+          </ol>
+        </template>
         <button type="button" class="checkout-button retry" @click="recover">Erneut prüfen</button>
       </section>
     </div>
@@ -813,8 +911,9 @@ function checkout() {
           <ReceiptText :size="23" />
           <h2 id="order-heading">{{ parked?.name ?? 'Bestellung' }}</h2>
           <span class="count" :aria-label="summary.itemCount + ' Artikel'">{{ summary.itemCount }}</span>
-          <button type="button" class="clear-button" :disabled="locked || (!summary.itemCount && !parked)" @click="reset">
-            <Trash2 :size="17" /> Leeren
+          <button type="button" class="clear-button" :class="{ confirming: confirmClear }"
+            :disabled="locked || (!summary.itemCount && !parked)" @click="clearOrder">
+            <Trash2 :size="17" /> {{ confirmClear ? 'Verwerfen' : 'Leeren' }}
           </button>
         </header>
 
@@ -829,6 +928,10 @@ function checkout() {
         />
 
         <footer class="checkout">
+          <p v-if="confirmClear && parked" class="notice notice--warning clear-warning" role="alert">
+            Änderungen an „{{ parked.name }}“ sind nicht gespeichert. Erneut „Verwerfen“ tippen löscht sie
+            oder unter „Parken &amp; öffnen“ aktualisieren.
+          </p>
           <p v-if="parked && !summary.itemCount" class="notice notice--success">
             Ersatzartikel wählen. Notiz und Rabatt ({{ formatEuro(draft.discountCents) }}) bleiben erhalten.
             „Leeren“ verlässt die Parkbestellung.
@@ -849,6 +952,7 @@ function checkout() {
             </button>
           </div>
           <p v-if="error && !modal" class="notice notice--error" role="alert">{{ error }}</p>
+          <p v-if="recoveryHelp" class="notice notice--info recovery-help">{{ recoveryHelp }}</p>
           <button v-if="summary.itemCount" class="options" :disabled="locked" @click="error = ''; modal = 'options'">
             <StickyNote :size="18" />
             <span>{{ draft.note || 'Notiz und Rabatt' }}</span>
@@ -904,6 +1008,7 @@ function checkout() {
       :busy="busy || phase === 'saving'" :card-confirmed="cardConfirmed"
       @card="confirmCard" @release="release" @settle="settle" />
     <OperationsDialog v-if="modal === 'operations' && storage?.operations" :storage="storage.operations" :initial-tab="opsTab ?? (fiscalBlocked ? 'fiscal' : undefined)"
+      :draft-open="!!draft.lines.length || !!parked" @restored="emit('restored')"
       @shift-state="shiftOpen = $event" @changed="checkBackup(); updateFiscal()" @close="opsTab = undefined; closeDialog(); updateFiscal()" />
     <ReceiptDialog v-if="preview" :sale="preview.sale" :business="preview.sale.business" :mode="preview.mode"
       @printed="markPrinted" @close="closeReceipt" />
@@ -1000,6 +1105,14 @@ body { margin: 0; }
   background: white;
 }
 .storage-screen p { margin: 16px 0; line-height: 1.5; }
+.held-order { display: grid; gap: 6px; margin: 0; padding: 12px 14px; border-radius: 12px; background: #f2f6fc; }
+.held-order div { display: grid; grid-template-columns: 96px 1fr; gap: 8px; }
+.held-order dt { color: var(--muted); font-weight: 650; }
+.held-order dd { margin: 0; overflow-wrap: anywhere; }
+.held-total { font-weight: 750; }
+.storage-screen p.held-intro { margin: 14px 0 6px; font-weight: 650; }
+.held-steps { margin: 0 0 18px; padding-left: 22px; line-height: 1.5; }
+.clear-button.confirming { background: #ffebeb; color: #942627; border-color: #f3b9b9; }
 
 .topbar, .nav-button, .options, time, .order-head, .clear-button, .checkout-button, .total-row {
   display: flex;

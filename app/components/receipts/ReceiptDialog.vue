@@ -65,19 +65,50 @@ function extraPrice(cents: number): string {
   return cents === 0 ? 'kostenlos' : `+${formatEuro(cents)}`
 }
 
-/** Druckt nur die Vorschau. Es wird nichts gebucht und kein Ereignis ausgelöst. */
+/**
+ * Ausdruck nach dem Systemdruckdialog: Der Dialog meldet nicht, ob Papier
+ * tatsächlich bedruckt wurde. Deshalb fragt die Kasse nach und meldet ein
+ * gedrucktes Original erst nach ausdrücklicher Bestätigung.
+ */
+const printState = ref<'idle' | 'check' | 'failed'>('idle')
+
+/** Druckt nur die Vorschau. Es wird nichts gebucht und kein Verkauf geändert. */
 function print(): void {
   printError.value = ''
   if (blocked.value) return
+  if (typeof window.print !== 'function') {
+    printState.value = 'failed'
+    printError.value = 'Druckfunktion auf diesem Gerät nicht verfügbar. Der Verkauf ist gespeichert. '
+      + 'Drucker und Druckertreiber prüfen und den Beleg später über „Verlauf“ als Kopie nachdrucken.'
+    return
+  }
   try {
     window.print()
-    if (props.mode === 'original') emit('printed')
+    printState.value = 'check'
   } catch {
-    printError.value = 'Drucken ist auf diesem Gerät gerade nicht möglich.'
+    printState.value = 'failed'
+    printError.value = 'Drucken ist auf diesem Gerät gerade nicht möglich. Der Verkauf ist gespeichert. '
+      + 'Drucker prüfen (eingeschaltet, Papier, Verbindung) und erneut drucken.'
   }
 }
 
+/** Nur eine ausdrückliche Bestätigung zählt als gedrucktes Original. */
+function confirmPrinted(): void {
+  if (printState.value !== 'check') return
+  printState.value = 'idle'
+  if (props.mode === 'original') emit('printed')
+}
+
+function notPrinted(): void {
+  if (printState.value !== 'check') return
+  printState.value = 'failed'
+  printError.value = 'Kein vollständiger Ausdruck. Der Verkauf ist gespeichert. '
+    + 'Drucker prüfen (eingeschaltet, Papier, Verbindung) und erneut drucken.'
+}
+
 function close(): void {
+  // Erst die Druckfrage beantworten: sonst bliebe unklar, ob ein Original ausgegeben wurde.
+  if (printState.value === 'check') return
   emit('close')
 }
 
@@ -118,7 +149,7 @@ onUnmounted(() => {
               <h2 id="receipt-dialog-title">{{ title }}</h2>
             </div>
           </div>
-          <button type="button" class="receipt-icon-button" aria-label="Beleg schließen" @click="close">
+          <button type="button" class="receipt-icon-button" aria-label="Beleg schließen" :disabled="printState === 'check'" @click="close">
             <X :size="22" />
           </button>
         </header>
@@ -300,11 +331,21 @@ onUnmounted(() => {
 
         <footer class="receipt-dialog-actions receipt-screen-only">
           <p v-if="printError" class="receipt-error" role="alert">{{ printError }}</p>
-          <button type="button" class="receipt-secondary" @click="close">Schließen</button>
-          <button type="button" class="receipt-primary receipt-print-button" :disabled="blocked" @click="print">
-            <Printer :size="19" aria-hidden="true" />
-            {{ kitchen ? (reprint ? 'Nachdruck drucken' : 'Küchenbon drucken') : reprint ? 'Kopie drucken' : 'Beleg drucken' }}
-          </button>
+          <template v-if="printState === 'check'">
+            <p class="receipt-print-check" role="status">
+              Liegt der {{ kitchen ? 'Küchenbon' : 'Beleg' }} vollständig und lesbar im Drucker?
+            </p>
+            <button type="button" class="receipt-secondary receipt-not-printed" @click="notPrinted">Nicht gedruckt</button>
+            <button type="button" class="receipt-primary receipt-printed-button" @click="confirmPrinted">Ausdruck vollständig</button>
+          </template>
+          <template v-else>
+            <button type="button" class="receipt-secondary" @click="close">Schließen</button>
+            <button type="button" class="receipt-primary receipt-print-button" :disabled="blocked" @click="print">
+              <Printer :size="19" aria-hidden="true" />
+              {{ printState === 'failed' ? 'Erneut drucken'
+                : kitchen ? (reprint ? 'Nachdruck drucken' : 'Küchenbon drucken') : reprint ? 'Kopie drucken' : 'Beleg drucken' }}
+            </button>
+          </template>
         </footer>
       </section>
     </div>
@@ -312,4 +353,15 @@ onUnmounted(() => {
 </template>
 
 <style scoped src="./receipt.css"></style>
+<style scoped>
+.receipt-print-check {
+  flex: 1 1 100%;
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: #fff1d6;
+  color: #784309;
+  font-weight: 650;
+}
+</style>
 <style src="./receipt-print.css"></style>

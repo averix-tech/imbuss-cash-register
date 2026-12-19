@@ -17,6 +17,9 @@ rksv-core = { path = "rksv-core" }
 rksv-signer = { path = "rksv-signer", features = ["pcsc"] }
 base64 = "0.22"
 jiff = "0.2"
+argon2 = "0.5"
+chacha20poly1305 = "0.10"
+zeroize = "1"
 
 [profile.dev]
 debug = 0
@@ -24,3 +27,10 @@ debug = 0
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
 libc = "0.2"
+
+# Passwortableitung der geschützten Sicherung auch im Debug-Build zügig.
+[profile.dev.package.argon2]
+opt-level = 3
+
+[profile.dev.package.blake2]
+opt-level = 3

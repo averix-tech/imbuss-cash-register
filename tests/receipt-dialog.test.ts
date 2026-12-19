@@ -221,7 +221,9 @@ it('druckt nur über window.print und löst keine weitere Buchung aus', async ()
   const wrapper = mountReceipt({ sale: sale(), mode: 'copy' })
 
   await wrapper.get('.receipt-print-button').trigger('click')
+  await wrapper.get('.receipt-printed-button').trigger('click')
   await wrapper.get('.receipt-print-button').trigger('click')
+  await wrapper.get('.receipt-printed-button').trigger('click')
   expect(print).toHaveBeenCalledTimes(2)
   expect(Object.keys(wrapper.emitted())).not.toContain('close')
   expect(wrapper.emitted('close')).toBeUndefined()
@@ -230,10 +232,54 @@ it('druckt nur über window.print und löst keine weitere Buchung aus', async ()
   print.mockImplementation(() => { throw new Error('kein Drucker') })
   await wrapper.get('.receipt-print-button').trigger('click')
   expect(wrapper.get('.receipt-error').text()).toContain('Drucken ist auf diesem Gerät gerade nicht möglich')
+  expect(wrapper.get('.receipt-error').text()).toContain('Verkauf ist gespeichert')
+  expect(wrapper.get('.receipt-print-button').text()).toContain('Erneut drucken')
 
   await wrapper.get('.receipt-secondary').trigger('click')
   window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
   expect(wrapper.emitted('close')).toHaveLength(2)
+})
+
+it('wertet den Systemdruckdialog nicht als Ausdruck und verlangt eine Antwort vor dem Schließen', async () => {
+  vi.spyOn(window, 'print').mockImplementation(() => {})
+  const wrapper = mountReceipt({ sale: sale(), mode: 'original' })
+  await wrapper.get('.receipt-print-button').trigger('click')
+  expect(wrapper.emitted('printed')).toBeUndefined()
+  expect(wrapper.get('.receipt-print-check').text()).toContain('vollständig und lesbar')
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  expect(wrapper.get('.receipt-icon-button').attributes('disabled')).toBeDefined()
+  expect(wrapper.emitted('close')).toBeUndefined()
+
+  await wrapper.get('.receipt-not-printed').trigger('click')
+  expect(wrapper.emitted('printed')).toBeUndefined()
+  expect(wrapper.get('.receipt-error').text()).toContain('Drucker prüfen')
+  expect(wrapper.get('.receipt-error').text()).toContain('Verkauf ist gespeichert')
+  expect(wrapper.get('.receipt-print-button').text()).toContain('Erneut drucken')
+
+  await wrapper.get('.receipt-print-button').trigger('click')
+  expect(wrapper.find('.receipt-error').exists()).toBe(false)
+  await wrapper.get('.receipt-printed-button').trigger('click')
+  expect(wrapper.emitted('printed')).toHaveLength(1)
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  expect(wrapper.emitted('close')).toHaveLength(1)
+})
+
+it('meldet fehlende Druckfunktion mit Hinweis auf Nachdruck statt Erfolg', async () => {
+  const original = window.print
+  // Einige WebViews bieten kein window.print an.
+  Object.defineProperty(window, 'print', { value: undefined, configurable: true, writable: true })
+  try {
+    const wrapper = mountReceipt({ sale: sale(), mode: 'original' })
+    await wrapper.get('.receipt-print-button').trigger('click')
+    expect(wrapper.emitted('printed')).toBeUndefined()
+    expect(wrapper.find('.receipt-printed-button').exists()).toBe(false)
+    const message = wrapper.get('.receipt-error').text()
+    expect(message).toContain('Druckfunktion auf diesem Gerät nicht verfügbar')
+    expect(message).toContain('Verkauf ist gespeichert')
+    expect(message).toContain('Kopie nachdrucken')
+  } finally {
+    Object.defineProperty(window, 'print', { value: original, configurable: true, writable: true })
+  }
 })
 
 it('isoliert den Druckbereich und blendet Bedienelemente beim Druck aus', () => {
@@ -303,10 +349,12 @@ it('meldet beim Küchenbon-Nachdruck kein gedrucktes Original', async () => {
   for (const mode of ['kitchen', 'kitchen-copy', 'copy'] as const) {
     const wrapper = mountReceipt({ sale: sale(), mode })
     await wrapper.get('.receipt-print-button').trigger('click')
+    await wrapper.get('.receipt-printed-button').trigger('click')
     expect(wrapper.emitted('printed')).toBeUndefined()
   }
   const original = mountReceipt({ sale: sale(), mode: 'original' })
   await original.get('.receipt-print-button').trigger('click')
+  await original.get('.receipt-printed-button').trigger('click')
   expect(original.emitted('printed')).toHaveLength(1)
 })
 

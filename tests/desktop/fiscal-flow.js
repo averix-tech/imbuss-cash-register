@@ -4,15 +4,22 @@
 window.addEventListener('load', async () => {
   const wait = ms => new Promise(resolve => setTimeout(resolve, ms))
   const get = async (selector, predicate = () => true) => {
-    for (let i = 0; i < 160; i++) {
+    for (let i = 0; i < 400; i++) {
       const node = document.querySelector(selector)
       if (node && !node.disabled && !node.closest('[inert]') && predicate(node)) return node
       await wait(50)
     }
-    throw new Error(selector + ' ' + (document.querySelector('.fiscal-error')?.textContent ?? ''))
+    // Sichtbare Fehler- und Sperrhinweise in die Meldung übernehmen.
+    const hints = ['.gate [role=alert]', '.inspect-error', '.export-error', '.fiscal-error', '.receipt-blocked', '.ops-error', '.notice--error']
+      .map(hint => document.querySelector(hint)?.textContent?.trim()).filter(Boolean)
+    for (const paper of document.querySelectorAll('.special-paper')) {
+      hints.push('Vorschau ' + paper.dataset.kind + (paper.closest('[inert]') ? ' (gesperrt)' : '') +
+        (paper.querySelector('.fiscal-qr') ? ' mit QR' : ' ohne QR'))
+    }
+    throw new Error(selector + ' ' + hints.join(' | '))
   }
-  async function tap(selector) {
-    const node = await get(selector)
+  async function tap(selector, predicate) {
+    const node = await get(selector, predicate)
     node.scrollIntoView({ block: 'center' })
     node.focus()
     node.click()
@@ -33,7 +40,122 @@ window.addEventListener('load', async () => {
     }
     await tap('.receipt-dialog .receipt-secondary')
   }
+  const gone = async selector => {
+    for (let i = 0; i < 400; i++) {
+      if (!document.querySelector(selector)) return
+      await wait(50)
+    }
+    throw new Error(selector + ' bleibt sichtbar')
+  }
+  // Betrag „1.234,56“ aus einer Anzeige wie „1.234,56 €“.
+  const euro = text => (text.replace(/\s/g, '').match(/-?[\d.]+,\d{2}/) || [''])[0]
+  async function operations(tab) {
+    if (!document.querySelector('.ops-dialog')) await tap('.nav-button.operations')
+    await tap('.ops-tab--' + tab)
+  }
+  async function closeOperations() {
+    await tap('.ops-head .icon-button')
+    await gone('.ops-dialog')
+  }
+  // Barverkauf über Kasse, Zahlungsdialog und Abschluss; prüft Beleg und Signaturstatus.
+  async function sell(product, signed) {
+    await tap('.product-button[aria-label^="' + product + ' hinzufügen"]')
+    await tap('.checkout-button', node => node.textContent.includes('Kassieren'))
+    await tap('.dialog-card .quick-button', node => node.textContent.includes('Passend'))
+    await tap('.dialog-actions .confirm-button')
+    await tap('.settlement .settle')
+    await gone('.settlement')
+    const notice = await get('.sale-notice', node => /Verkauf|gebucht|gespeichert/.test(node.textContent) &&
+      !node.textContent.includes('wird geprüft'))
+    if (notice.textContent.includes('ohne Signatur') === signed) throw new Error('Signaturhinweis: ' + notice.textContent)
+    await tap('.receipt-tools .options')
+    await get('.receipt-dialog .fiscal-qr')
+    const id = (await get('.receipt-dialog .fiscal-receipt-id')).textContent.trim()
+    if (!!document.querySelector('.receipt-dialog .fiscal-outage') === signed) {
+      throw new Error('Beleg ' + id + ': Ausfallvermerk ' + (signed ? 'auf signiertem Beleg' : 'fehlt'))
+    }
+    await tap('.receipt-dialog .receipt-icon-button')
+    await gone('.receipt-dialog')
+    return id
+  }
+  async function connectCard(connected) {
+    document.title = connected ? 'KARTE-EIN' : 'KARTE-AUS'
+    await get('title', el => el.textContent === 'KARTENWECHSEL-OK')
+  }
+  // Vollständige lokale Schicht: Eröffnung, signierter Verkauf, erfasster
+  // Ausfall des Signaturgeräts mit Verkauf ohne Signatur, Wiederkehr mit
+  // Sammelbeleg, weiterer Verkauf, Tagesbericht und Abschluss ohne Differenz.
+  async function shift() {
+    await operations('shift')
+    await fill('.opening-input', '100,00')
+    await tap('.open-button')
+    await get('.start-close')
+    await closeOperations()
+    const first = await sell('Bosna', true)
+    await connectCard(false)
+    const unsigned = await sell('Bosna', false)
+    await get('.fiscal-alert-open')
+    await connectCard(true)
+    await operations('fiscal')
+    if ((await get('.outage-card .outage-count')).textContent.trim() !== '1') throw new Error('Ausfallzähler')
+    await tap('.outage-card .recover')
+    await preview('recovery')
+    await gone('.outage-card')
+    await closeOperations()
+    const last = await sell('Bosna', true)
+    if (new Set([first, unsigned, last]).size !== 3) throw new Error('Belegnummern ' + [first, unsigned, last])
+    await operations('report')
+    const sales = await get('.kpi-sales', node => euro(node.textContent) === '14,70')
+    await get('.report-panel .check--ok')
+    if (!sales) throw new Error('Tagesbericht')
+    await operations('shift')
+    const expected = euro((await get('.bal-expected')).textContent)
+    if (expected !== '114,70') throw new Error('Sollbestand ' + expected)
+    await tap('.start-close')
+    await fill('.counted-input', expected)
+    await tap('.confirm-check input')
+    await tap('.confirm-close')
+    await get('.opening-input')
+    await gone('.start-close')
+    await operations('fiscal')
+  }
+  const { file, qr } = window.testBackup
+  const phrase = 'Schicht-Test-987'
   try {
+    if (qr) {
+      // Zweiter Start mit eigenem, unbenutztem Datenverzeichnis.
+      await operations('backup')
+      await fill('.inspect-path', file + '.defekt')
+      await fill('.inspect-password', phrase)
+      await tap('.inspect-button')
+      await get('.inspect-error', el => el.textContent.includes('beschädigt'))
+      if (document.querySelector('.restore-button') || document.querySelector('.inspect-password').value) {
+        throw new Error('Beschädigte Datei zur Übernahme angeboten oder Passwort behalten')
+      }
+      await fill('.inspect-path', file)
+      await fill('.inspect-password', phrase)
+      await tap('.inspect-button')
+      await get('.sum-receipt', el => el.textContent === '8')
+      await tap('.restore-ack')
+      await tap('.restore-button')
+      await tap('.restore-confirm-button')
+      await fill('.gate textarea', 'falscher Beleg')
+      await tap('.gate input')
+      await tap('.gate button')
+      await get('.gate [role=alert]', el => el.textContent.includes('nicht enthalten'))
+      await fill('.gate textarea', qr)
+      await tap('.gate input')
+      await tap('.gate button')
+      await get('.sale-notice', el => el.textContent.includes('Verkauf Nr. 3'))
+      await tap('.checkout-button')
+      await operations('report')
+      await get('.kpi-sales', node => euro(node.textContent) === '14,70')
+      await get('.report-panel .check--ok')
+      await operations('fiscal')
+      await get('.fiscal-badge', el => el.textContent.includes('Außer Betrieb'))
+      document.title = 'RKSV-TEST-OK'
+      return
+    }
     await tap('.nav-button.operations')
     await tap('.ops-tab--fiscal')
     if (window.innerWidth !== 940 || window.innerHeight !== 640) {
@@ -61,6 +183,7 @@ window.addEventListener('load', async () => {
     await tap('.result-ok')
     await fill('.checked-by', 'Test')
     await tap('.record-verification')
+    await shift()
     // Ein abgelehnter Abschluss muss auch nach dem Scrollen im Blick bleiben.
     const month = new Intl.DateTimeFormat('en', { timeZone: 'Europe/Vienna', month: 'numeric' }).format(new Date())
     await tap(month === '12' ? '.special-monthly' : '.special-annual')
@@ -81,8 +204,27 @@ window.addEventListener('load', async () => {
     await tap('.export-dep')
     await get('.dep-result.check--ok')
     await get('.fiscal-badge', el => el.textContent.includes('Außer Betrieb'))
+    await operations('backup')
+    await fill('.export-path', file)
+    await fill('.export-password', phrase)
+    await fill('.export-confirm', phrase)
+    await tap('.export-button')
+    await tap('.inspect-exported')
+    await fill('.inspect-password', phrase)
+    await tap('.inspect-button')
+    await get('.sum-receipt', el => el.textContent === '8')
+    if (document.querySelector('.ops-tabs').scrollWidth > document.querySelector('.ops-tabs').clientWidth + 1) {
+      throw new Error('Bereichswechsel zu breit')
+    }
+    await wait(400)
+    document.title = 'SICHERUNG-VORSCHAU'
+    await wait(500)
     document.title = 'RKSV-TEST-OK'
   } catch (problem) {
-    document.title = 'RKSV-TEST-FEHLER ' + problem.message
+    // Mit RKSV_SCREENSHOT legt das Testprogramm ein Bild des Fehlerzustands ab.
+    document.title = 'RKSV-VORSCHAU'
+    await wait(500)
+    const visible = (document.querySelector('.ops-body') ?? document.body).innerText.replace(/\s+/g, ' ').slice(0, 400)
+    document.title = 'RKSV-TEST-FEHLER ' + problem.message + ' · Ansicht: ' + visible
   }
 })

@@ -685,6 +685,8 @@ it('zeigt den gebuchten Beleg, druckt nur ein Original und sucht unabhängig vom
   expect(screen.find('.receipt-copy').exists()).toBe(false)
   await screen.get('.receipt-print-button').trigger('click')
   expect(print).toHaveBeenCalledTimes(1)
+  expect(screen.find('.receipt-copy').exists()).toBe(false)
+  await screen.get('.receipt-printed-button').trigger('click')
   expect(screen.get('.receipt-copy').text()).toBe('KOPIE')
   await screen.get('.receipt-icon-button').trigger('click')
   await screen.get('.history').trigger('click')
@@ -964,4 +966,175 @@ it('warnt nach dem Verkauf, wenn die Statusabfrage fehlschlägt', async () => {
   expect(screen.get('.sale-notice').classes()).toContain('notice--warning')
   expect(screen.get('.sale-notice').text()).toContain('RKSV-Status nicht bestätigt')
   expect(screen.get('.mode-badge').text()).toBe('RKSV unklar')
+})
+
+it('hält bei widersprüchlicher Bestätigung ohne Journal Bestellung und Buchungs-ID fest', async () => {
+  const saveSale = vi.fn<(request: SaleRequest) => Promise<SaleResult>>()
+    .mockImplementationOnce(async request => ({ ...createSaleResult(request, 8), totalCents: 1 }))
+    .mockImplementationOnce(async request => ({ ...createSaleResult(request, 8), requestId: 'fremd' }))
+    .mockImplementationOnce(async request => ({ ...createSaleResult(request, 8), saleId: 0 }))
+    .mockImplementation(async request => createSaleResult(request, 8))
+  const storage = ledger()
+  const screen = mount(RegisterScreen, { props: { storage, saveSale } })
+  await screen.get('[aria-label^="Bosna hinzufügen"]').trigger('click')
+  await cash(screen)
+  await flushPromises()
+  const [request] = saveSale.mock.calls[0]!
+  for (let attempt = 0; attempt < 2; attempt++) {
+    expect(screen.find('[role="status"]').exists()).toBe(false)
+    expect(screen.get('[role="alert"]').text()).toContain('Bestätigung passt nicht zur Zahlung')
+    expect(screen.get('.order-line').text()).toContain('Bosna')
+    expect(screen.get('.checkout-button').text()).toBe('Verkauf fortsetzen')
+    expect(screen.get('.product-button').attributes('disabled')).toBeDefined()
+    expect(screen.get('.recovery-help').text()).toContain('ohne neue Belastung')
+    await screen.get('.checkout-button').trigger('click')
+    await flushPromises()
+  }
+  expect(screen.get('[role="alert"]').text()).toContain('Bestätigung passt nicht zur Zahlung')
+  await screen.get('.checkout-button').trigger('click')
+  await flushPromises()
+  expect(saveSale).toHaveBeenCalledTimes(4)
+  expect(saveSale.mock.calls.every(([sent]) => sent === request)).toBe(true)
+  expect(storage.reserve).toHaveBeenCalledTimes(1)
+  expect(screen.get('[role="status"]').text()).toContain('Nr. 8')
+  expect(screen.find('.order-line').exists()).toBe(false)
+})
+
+it('zeigt bei verlorener Zahlungsantwort die erhaltene Bestellung und gleicht ohne neue Buchung ab', async () => {
+  const sale = {
+    ...bosna, ...createSaleResult(bosna, 21), createdAt: '2026-12-19T11:30:00Z',
+    business: { name: 'Stand Ost', address: 'Demo 1, Wien', registerId: 'DEMO' },
+    isReversal: false, isReversed: false, reversalReason: null, reversedBySaleId: null,
+  }
+  const storage = { ...ledger(), getReceipt: vi.fn(async () => sale) }
+  const saveSale = vi.fn().mockRejectedValue(new Error('Keine Antwort vom lokalen Speicher.'))
+  const recoverCheckout = vi.fn().mockResolvedValueOnce(null)
+  const screen = mount(RegisterScreen, { props: { storage, saveSale, recoverCheckout }, global: { stubs: { teleport: true } } })
+  await flushPromises()
+  await screen.get('[aria-label^="Bosna hinzufügen"]').trigger('click')
+  await cash(screen)
+  await flushPromises()
+  const [request] = saveSale.mock.calls[0]!
+  const dialog = screen.get('[role="alertdialog"]')
+  expect(dialog.text()).toContain('Buchungsstatus ungeklärt')
+  expect(dialog.get('.held-order').text()).toContain('1 × Bosna')
+  expect(dialog.get('.held-total').text().replace(/\s/g, '')).toBe('€4,90')
+  expect(dialog.get('.held-order').text()).toContain('Bar')
+  expect(dialog.get('.held-steps').text()).toContain('Nicht erneut kassieren')
+  expect(screen.find('[role="status"]').exists()).toBe(false)
+
+  // Antwort kommt nach Neustart als bestätigte Buchung derselben Anfrage.
+  recoverCheckout.mockResolvedValue({ request, result: createSaleResult(request, 21) })
+  await screen.get('.retry').trigger('click')
+  await flushPromises()
+  expect(saveSale).toHaveBeenCalledTimes(1)
+  expect(screen.get('[role="status"]').text()).toContain('Nr. 21')
+  expect(screen.get('.recovery-help').text()).toContain('bereits gebucht')
+  expect(screen.get('.receipt-tools button').text()).toContain('Kopie')
+  expect(screen.get('.checkout-button').text()).toBe('Neue Bestellung')
+
+  // Aus der Druckansicht heraus wird weder gebucht noch der Zustand gewechselt.
+  await screen.get('.receipt-tools button').trigger('click')
+  await flushPromises()
+  expect(screen.find('.receipt-paper').exists()).toBe(true)
+  await screen.get('.checkout-button').trigger('click')
+  expect(screen.get('.checkout-button').text()).toBe('Neue Bestellung')
+  expect(saveSale).toHaveBeenCalledTimes(1)
+  expect(storage.reserve).toHaveBeenCalledTimes(1)
+})
+
+it('bindet eine bereits gesendete Zahlung auch bei erneuter fremder Bestätigung', async () => {
+  const foreign = { request: bosna, result: createSaleResult(bosna, 12) }
+  const recoverCheckout = vi.fn().mockResolvedValueOnce(null).mockResolvedValue(foreign)
+  const saveSale = vi.fn().mockResolvedValueOnce(foreign.result).mockRejectedValueOnce(new Error('Speicher voll'))
+    .mockImplementation((request: SaleRequest) => Promise.resolve(createSaleResult(request, 13)))
+  const screen = mount(RegisterScreen, { props: { storage: ledger(), saveSale, recoverCheckout } })
+  await flushPromises()
+  await screen.get('.product-button').trigger('click')
+  await cash(screen)
+  await flushPromises()
+  await screen.get('.retry').trigger('click')
+  await flushPromises()
+  await screen.get('.checkout-button').trigger('click')
+  await flushPromises()
+  expect(screen.get('[role="alertdialog"]').text()).toContain('Speicher voll')
+  expect(screen.get('.held-order').text()).toContain('Käsekrainer')
+  await screen.get('.retry').trigger('click')
+  await flushPromises()
+  expect(screen.get('.checkout-button').text()).toBe('Verkauf fortsetzen')
+  expect(screen.find('[role="status"]').exists()).toBe(false)
+  await screen.get('.checkout-button').trigger('click')
+  await flushPromises()
+  const ids = saveSale.mock.calls.map(([sent]) => sent.requestId)
+  expect(new Set(ids).size).toBe(1)
+  expect(screen.get('[role="status"]').text()).toContain('Nr. 13')
+})
+
+it('zeigt nach Neustart mit offener Buchung eine passende Bedienhilfe', async () => {
+  const recoverCheckout = vi.fn().mockResolvedValue({ request: bosna, result: null })
+  const screen = mount(RegisterScreen, { props: { storage: ledger(), saveSale: vi.fn(), recoverCheckout } })
+  await flushPromises()
+  expect(screen.get('.recovery-help').text()).toContain('Verkauf fortsetzen')
+  expect(screen.get('[role="alert"]').text()).toContain('Bar €')
+})
+
+it('nennt nach Neustart einer bestätigten Kartenzahlung keine erneute Belastung', async () => {
+  const request = createSaleRequest(bosna, 'karte', [{ method: 'card', amountCents: 490, tenderedCents: 490, confirmed: true }])
+  const recoverCheckout = async () => ({ request, result: null, reserved: true, cardConfirmed: true })
+  const screen = mount(RegisterScreen, { props: { storage: ledger(), saveSale: vi.fn(), recoverCheckout } })
+  await flushPromises()
+  expect(screen.get('.recovered-card').text()).toContain('nicht erneut belasten')
+  const open = mount(RegisterScreen, {
+    props: { storage: ledger(), saveSale: vi.fn(), recoverCheckout: async () => ({ request, result: null, reserved: true }) },
+  })
+  await flushPromises()
+  expect(open.get('.recovered-card').text()).toContain('letzte Transaktion prüfen')
+})
+
+it('verwirft Tastaturauslösungen während eines Dialogwechsels und bei gehaltener Taste', async () => {
+  const storage = ledger()
+  const screen = mount(RegisterScreen, { props: { storage, saveSale: vi.fn() }, attachTo: document.body })
+  await screen.get('.product-button').trigger('click')
+  await screen.get('.checkout-button').trigger('click')
+  await screen.get('.quick-button').trigger('click')
+  await screen.get('.confirm-button').trigger('click')
+  await flushPromises()
+  const key = (init: KeyboardEventInit, type = 'keydown') => {
+    const event = new KeyboardEvent(type, { cancelable: true, bubbles: true, ...init })
+    screen.get('.settle').element.dispatchEvent(event)
+    return event.defaultPrevented
+  }
+  expect(key({ key: 'Enter' })).toBe(true)
+  expect(key({ key: ' ' }, 'keyup')).toBe(true)
+  await new Promise(resolve => setTimeout(resolve, 500))
+  expect(key({ key: 'Enter' })).toBe(false)
+  expect(key({ key: 'Enter', repeat: true })).toBe(true)
+  expect(key({ key: 'Escape' })).toBe(false)
+})
+
+it('verwirft geänderte Parkbestellungen erst nach zweitem Tippen auf Leeren', async () => {
+  const storage = ledger()
+  storage.park.mockImplementation(async (order: ParkedOrder) => order)
+  const screen = mount(RegisterScreen, { props: { storage, saveSale: vi.fn() } })
+  storage.listParked.mockResolvedValue([])
+  await screen.get('[aria-label^="Bosna hinzufügen"]').trigger('click')
+  await screen.get('.park').trigger('click')
+  await flushPromises()
+  await screen.get('#parked-order-name').setValue('Tisch 4')
+  await screen.get('.park-form').trigger('submit')
+  await flushPromises()
+  const saved = storage.park.mock.calls[0]![0]
+  storage.listParked.mockResolvedValue([saved])
+  await screen.get('.park').trigger('click')
+  await flushPromises()
+  await screen.get('.resume-button').trigger('click')
+  await flushPromises()
+  await screen.get('[aria-label^="Ayran hinzufügen"]').trigger('click')
+  await screen.get('.clear-button').trigger('click')
+  expect(screen.get('.clear-warning').text()).toContain('„Tisch 4“')
+  expect(screen.get('.clear-button').text()).toContain('Verwerfen')
+  expect(screen.findAll('.order-line')).toHaveLength(2)
+  await screen.get('.clear-button').trigger('click')
+  expect(screen.find('.order-line').exists()).toBe(false)
+  expect(screen.find('.clear-warning').exists()).toBe(false)
 })

@@ -18,7 +18,6 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
-  printed: []
 }>()
 
 const HINTS: Partial<Record<FiscalReceiptKind, string>> = {
@@ -46,14 +45,24 @@ const totalCents = computed(() => check.value.ok ? check.value.code.amountsCents
 const businessName = computed(() => receiptText(props.business.name).trim())
 const businessAddress = computed(() => receiptText(props.business.address).trim())
 
+/** Der Systemdruckdialog bestätigt keinen Ausdruck: Kassenpersonal prüft das Papier selbst. */
+const printHint = ref('')
+
 function print(): void {
   printError.value = ''
+  printHint.value = ''
   if (blocked.value) return
+  if (typeof window.print !== 'function') {
+    printError.value = 'Druckfunktion auf diesem Gerät nicht verfügbar. Der Beleg bleibt gespeichert. '
+      + 'Drucker und Druckertreiber prüfen und unter Schicht → RKSV erneut drucken.'
+    return
+  }
   try {
     window.print()
-    emit('printed')
+    printHint.value = 'Bitte Ausdruck prüfen. Fehlt er, Drucker prüfen und erneut drucken.'
   } catch {
-    printError.value = 'Drucken ist auf diesem Gerät gerade nicht möglich.'
+    printError.value = 'Drucken ist auf diesem Gerät gerade nicht möglich. Der Beleg bleibt gespeichert. '
+      + 'Drucker prüfen (eingeschaltet, Papier, Verbindung) und erneut drucken.'
   }
 }
 
@@ -176,6 +185,7 @@ onUnmounted(() => {
 
         <footer class="receipt-dialog-actions receipt-screen-only">
           <p v-if="printError" class="receipt-error" role="alert">{{ printError }}</p>
+          <p v-else-if="printHint" class="receipt-print-check" role="status">{{ printHint }}</p>
           <button type="button" class="receipt-secondary" @click="close">Schließen</button>
           <button type="button" class="receipt-primary receipt-print-button" :disabled="blocked" @click="print">
             <Printer :size="19" aria-hidden="true" /> {{ label }} drucken
@@ -187,4 +197,15 @@ onUnmounted(() => {
 </template>
 
 <style scoped src="./receipt.css"></style>
+<style scoped>
+.receipt-print-check {
+  flex: 1 1 100%;
+  margin: 0;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: #fff1d6;
+  color: #784309;
+  font-weight: 650;
+}
+</style>
 <style src="./receipt-print.css"></style>

@@ -63,7 +63,7 @@ h2 { font-size: 1.3rem; letter-spacing: -.03em; }
   align-items: center;
   gap: 7px;
   min-height: 52px;
-  padding: 0 18px;
+  padding: 0 clamp(6px, calc(10vw - 87px), 15px);
   border: none;
   border-bottom: 3px solid transparent;
   background: none;

@@ -27,17 +27,41 @@ fn io<T>(result: std::io::Result<T>) -> Result<T, String> {
     result.map_err(|_| FAILED.to_owned())
 }
 
+/// Ergebnis einer Probe-Wiederherstellung.
+pub(crate) struct Probe {
+    pub register_id: Option<String>,
+    pub last_fiscal_receipt: Option<String>,
+    pub sales: usize,
+    pub parked: usize,
+}
+
 fn trial_restore(source: &Path, work: &Path) -> Result<(), String> {
+    probe(source, work).map(|_| ())
+}
+
+/// Öffnet eine Kopie von `source` in `work` isoliert zur Probe
+/// ([`Register::recover_trial`]: keine Freigabe, kein Kontrollstand) und
+/// prüft Sortiment, Einstellungen, offene Vorgänge, alle Belege, Schichten,
+/// Tagesberichte und die Fiskalkette.
+pub(crate) fn probe(source: &Path, work: &Path) -> Result<Probe, String> {
     private_directory(work).map_err(|_| FAILED)?;
     for name in ["demo.sqlite3", "checkout.sqlite3"] {
         io(fs::copy(source.join(name), work.join(name)))?;
     }
     // Gleicher Startweg wie auf einem Ersatzgerät, ohne Zugriff auf den Live-Bestand.
     let restored = Register::default();
-    restored.recover(work)?;
+    restored.recover_trial(work)?;
     restored.get_catalog(work)?;
-    restored.list_parked_orders(work)?;
-    restored.business(work)?;
+    let parked = restored.list_parked_orders(work)?.len();
+    let business = restored.business(work)?;
+    let fiscal = restored.fiscal(work, serde_json::json!({"action":"status"}))?;
+    let register_id = fiscal["registerId"]
+        .as_str()
+        .map(str::to_owned)
+        .or_else(|| (!business.register_id.is_empty()).then(|| business.register_id.clone()));
+    let last_fiscal_receipt = fiscal["lastReceipt"]["receiptNumber"]
+        .as_str()
+        .map(str::to_owned);
     // Jeder Original- und Stornobeleg muss sich wie beim Nachdruck öffnen
     // lassen; eine Stornonummer findet ihr Original.
     let mut originals = 0usize;
@@ -116,7 +140,12 @@ fn trial_restore(source: &Path, work: &Path) -> Result<(), String> {
     {
         return Err(FAILED.into());
     }
-    Ok(())
+    Ok(Probe {
+        register_id,
+        last_fiscal_receipt,
+        sales: receipts,
+        parked,
+    })
 }
 
 #[cfg(unix)]
@@ -251,6 +280,10 @@ fn maintain_at(register: &Register, dir: &Path, now: SystemTime) -> Result<Statu
         cleanup_failed,
     })
 }
+
+mod protected;
+// Schnittstelle für die Tauri-Kommandos der Projektleitung.
+pub use protected::{export_protected, inspect_protected, restore_protected, BackupSummary};
 
 #[cfg(test)]
 mod fiscal_tests;

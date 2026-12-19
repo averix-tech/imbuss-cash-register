@@ -1,9 +1,10 @@
 <script setup lang="ts">
+import RecoveryPanel from '../recovery/RecoveryPanel.vue'
 import FiscalPanel from '../fiscal/FiscalPanel.vue'
 import SpecialReceiptDialog from '../receipts/SpecialReceiptDialog.vue'
 import type { FiscalReceipt } from '../fiscal/types'
 import type { FiscalReceipt as PrintReceipt } from '../receipts/receipt'
-import { ShieldCheck, ArrowLeftRight, Building2, ClipboardList, Store, Wallet, X } from '@lucide/vue'
+import { HardDriveDownload, ShieldCheck, ArrowLeftRight, Building2, ClipboardList, Store, Wallet, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import DailyReportPanel from './DailyReportPanel.vue'
 import MovementPanel from './MovementPanel.vue'
@@ -16,11 +17,13 @@ import { errorText, useOperations } from './useOperations'
 const props = defineProps<{
   storage: OperationsStorage
   initialTab?: OperationsTab
+  draftOpen?: boolean
 }>()
 
 const emit = defineEmits<{
   close: []
   changed: []
+  restored: []
   shiftState: [open: boolean]
 }>()
 
@@ -42,6 +45,8 @@ if (props.storage.business && props.storage.saveBusiness) {
 }
 
 if (props.storage.fiscal) TABS.push({ id: 'fiscal', label: 'RKSV', icon: ShieldCheck })
+if (props.storage.recovery) TABS.push({ id: 'backup', label: 'Datensicherung', icon: HardDriveDownload })
+const recoveryBusy = ref(false)
 const fiscalBusy = ref(false)
 const printing = ref(false)
 const special = ref<PrintReceipt>()
@@ -107,7 +112,7 @@ async function saveProfile() {
 
 const dialog = ref<HTMLElement>()
 const tab = ref<OperationsTab>(props.initialTab ?? 'shift')
-const locked = computed(() => busy.value || fiscalBusy.value || printing.value || !!special.value)
+const locked = computed(() => busy.value || recoveryBusy.value || fiscalBusy.value || printing.value || !!special.value)
 
 function select(next: OperationsTab): void {
   if (locked.value || tab.value === next) return
@@ -242,6 +247,8 @@ onUnmounted(() => {
           <label class="field">Kassennummer<input v-model.trim="profile.registerId" required :maxlength="profileLocked ? 40 : 30" :disabled="profileLocked || busy || !loaded"></label>
           <button type="submit" class="primary-button" :disabled="profileLocked || busy || !loaded">Belegkopf speichern</button>
         </form>
+        <RecoveryPanel v-if="tab === 'backup' && storage.recovery" :storage="storage.recovery" :draft-open="draftOpen"
+          @busy="recoveryBusy = $event" @restored="emit('restored')" />
         <FiscalPanel v-if="tab === 'fiscal' && storage.fiscal" :storage="storage.fiscal"
           @busy="fiscalBusy = $event" @print="printSpecial" @changed="loaded = false; emit('changed')" />
         <KeepAlive v-if="!(shiftError || recovery) || tab === 'report' || tab === 'business'">

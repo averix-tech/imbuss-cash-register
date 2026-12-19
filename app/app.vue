@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { ref } from 'vue'
+import ContinuityGate from './components/recovery/ContinuityGate.vue'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import type { Checkout, SaleRequest, SaleResult } from './domain/register'
 import { operations } from './components/operations/desktop'
@@ -23,6 +25,8 @@ const storage: RegisterStorage | undefined = isTauri() ? {
   reverse: (requestId, payload) => invoke('reverse_sale', { requestId, ...payload }),
 } : undefined
 
+const ready = ref(!storage)
+
 function recoverCheckout(): Promise<Checkout | null> {
   return invoke('recover_checkout')
 }
@@ -34,5 +38,6 @@ async function saveSale(request: SaleRequest, previousId: string | null): Promis
 </script>
 
 <template>
-  <RegisterScreen :storage="storage" :save-sale="saveSale" :recover-checkout="storage ? recoverCheckout : undefined" />
+  <ContinuityGate v-if="!ready" @ready="ready = true" />
+  <RegisterScreen v-else @restored="ready = false" :storage="storage" :save-sale="saveSale" :recover-checkout="storage ? recoverCheckout : undefined" />
 </template>

@@ -233,6 +233,8 @@ describe('Fiskalischer Kundenbeleg', () => {
     expect(wrapper.find('.receipt-number').text()).toBe('41')
     await wrapper.find('.receipt-print-button').trigger('click')
     expect(print).toHaveBeenCalledTimes(1)
+    expect(wrapper.emitted('printed')).toBeUndefined()
+    await wrapper.find('.receipt-printed-button').trigger('click')
     expect(wrapper.emitted('printed')).toHaveLength(1)
   })
 
@@ -357,12 +359,13 @@ describe('Sonderbelege', () => {
     expect(wrapper.findAll('.fiscal-outage')).toHaveLength(2)
   })
 
-  it('druckt und meldet printed, sperrt aber Sammelbelege mit Beträgen und Verkaufsbelege', async () => {
+  it('fordert zur Druckkontrolle auf und sperrt Sammelbelege mit Beträgen und Verkaufsbelege', async () => {
     const print = vi.spyOn(window, 'print').mockImplementation(() => {})
     const ok = mountSpecial(FISCAL.start)
     await ok.find('.receipt-print-button').trigger('click')
     expect(print).toHaveBeenCalledTimes(1)
-    expect(ok.emitted('printed')).toHaveLength(1)
+    expect(ok.emitted('printed')).toBeUndefined()
+    expect(ok.text()).toContain('Ausdruck prüfen')
 
     const withAmounts = mountSpecial({ ...FISCAL.sale, kind: 'recovery' })
     expect(withAmounts.find('.receipt-blocked').text()).toContain('Nullbeleg enthält Beträge.')

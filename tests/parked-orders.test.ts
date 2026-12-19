@@ -210,3 +210,20 @@ it('sperrt Löschen während einer laufenden Speicherung', async () => {
   await wrapper.get('.discard-button').trigger('click')
   expect(wrapper.find('.discard-card').exists()).toBe(false)
 })
+
+it('unterscheidet beim Wechsel zwischen unveränderter und geänderter geöffneter Parkbestellung', async () => {
+  const other = makeParked('p-2', 'Tisch 5')
+  const saved = mount(ParkedOrders, {
+    props: { draft: makeDraft(), orders: [other], currentId: 'p-1', currentName: 'Tisch 3', modified: false },
+  })
+  await saved.get('.resume-button').trigger('click')
+  expect(saved.get('[role="alertdialog"]').text()).toContain('wird „Tisch 3“ geschlossen')
+  expect(saved.get('[role="alertdialog"]').text()).toContain('unverändert gespeichert')
+
+  const changed = mount(ParkedOrders, {
+    props: { draft: makeDraft(), orders: [other], currentId: 'p-1', currentName: 'Tisch 3', modified: true },
+  })
+  await changed.get('.resume-button').trigger('click')
+  expect(changed.get('[role="alertdialog"]').text()).toContain('Änderungen sind nicht gespeichert')
+  expect(changed.emitted('resume')).toBeUndefined()
+})

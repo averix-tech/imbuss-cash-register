@@ -45,6 +45,11 @@ function book(command: string, request: object) {
 
 export const operations: OperationsStorage = {
   fiscal,
+  recovery: {
+    exportProtected: (destination, password) => invoke('export_protected', { destination, password }),
+    inspectProtected: (source, password) => invoke('inspect_protected', { source, password }),
+    restoreProtected: (source, password, expected) => invoke('restore_protected', { source, password, expected }),
+  },
   movementJournal: {
     read: () => invoke('pending_movement'),
     prepare: request => invoke('prepare_movement', { request }),

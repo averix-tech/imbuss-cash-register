@@ -40,6 +40,11 @@ onUnmounted(() => window.removeEventListener('keydown', escape))
         <div class="amount"><strong>Gesamt</strong><strong>{{ formatEuro(summary.totalCents) }}</strong></div>
         <p class="items">{{ request.lines.map(line => line.quantity + ' × ' + line.name).join(' · ') }}</p>
         <p v-if="recovered" class="warning">Unterbrochener Vorgang. Prüfen Sie vor dem Abschluss, was bereits bezahlt wurde. Keine Zahlung doppelt anfordern.</p>
+        <p v-if="recovered && card" class="warning recovered-card">
+          {{ cardConfirmed
+            ? 'Kartenzahlung wurde bereits bestätigt. Karte nicht erneut belasten.'
+            : 'Am Terminal die letzte Transaktion prüfen. Nur bei Erfolg bestätigen, sonst „Zahlung klären“.' }}
+        </p>
         <section v-if="card">
           <div class="amount"><span><CreditCard :size="20" /> Karte am Terminal</span><strong>{{ formatEuro(card.amountCents) }}</strong></div>
           <p v-if="cardConfirmed" class="done">Terminalzahlung bestätigt</p>

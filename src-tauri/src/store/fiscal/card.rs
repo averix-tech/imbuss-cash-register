@@ -25,17 +25,41 @@ fn access<T>(
 #[cfg(test)]
 use rksv_signer::simulator::*;
 #[cfg(test)]
-thread_local! {
-    static TEST_CARD: (std::cell::RefCell<RksvCardSigner<SimulatedCard>>,SimulatorHandle) = {
-        let options=SimulatorOptions::new(rksv_signer::CardProfile::AcosId);
-        let (transport,handle)=simulator(&options).unwrap();
-        let config=SignerConfig{pin:Some(options.pin.into()),issuers:vec![simulator_issuer_mapping()],..Default::default()};
-        (std::cell::RefCell::new(RksvCardSigner::new(transport,config)),handle)
+type TestCard = (
+    std::sync::Mutex<RksvCardSigner<SimulatedCard>>,
+    SimulatorHandle,
+);
+
+#[cfg(test)]
+fn test_device() -> TestCard {
+    let options = SimulatorOptions::new(rksv_signer::CardProfile::AcosId);
+    let (transport, handle) = simulator(&options).unwrap();
+    let config = SignerConfig {
+        pin: Some(options.pin.into()),
+        issuers: vec![simulator_issuer_mapping()],
+        ..Default::default()
     };
+    (
+        std::sync::Mutex::new(RksvCardSigner::new(transport, config)),
+        handle,
+    )
 }
+
+#[cfg(test)]
+fn with_device<T>(action: impl FnOnce(&TestCard) -> T) -> T {
+    // Desktop-Kommandos arbeiten auf mehreren Threads. Nur dieser isolierte
+    // Testprozess teilt seine Karte. Unit-Tests erhalten je eine eigene.
+    if std::env::var_os("RKSV_DESKTOP_TMP").is_some() {
+        static SHARED: std::sync::LazyLock<TestCard> = std::sync::LazyLock::new(test_device);
+        return action(&SHARED);
+    }
+    thread_local! { static CARD: TestCard = test_device(); }
+    CARD.with(action)
+}
+
 #[cfg(test)]
 pub(crate) fn connected(yes: bool) {
-    TEST_CARD.with(|(_, handle)| {
+    with_device(|(_, handle)| {
         if yes {
             handle.insert_card()
         } else {
@@ -43,27 +67,10 @@ pub(crate) fn connected(yes: bool) {
         }
     });
 }
+
 #[cfg(test)]
 fn access<T>(action: impl FnOnce(&mut RksvCardSigner<SimulatedCard>) -> Result<T>) -> Result<T> {
-    // Tauri verteilt die Testkommandos auf mehrere Threads. Sie müssen
-    // für genau diesen isolierten Prozess dieselbe simulierte Karte sehen.
-    if std::env::var_os("RKSV_DESKTOP_TMP").is_some() {
-        static SHARED: std::sync::LazyLock<std::sync::Mutex<RksvCardSigner<SimulatedCard>>> =
-            std::sync::LazyLock::new(|| {
-                let options = SimulatorOptions::new(rksv_signer::CardProfile::AcosId);
-                let (transport, _) = simulator(&options).unwrap();
-                std::sync::Mutex::new(RksvCardSigner::new(
-                    transport,
-                    SignerConfig {
-                        pin: Some(options.pin.into()),
-                        issuers: vec![simulator_issuer_mapping()],
-                        ..Default::default()
-                    },
-                ))
-            });
-        return action(&mut SHARED.lock().unwrap());
-    }
-    TEST_CARD.with(|(signer, _)| action(&mut signer.borrow_mut()))
+    with_device(|(card, _)| action(&mut card.lock().unwrap()))
 }
 
 pub(super) fn inspect() -> Result<DeviceInfo> {

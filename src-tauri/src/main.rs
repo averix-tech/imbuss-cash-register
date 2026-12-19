@@ -4,6 +4,7 @@ mod backup;
 mod catalog;
 mod checkout;
 mod csv_export;
+mod recovery;
 mod store;
 
 use catalog::Catalog;
@@ -15,6 +16,7 @@ fn data_dir(app: &tauri::AppHandle) -> Result<std::path::PathBuf, String> {
     app.path()
         .app_local_data_dir()
         .map_err(|_| UNAVAILABLE.to_string())
+        .and_then(recovery::active_dir)
 }
 
 #[tauri::command(async)]
@@ -22,7 +24,7 @@ fn recover_checkout(
     app: tauri::AppHandle,
     register: State<'_, Register>,
 ) -> Result<Option<Checkout>, String> {
-    let path = app.path().app_local_data_dir().map_err(|_| UNAVAILABLE)?;
+    let path = data_dir(&app)?;
     register.recover(&path)
 }
 
@@ -311,11 +313,7 @@ fn export_csv(app: tauri::AppHandle, filename: String, content: String) -> Resul
 fn storage_ready(app: &tauri::App) -> bool {
     use gtk::{prelude::*, Dialog, DialogFlags, Label, ResponseType};
     loop {
-        let check = app
-            .path()
-            .app_local_data_dir()
-            .map_err(|_| UNAVAILABLE.to_owned())
-            .and_then(|dir| app.state::<Register>().recover(&dir));
+        let check = data_dir(app.handle()).and_then(|dir| app.state::<Register>().recover(&dir));
         let Err(message) = check else { return true };
         // Reiner Text: Das Laden von Theme-Symbolen kann temporäre Dateien erfordern.
         let dialog = Dialog::with_buttons(
@@ -397,11 +395,24 @@ fn main() {
             let window = window
                 .maximized(false)
                 .inner_size(940.0, 640.0)
+                .initialization_script(format!(
+                    "window.testBackup = {};",
+                    serde_json::json!({
+                        "file": root.join("schicht.imbuss"),
+                        "qr": std::fs::read_to_string(root.join("letzter-beleg")).ok()
+                    })
+                ))
                 .initialization_script(include_str!("../../tests/desktop/fiscal-flow.js"))
                 .on_document_title_changed(move |window, title| {
-                    if title == "RKSV-VORSCHAU" && std::env::var_os("RKSV_SCREENSHOT").is_some() {
+                    if matches!(title.as_str(), "KARTE-EIN" | "KARTE-AUS") {
+                        store::test_card(title == "KARTE-EIN");
+                        window.eval("document.title='KARTENWECHSEL-OK'").unwrap();
+                    }
+                    if matches!(title.as_str(), "RKSV-VORSCHAU" | "SICHERUNG-VORSCHAU")
+                        && std::env::var_os("RKSV_SCREENSHOT").is_some()
+                    {
                         let file = std::env::temp_dir().join(format!(
-                            "imbuss-schlussbeleg-{}-{}.png",
+                            "imbuss-offline-{}-{}.png",
                             std::process::id(),
                             jiff::Timestamp::now().as_nanosecond()
                         ));
@@ -455,6 +466,11 @@ fn main() {
             daily_report,
             export_csv,
             maintain_backup,
+            recovery::export_protected,
+            recovery::inspect_protected,
+            recovery::restore_protected,
+            recovery::continuity,
+            recovery::accept_restore,
             get_catalog,
             save_catalog
         ])

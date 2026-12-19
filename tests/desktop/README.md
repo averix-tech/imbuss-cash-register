@@ -51,8 +51,8 @@ erwartete Park- und Zahlungsvorgänge mit SQLite.
 Die Gruppe `payments` eröffnet über die Oberfläche eine Schicht mit 100 €
 Anfangsbestand. Nach einem Verkauf über 17,10 € öffnet sie Beleg und
 Küchenbon und prüft den echten Druckpfad der WebKitGTK-Ansicht: Der
-Druckknopf des Belegs öffnet den GTK-Systemdruckdialog, der Abbruch lässt den
-Beleg ohne Fehlermeldung bedienbar. Der Küchenbon wird über „Print to File“
+Druckknopf des Belegs öffnet den GTK-Systemdruckdialog, nach dem Abbruch bestätigt der
+Test „Nicht gedruckt“ und prüft den Hinweis zur Druckerprüfung. Der Küchenbon wird über „Print to File“
 in `output.pdf` im temporären Arbeitsverzeichnis der App gedruckt; der Test
 prüft eine PDF-Seite mit Text. Die isolierte GTK-Konfiguration
 (`gtk-print-backends=file`) lässt nur das Datei-Backend zu, sodass nie ein
@@ -78,6 +78,12 @@ Obergrenze pro Prüfung liegt bei 20 Sekunden.
 - Nach der Kartenbestätigung reicht der Journaleintrag nicht. Der Test wartet
   zusätzlich, bis der Buchungsknopf wieder aktiv ist. Erst dann nimmt der
   Dialog weitere Eingaben wie Escape an.
+- Nach dem versetzten Doppeltipp auf „Bargeld erhalten & buchen“ wartet der
+  Test, bis der Abschlussdialog verschwunden und die Oberfläche wieder in Ruhe
+  ist, statt eine feste Pause einzulegen.
+- Der Tipp auf den ohne Kartenbestätigung gesperrten Buchungsknopf muss das
+  Bild unverändert lassen; zusätzlich bleiben Verkäufe und Kartenbestätigung
+  in SQLite unverändert.
 - Texteingaben werden so lange über die Zwischenablage zurückgelesen, bis
   der Feldinhalt vollständig ist. Kopieren verändert das Feld nicht. Neu
   getippt wird nur, wenn der Inhalt stabil und falsch ist.
@@ -120,10 +126,23 @@ Der Test prüft folgende Abläufe.
   Bestätigung an und beendet die App direkt nach dem Commit. Beim nächsten
   Start müssen die Bestätigung und genau ein Verkauf mit der ursprünglichen
   Buchungs-ID vorliegen.
+- Prozessabbruch beim Drucken: Nach einem bestätigten Barverkauf (Bosna und
+  Cola) öffnet der Test den Beleg und den GTK-Systemdruckdialog und beendet
+  die gesamte Prozessgruppe der App mit `SIGKILL`, solange der Dialog offen
+  ist. Vorher hält er den vollständigen Verkauf fest: Verkaufszeile mit
+  Buchungs-ID, Positionen, Zahlungsanteile, USt-Beträge, Kassenjournal sowie
+  Vorgang und bestätigte Zuordnung im Zahlungsjournal. Nach dem Neustart
+  müssen diese Daten unverändert sein, die Bestätigung sichtbar und der Knopf
+  „Kopie“ bedienbar sein. Der Nachdruck geht über „Print to File“ in eine
+  temporäre PDF-Datei und erzeugt keine weitere Buchung. Der abgebrochene
+  Druck darf keine Ausgabe hinterlassen.
 - Bei gesperrtem Zahlungsjournal werden ein Barvorgang und eine bestätigte
   externe Kartenzahlung vor der Verkaufsbuchung unterbrochen. Der Neustart
   muss denselben Betrag und dieselbe ID zur Klärung anzeigen. Der Test wiederholt
-  den Kartenfall mit einem Dateigrößenlimit von einem Byte nach der Bestätigung.
+  Karten- und Barfall mit einem Dateigrößenlimit von einem Byte während der
+  Finalisierung (Speichererschöpfung). Solange der Schreibfehler angezeigt
+  wird, darf weder eine Erfolgsmeldung sichtbar noch ein Verkauf gespeichert
+  sein. Nach dem Neustart wird der Vorgang genau einmal gebucht.
 - Zwei benannte Bestellungen überstehen einen Neustart. Der Test prüft Extras,
   Notizen, 10 % Rabatt und beide USt-Gruppen in SQLite. Er versucht zuerst,
   ohne Kartenbestätigung zu buchen. Danach rechnet er die erste Bestellung
@@ -135,7 +154,22 @@ bei 1024 × 768. Bei Änderungen am Layout auch den Test prüfen.
 
 Zum Nachstellen langsamer Kassenhardware lässt sich der Test auf einen
 ausgelasteten Kern beschränken, zum Beispiel mit
-`taskset -c 0 npm run test:desktop`, während parallel eine Last auf Kern 0 läuft.
+`taskset -c 0 npm run test:desktop`, während parallel eine Last auf Kern 0 läuft:
+
+```sh
+taskset -c 0 sh -c 'while :; do :; done' &
+taskset -c 0 npm run test:desktop -- --group payments
+kill %1
+```
+
+Mit `--screenshot-dir /tmp/ordner` legt die Gruppe `payments` ein
+Bildschirmfoto der wiederaufgenommenen, bestätigten Buchung nach dem
+Druckabbruch ab (nur Testdaten):
+
+```sh
+mkdir -p /tmp/imbuss-bilder
+npm run test:desktop -- --group payments --screenshot-dir /tmp/imbuss-bilder
+```
 
 ## Isolierter RKSV-Desktop-Test
 
@@ -144,6 +178,9 @@ npm run build
 bash tests/desktop/fiscal-flow.sh
 ```
 
+Zusätzlich zu den oben genannten Werkzeugen werden Rust mit Cargo und
+Node.js benötigt. Das Skript bricht den Ablauf nach 180 Sekunden ab.
+
 Der zweite Befehl startet unter Linux ein separates Rust-Testprogramm mit
 eingebetteter Nuxt-Oberfläche, WebKitGTK und der simulierten Karte. Alle
 Kassendaten liegen in einem neuen temporären XDG-Verzeichnis. Das Programm
@@ -151,10 +188,30 @@ bricht vor dem Öffnen einer abweichenden Kassendatenbank ab. Der Test ist
 im normalen `cargo test` wegen der benötigten grafischen Sitzung ausgenommen.
 
 Die WebView durchläuft die Einrichtung bei 940 × 640 einschließlich
-synthetischer Registrierung und Startprüfung. Sie prüft die Sichtbarkeit
-einer abgelehnten Abschlussaktion, die Vorschauen für Start, Training,
-Nullbeleg und Schlussbeleg sowie den gesperrten Hintergrund. Abschließend
-prüft das unabhängige Node-Werkzeug die exportierten Signaturen, QR-Inhalte
-und den Zähler. Es erfolgt keine Kommunikation mit FinanzOnline und kein
-physischer Druck. Der reguläre Release-Build enthält weder den Testablauf
-noch einen auswählbaren Simulator.
+synthetischer Registrierung und Startprüfung. Danach folgt eine vollständige
+lokale Schicht ohne Netz: Eröffnung mit 100 €, ein signierter Barverkauf,
+ein automatisch erkannter Ausfall nach Entnahme der simulierten Karte,
+ein Verkauf mit dem Vermerk „Sicherheitseinrichtung ausgefallen“ auf Beleg und
+Meldung, die Wiederkehr mit signiertem Sammelbeleg, ein weiterer signierter
+Verkauf, der Tagesbericht mit 14,70 € Umsatz und bestandener Journalprüfung
+sowie der Abschluss ohne Differenz bei 114,70 €. Das Shellskript prüft danach
+in SQLite die Belegfolge Start, drei Verkäufe mit Sammelbeleg, Training, Null-
+und Schlussbeleg, die Signaturen, die Schicht und das Kassenjournal.
+
+Das Testprogramm steuert die simulierte Karte prozessweit über einen
+ausschließlich im Test eingebundenen Kanal. Die WebView prüft die Ablehnung
+eines verfrühten Abschlusses sowie die Vorschauen für Start, Training,
+Nullbeleg und Schlussbeleg. Das unabhängige Node-Werkzeug prüft die
+exportierten Signaturen, QR-Inhalte und den Zähler.
+
+Anschließend öffnet der Test eine zweite unbenutzte Installation. Über die
+Oberfläche wird die geschützte Sicherung der ersten Kasse geprüft und
+übernommen. Die Ersatzkasse muss einen falschen QR-Inhalt ablehnen, den
+ursprünglichen letzten Beleg erkennen und den Tagesbericht zur Verfügung
+stellen. Der Schlussbeleg bleibt wirksam. Das Skript vergleicht anschließend
+Fiskaldaten, Schicht, Verkaufsdaten, Zahlungen und Journal beider Installationen.
+
+Mit `RKSV_SCREENSHOT=1` legt der Test Bilder unter `/tmp` ab. Der reguläre
+Release-Build enthält weder den Testablauf noch einen auswählbaren Simulator.
+Der Ablauf verwendet Testdaten ohne Kommunikation mit FinanzOnline und
+ohne physischen Druck.

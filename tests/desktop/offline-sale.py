@@ -34,6 +34,7 @@ CLOCK_X, CLOCK_HEIGHT = 900, 64
 # pauschal gewartet, sondern bis zum sichtbaren bzw. gespeicherten Ergebnis.
 TIMEOUT = 20
 STEP = ["Start"]
+SCREENSHOT_DIR = None
 APP = []
 
 
@@ -293,13 +294,16 @@ def enter(proc, x, y, value):
     raise AssertionError(f"Feld {x},{y}: erwartet {value!r}, gelesen {actual!r} ({STEP[0]})")
 
 
+def settlement_header(rgb):
+    """Kopf des Abschlussdialogs „Vorgang lokal gesichert“ ist sichtbar."""
+    ink = bytes.fromhex("122840")
+    return sum(rgb[(1024*y+720)*3:(1024*y+720)*3+3] == ink for y in range(90, 300)) > 68
+
+
 def settlement_ready(proc):
     # Die Reservierung kann bereits geschrieben sein, solange die WebView
     # noch die vorherige Schaltfläche „Zahlung vorbereiten“ zeigt.
-    def header(rgb):
-        ink = bytes.fromhex("122840")
-        return sum(rgb[(1024*y+720)*3:(1024*y+720)*3+3] == ink for y in range(90, 300)) > 68
-    wait_screen(proc, header, "Gesicherte Zahlung ist noch nicht bedienbar")
+    wait_screen(proc, settlement_header, "Gesicherte Zahlung ist noch nicht bedienbar")
 
 
 def reserve(proc, home, method, amount):
@@ -336,7 +340,10 @@ def settle(proc, twice=False):
         hover_ready(proc, 719, y-7)
         xdo("mousemove", 719, y-7, "mousedown", 1, "mouseup", 1, "sleep", "0.09",
             "mousemove", 726, y-3, "click", 1, "mousemove", 200, 15)
-        time.sleep(.5)
+        # Statt einer festen Pause auf das tatsächliche Ende des Abschlusses
+        # warten: Dialog geschlossen und Oberfläche wieder in Ruhe.
+        wait_screen(proc, lambda rgb: not settlement_header(rgb), "Abschlussdialog schließt nach Doppeltipp nicht")
+        quiet(proc)
     else:
         tap(679, y, ready=True)
 
@@ -407,14 +414,26 @@ def print_receipts(proc, home, items, before):
     wid, g = print_dialog(proc, button_y(proc, 743, 490, 748))
     click(g["X"] + g["WIDTH"] - 146, g["Y"] + g["HEIGHT"] - 30)
     print_dialog_closed(proc, wid)
-    # Nach dem Abbruch bleibt der Beleg ohne Fehlermeldung bedienbar.
-    button_y(proc, 743, 490, 748)
+    # GTK meldet den Druckerfolg nicht an die WebView. Den Abbruch bestätigen.
+    y = button_y(proc, 743, 490, 748)
     rgb = quiet(proc)
     assert not any(rgb[i:i+3] == PENDING for i in range(0, len(rgb), 3)), "Druckfehler nach Abbruch angezeigt"
     assert not output.exists()
+    tap(520, y)
+    wait_screen(proc, lambda rgb: rgb.count(PENDING) > 4000, "Hinweis auf fehlenden Ausdruck fehlt")
     key("Escape")
     step("Druck: Küchenbon als PDF ausgeben")
     tap(252, 567, ready=True)
+    pdf = print_to_pdf(proc, output)
+    button_y(proc, 743, 490, 748)
+    key("Escape")
+    assert snapshot(home, items) == before
+    print(f"Systemdruckdialog geprüft: Abbruch ohne Fehler, Küchenbon als PDF ({len(pdf)} Byte, 1 Seite), kein Drucker.")
+
+
+def print_to_pdf(proc, output):
+    """Druckt den geöffneten Beleg über „Print to File“ in `output` und prüft
+    eine fertige PDF-Seite mit Text."""
     wid, g = print_dialog(proc, button_y(proc, 743, 490, 748))
     row = (g["X"] + 83, g["Y"] + 86)
     click(*row)
@@ -438,7 +457,7 @@ def print_receipts(proc, home, items, before):
     pdf = output.read_bytes()
     assert pdf.startswith(b"%PDF-"), pdf[:16]
     pages = len(re.findall(rb"/Type\s*/Page[^s]", pdf))
-    assert pages == 1, f"{pages} Seiten statt einer Küchenbonseite"
+    assert pages == 1, f"{pages} Seiten statt einer Belegseite"
     def inflate(data):
         try:
             return zlib.decompressobj().decompress(data)
@@ -446,10 +465,8 @@ def print_receipts(proc, home, items, before):
             return b""
     streams = [inflate(m.group(1)) for m in re.finditer(rb"/FlateDecode.*?stream\r?\n(.*?)endstream", pdf, re.S)]
     assert any(re.search(rb"\bT[Jj]\b", stream) for stream in streams), "PDF enthält keinen Text"
-    button_y(proc, 743, 490, 748)
-    key("Escape")
-    assert snapshot(home, items) == before
-    print(f"Systemdruckdialog geprüft: Abbruch ohne Fehler, Küchenbon als PDF ({len(pdf)} Byte, 1 Seite), kein Drucker.")
+    tap(743, button_y(proc, 743, 490, 748))
+    return pdf
 
 
 def double_tap():
@@ -693,8 +710,13 @@ def parked_split_and_reversal():
         enter(proc, 164, 311, "2,56")
         tap(244, 495)  # 10 Euro gegeben
         reserve(proc, home, "card", 256)
-        tap(662, 591, effect=False)  # ohne Kartenbestätigung gesperrt
+        before = quiet(proc)
+        click(662, 591)  # ohne Kartenbestätigung gesperrt
+        # Der gesperrte Knopf darf weder buchen noch den Dialog verändern.
+        assert quiet(proc) == before, "Buchungsknopf ohne Kartenbestätigung nicht gesperrt"
         assert conn.execute("SELECT COUNT(*) FROM sales").fetchone() == (0,)
+        with closing(sqlite3.connect(home / APP_ID / "checkout.sqlite3")) as journal:
+            assert journal.execute("SELECT card_confirmed FROM reservation").fetchall() == [(0,)]
         confirm_card(proc, home, 375)
         settle(proc, twice=True)
         expect_rows(proc, conn, "SELECT total_cents FROM sales", [(756,)])
@@ -740,8 +762,89 @@ def parked_split_and_reversal():
     print("Parken, Neustart, Extras, Notizen, Rabatt, USt, geteilte Zahlung, Storno und Karte geprüft.")
 
 
+def sale_record(home):
+    """Vollständiger gespeicherter Verkauf mit Positionen, Zahlungsanteilen,
+    Steuerbeträgen, Kassenjournal und bestätigter Zuordnung im Zahlungsjournal."""
+    directory = home / APP_ID
+    record = {}
+    with closing(sqlite3.connect(f"file:{directory}/demo.sqlite3?mode=ro", uri=True)) as conn:
+        for table in ("sales", "sale_lines", "payments", "sale_vat", "journal_entries"):
+            record[table] = conn.execute(f"SELECT * FROM {table} ORDER BY rowid").fetchall()
+    with closing(sqlite3.connect(f"file:{directory}/checkout.sqlite3?mode=ro", uri=True)) as journal:
+        for table in ("checkout", "confirmed_sale", "reservation"):
+            record[table] = journal.execute(f"SELECT * FROM {table}").fetchall()
+    return record
+
+
+def print_crash():
+    """Erzwungener Prozessabbruch bei geöffnetem Systemdruckdialog direkt nach
+    einem bestätigten Verkauf. Nach dem Neustart: genau derselbe Verkauf und ein
+    Nachdruck als PDF ohne weitere Buchung."""
+    home = tmp / "druckabbruch"
+    output_dir = tmp / "druck-abbruch"
+    output_dir.mkdir(exist_ok=True)
+    output = output_dir / "output.pdf"
+    items = [("bosna", 1), ("cola", 1)]
+    print_only_to_file()
+    step("Druckabbruch: Verkauf buchen")
+    with launch(home, cwd=output_dir) as proc:
+        main_window(proc)
+        open_shift(proc, home)
+        for i, (x, y) in enumerate([(690, 160), (692, 538)], 1):
+            click(x, y)
+            wait_screen(proc, lambda rgb: rgb.count(PLUS) > 1400 * i, f"Bestellschritt {i} fehlt")
+        total = sum(PRODUCTS[k]["unitPriceCents"] * q for k, q in items)
+        cash_payment(proc, home, total)
+        settle(proc)
+        with closing(sqlite3.connect(home / APP_ID / "demo.sqlite3")) as conn:
+            expect_rows(proc, conn, "SELECT total_cents FROM sales", [(total,)])
+        wait_screen(proc, lambda rgb: rgb.count(SUCCESS) > 3000, "Verkauf nicht bestätigt")
+        snapshot(home, items)
+        # Zahlungsjournal ist abgeschlossen: keine Reservierung, Zuordnung bestätigt.
+        before = sale_record(home)
+        assert not before["reservation"] and len(before["confirmed_sale"]) == 1, before
+        with closing(sqlite3.connect(home / APP_ID / "demo.sqlite3")) as conn:
+            assert conn.execute("SELECT kind, amount_cents, cash_cents FROM journal_entries ORDER BY id").fetchall() == [
+                ("shift_open", 10000, 0), ("sale", total, total)]
+        step("Druckabbruch: Systemdruckdialog offen, Prozess hart beenden")
+        tap(111, 567, ready=True)
+        wid, _ = print_dialog(proc, button_y(proc, 743, 490, 748))
+        os.killpg(proc.pid, signal.SIGKILL)
+        proc.wait(timeout=5)
+        def dialog_gone():
+            result = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", PRINT_DIALOG],
+                                    capture_output=True, text=True, timeout=5)
+            return wid not in result.stdout.split()
+        end = time.monotonic() + TIMEOUT
+        while not dialog_gone():
+            assert time.monotonic() < end, "Druckdialog bleibt nach dem Abbruch sichtbar"
+            time.sleep(.08)
+        assert not output.exists(), "Abgebrochener Druck hat eine Ausgabe erzeugt"
+    assert sale_record(home) == before
+    step("Druckabbruch: Neustart mit bestätigtem Verkauf")
+    with launch(home, cwd=output_dir) as proc:
+        main_window(proc)
+        wait_screen(proc, lambda rgb: rgb.count(SUCCESS) > 3000, "Bestätigter Verkauf nach Neustart fehlt")
+        assert sale_record(home) == before
+        if SCREENSHOT_DIR:
+            quiet(proc)
+            image = SCREENSHOT_DIR / f"imbuss-druckabbruch-neustart-{os.getpid()}.png"
+            subprocess.run(["scrot", "-oz", str(image)], check=True, timeout=10)
+            print("Bildschirmfoto nach Neustart:", image)
+        step("Druckabbruch: Nachdruck ohne Buchung")
+        tap(111, 451, ready=True)
+        pdf = print_to_pdf(proc, output)
+        button_y(proc, 743, 490, 748)
+        key("Escape")
+        assert sale_record(home) == before
+    with closing(sqlite3.connect(f"file:{home / APP_ID}/demo.sqlite3?mode=ro", uri=True)) as conn:
+        assert conn.execute("SELECT COUNT(*) FROM sales").fetchone() == (1,)
+    print(f"Prozessabbruch bei offenem Druckdialog: genau ein Verkauf über {total} Cent mit derselben ID, "
+          f"Positionen, Zahlungen, USt und Journal; Nachdruck als PDF ({len(pdf)} Byte) ohne Buchung.")
+
+
 def interrupted_payment():
-    for method, limited in [("cash", False), ("card", False), ("card", True)]:
+    for method, limited in [("cash", False), ("card", False), ("card", True), ("cash", True)]:
         home = tmp / ("failed-journal-" + method + ("-limit" if limited else ""))
         step(f"Journalfehler {method}{' mit Dateigrößenlimit' if limited else ''}")
         directory = home / APP_ID
@@ -772,6 +875,12 @@ def interrupted_payment():
                 if limited:
                     wait_screen(proc, lambda rgb: rgb.count(FOOD) < 300 and rgb.count(ACTIVE) > 16000,
                                 "Schreibfehler fehlt")
+                    # Speichererschöpfung während der Finalisierung: weder
+                    # Erfolgsmeldung noch gespeicherter Verkauf.
+                    rgb = quiet(proc)
+                    assert rgb.count(SUCCESS) < 1000, "Falscher Erfolg trotz Schreibfehler sichtbar"
+                    with closing(sqlite3.connect(f"file:{directory}/demo.sqlite3?mode=ro", uri=True)) as conn:
+                        assert conn.execute("SELECT COUNT(*) FROM sales").fetchone() == (0,)
                 else:
                     wait_screen(proc, lambda rgb: rgb.count(ACTIVE) < 2000, "Speicherung startet nicht")
                 proc.kill()
@@ -846,7 +955,11 @@ if __name__ == "__main__":
         try:
             parser = argparse.ArgumentParser()
             parser.add_argument("--group", choices=["catalog", "payments"])
-            group = parser.parse_args().group
+            parser.add_argument("--screenshot-dir", type=Path,
+                                help="Bildschirmfoto nach dem Neustart im Druckabbruchtest ablegen")
+            args = parser.parse_args()
+            group = args.group
+            SCREENSHOT_DIR = args.screenshot_dir
             if group != "payments":
                 dialog_transitions()
                 catalog_limit()
@@ -855,6 +968,7 @@ if __name__ == "__main__":
                 startup_errors()
                 double_tap()
                 interrupted_sale()
+                print_crash()
                 interrupted_payment()
                 parked_split_and_reversal()
         except Exception:

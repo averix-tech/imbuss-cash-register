@@ -192,9 +192,15 @@ onUnmounted(() => {
         <section v-if="pendingResume" class="conflict" role="alertdialog" aria-labelledby="parked-conflict-title" aria-describedby="parked-conflict-hint">
           <h3 id="parked-conflict-title">Offene Bestellung wird ersetzt</h3>
           <p id="parked-conflict-hint">
-            Wenn Sie „{{ pendingResume.name }}“ wiederaufnehmen, wird Ihre aktuelle Bestellung
-            mit {{ currentItemCount }} Artikeln verworfen. Änderungen sind nicht gespeichert.
-            Parken Sie sie zuerst, wenn Sie sie behalten möchten.
+            <template v-if="currentId && !modified">
+              Wenn Sie „{{ pendingResume.name }}“ wiederaufnehmen, wird „{{ currentName }}“ geschlossen.
+              Sie bleibt unverändert gespeichert.
+            </template>
+            <template v-else>
+              Wenn Sie „{{ pendingResume.name }}“ wiederaufnehmen, wird Ihre aktuelle Bestellung
+              mit {{ currentItemCount }} Artikeln verworfen. Änderungen sind nicht gespeichert.
+              Parken Sie sie zuerst, wenn Sie sie behalten möchten.
+            </template>
           </p>
           <div class="conflict-actions">
             <button

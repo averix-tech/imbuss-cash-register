@@ -8,17 +8,49 @@ export XDG_DATA_HOME="$work/data" XDG_CONFIG_HOME="$work/config" XDG_CACHE_HOME=
 export GDK_BACKEND=x11 GDK_SCALE=1 WEBKIT_DISABLE_DMABUF_RENDERER=1 LIBGL_ALWAYS_SOFTWARE=1
 export RKSV_DESKTOP_TMP="$work"
 cargo test --manifest-path src-tauri/Cargo.toml --locked --features tauri/custom-protocol --no-run
-timeout 90s xvfb-run -a -s "-screen 0 940x640x24 -nolisten tcp" dbus-run-session -- \
-  cargo test --manifest-path src-tauri/Cargo.toml --locked --features tauri/custom-protocol fiscal_desktop -- --ignored --nocapture
-test -f "$work/passed"
+run_desktop() {
+  timeout 180s xvfb-run -a -s "-screen 0 940x640x24 -nolisten tcp" dbus-run-session -- \
+    cargo test --manifest-path src-tauri/Cargo.toml --locked --features tauri/custom-protocol fiscal_desktop -- --ignored --nocapture
+  test -f "$work/passed"
+}
+run_desktop
 python3 - "$work" <<'PY'
 import json, pathlib, sqlite3, sys
 work = pathlib.Path(sys.argv[1])
+corrupt = bytearray((work/'schicht.imbuss').read_bytes())
+corrupt[-1] ^= 1
+(work/'schicht.imbuss.defekt').write_bytes(corrupt)
 db = next((work/'data').glob('*/demo.sqlite3'))
 with sqlite3.connect(db) as conn:
     rows = conn.execute('SELECT kind, receipt FROM fiscal_receipts ORDER BY number').fetchall()
-    assert [r[0] for r in rows] == ['start', 'training', 'zero', 'closing']
+    kinds = [r[0] for r in rows]
+    assert kinds == ['start', 'sale', 'sale', 'collective', 'sale', 'training', 'zero', 'closing'], kinds
+    # Nur der Verkauf während des erfassten Ausfalls ist unsigniert.
+    assert [json.loads(r[1])['signed'] for r in rows[1:5]] == [True, False, True, True]
+    # Vollständige Schicht: Eröffnung mit 100 €, drei Barverkäufe, Abschluss ohne Differenz.
+    assert conn.execute('SELECT opening_cents, expected_cents, counted_cents, difference_cents, closed_at IS NOT NULL '
+                        'FROM shifts').fetchall() == [(10000, 11470, 11470, 0, 1)]
+    assert conn.execute('SELECT kind, amount_cents FROM journal_entries ORDER BY id').fetchall() == [
+        ('shift_open', 10000), ('sale', 490), ('sale', 490), ('sale', 490), ('shift_close', 11470)]
+    assert conn.execute('SELECT COUNT(*) FROM sales').fetchone() == (3,)
+    (work/'letzter-beleg').write_text(json.loads(rows[-1][1])['qrCode'])
     (work/'codes.json').write_text(json.dumps([json.loads(r[1])['qrCode'] for r in rows]))
     (work/'test-key').write_text(json.loads(conn.execute('SELECT config FROM fiscal_state').fetchone()[0])['aes'])
 PY
 node tests/rksv/rksv-pruefung.mjs --dep "$work"/data/*/Exporte/DEP-*.json --qr "$work/codes.json" --aes-schluessel "$work/test-key"
+
+# Ersatzgerät mit denselben Testbelegen, aber ohne vorhandene Installation.
+mv "$work/data" "$work/original"
+rm "$work/passed"
+run_desktop
+python3 - "$work" <<'END'
+import pathlib, sqlite3, sys
+work = pathlib.Path(sys.argv[1])
+original = next((work/'original').glob('*/demo.sqlite3'))
+restored = next((work/'data').glob('*/Bestand/demo.sqlite3'))
+with sqlite3.connect(original) as a, sqlite3.connect(restored) as b:
+    for table in ('fiscal_receipts', 'fiscal_state', 'sales', 'shifts', 'journal_entries', 'payments'):
+        sql = f'SELECT * FROM {table} ORDER BY rowid'
+        assert a.execute(sql).fetchall() == b.execute(sql).fetchall(), table
+print('Ersatzkasse geprüft: falscher Nachweis abgelehnt, 8 Fiskalbelege und Schicht unverändert.')
+END
