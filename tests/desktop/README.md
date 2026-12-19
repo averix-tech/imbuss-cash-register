@@ -33,6 +33,16 @@ prüft mit den echten Vue-Komponenten die Breiten, Zeilenumbrüche und
 Trefferflächen für lange Gruppen- und Extranamen bei 940 × 640 sowie das
 Standardraster bei 1024 × 768.
 
+Der gerenderte Beleg-Layouttest `python3 tests/desktop/receipt-layout.py`
+rendert den echten Belegdialog mit zulässigen Höchstlängen ohne Leerzeichen
+(Betriebsname 80, Anschrift 160, Kassennummer 30 Zeichen) sowie langen
+Artikel-, Extra- und Hinweistexten. Er misst bei 1024 × 768 in der Vorschau
+und mit den Druckregeln bei 80 mm Papierbreite jedes Element und jede
+gerenderte Textzeile gegen den Druckbereich. Außerdem prüft er die Kennzeichnung
+des Küchenbon-Nachdrucks und gibt Beleg und Küchenbon über Chromium mit echtem
+Druckmedium in temporäre PDF-Dateien aus. Mit `--screenshot-dir /tmp/ordner`
+legt er Bilder der Vorschau und die PDF-Dateien ab.
+
 Der Test verwendet eigene temporäre XDG-Verzeichnisse und eine isolierte
 D-Bus-Sitzung unter X11. Er prüft den Fensterfokus und liest Texteingaben
 in der isolierten Zwischenablage zurück. Vor dem Fortfahren vergleicht er
@@ -40,7 +50,14 @@ erwartete Park- und Zahlungsvorgänge mit SQLite.
 
 Die Gruppe `payments` eröffnet über die Oberfläche eine Schicht mit 100 €
 Anfangsbestand. Nach einem Verkauf über 17,10 € öffnet sie Beleg und
-Küchenbon, prüft die unveränderte Buchung nach Neustart und schließt
+Küchenbon und prüft den echten Druckpfad der WebKitGTK-Ansicht: Der
+Druckknopf des Belegs öffnet den GTK-Systemdruckdialog, der Abbruch lässt den
+Beleg ohne Fehlermeldung bedienbar. Der Küchenbon wird über „Print to File“
+in `output.pdf` im temporären Arbeitsverzeichnis der App gedruckt; der Test
+prüft eine PDF-Seite mit Text. Die isolierte GTK-Konfiguration
+(`gtk-print-backends=file`) lässt nur das Datei-Backend zu, sodass nie ein
+Druckauftrag an einen echten Drucker geht. Danach prüft die Gruppe die
+unveränderte Buchung nach Neustart und schließt
 mit 117 € Istbestand. Sie vergleicht die Differenz von −0,10 €, die
 Journalzeilen in SQLite und den exportierten CSV-Tagesbericht.
 

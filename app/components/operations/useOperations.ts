@@ -1,4 +1,5 @@
 import { ref, shallowRef } from 'vue'
+import { inMemoryJournal, type MovementRequest } from './movementJournal'
 import { createRequestId } from '../../domain/register'
 import { dailyReportCsv, isIsoDate, reportChecks, reportFilename, viennaDate } from './operations'
 import type { CashMovementKind, DailyReport, OperationsStorage, Shift } from './types'
@@ -27,6 +28,21 @@ export function useOperations(
 ) {
   const shift = ref<Shift | null>(null)
   const shiftLoaded = ref(false)
+  const shiftError = ref('')
+  const historyError = ref('')
+  const movementJournal = storage.movementJournal ?? inMemoryJournal(storage)
+  const recovery = ref<{ request: MovementRequest, booked: boolean } | null>(null)
+
+  function booked(current: Shift | null, request: MovementRequest) {
+    if (!current || current.shiftId !== request.shiftId) throw new Error('Die Schicht stimmt nicht mit der Vormerkung überein.')
+    const movement = current.movements.find(m => m.requestId === request.requestId)
+    if (!movement) return false
+    if (movement.kind !== request.kind || movement.amountCents !== request.amountCents
+      || movement.reason !== request.reason || movement.shiftId !== request.shiftId) {
+      throw new Error('Die Kassenbewegung weicht von der Vormerkung ab. Bitte prüfen.')
+    }
+    return true
+  }
   const lastClosed = ref<Shift | null>(null)
   const history = ref<Shift[]>([])
   const historyLoaded = ref(false)
@@ -51,11 +67,16 @@ export function useOperations(
 
   async function loadShift(): Promise<boolean> {
     try {
-      shift.value = await storage.getShift()
+      const pending = await movementJournal.read()
+      const current = await storage.getShift()
+      recovery.value = pending ? { request: pending, booked: booked(current, pending) } : null
+      shift.value = current
       shiftLoaded.value = true
+      shiftError.value = ''
       return true
     } catch (cause) {
-      error.value = errorText(cause, 'Schicht konnte nicht geladen werden.')
+      shiftLoaded.value = false
+      shiftError.value = errorText(cause, 'Schicht konnte nicht geladen werden.')
       return false
     }
   }
@@ -64,9 +85,11 @@ export function useOperations(
     try {
       history.value = await storage.listShifts()
       historyLoaded.value = true
+      historyError.value = ''
       return true
     } catch (cause) {
-      error.value = errorText(cause, 'Frühere Abschlüsse konnten nicht geladen werden.')
+      historyLoaded.value = false
+      historyError.value = errorText(cause, 'Frühere Abschlüsse konnten nicht geladen werden.')
       return false
     }
   }
@@ -93,7 +116,7 @@ export function useOperations(
     landed: (requestId: string) => Promise<Shift | null>,
     fallback: string,
   ): Promise<Shift | null> {
-    if (busy.value) return null
+    if (busy.value || recovery.value || shiftError.value) return null
     busy.value = true
     error.value = ''
     notice.value = ''
@@ -144,24 +167,65 @@ export function useOperations(
 
   async function cashMovement(kind: CashMovementKind, amountCents: number, reason: string): Promise<boolean> {
     const current = shift.value
-    if (!current || current.status !== 'open') return false
-    const result = await book(
-      'movement',
-      JSON.stringify([current.shiftId, kind, amountCents, reason]),
-      id => storage.cashMovement(id, current.shiftId, kind, amountCents, reason),
-      async (id) => {
+    if (busy.value || !current || current.status !== 'open' || recovery.value || shiftError.value) return false
+    const key = JSON.stringify([current.shiftId, kind, amountCents, reason])
+    const requestId = requestIdFor('movement', key)
+    const request = { requestId, shiftId: current.shiftId, kind, amountCents, reason }
+    busy.value = true
+    error.value = notice.value = ''
+    try {
+      let result: Shift
+      try {
+        await movementJournal.prepare(request)
+        result = await storage.cashMovement(requestId, current.shiftId, kind, amountCents, reason)
+        if (!booked(result, request)) throw new Error('Bestätigung fehlt.')
+      } catch (cause) {
         const fresh = await storage.getShift()
-        shift.value = fresh
-        const match = fresh?.movements.find(movement => movement.requestId === id)
-        return fresh?.shiftId === current.shiftId && match?.kind === kind
-          && match.amountCents === amountCents && match.reason === reason ? fresh : null
-      },
-      'Kassenbewegung konnte nicht gebucht werden.',
-    )
-    if (!result) return false
-    shift.value = result
-    notice.value = `${kind === 'deposit' ? 'Einlage' : 'Entnahme'} gebucht.`
-    return true
+        if (!fresh || !booked(fresh, request)) {
+          // Die Freigabe prüft in SQLite nochmals, ob inzwischen gebucht wurde.
+          await movementJournal.acknowledge(requestId, false)
+          shift.value = fresh
+          error.value = errorText(cause, 'Kassenbewegung konnte nicht gebucht werden.')
+          return false
+        }
+        result = fresh
+      }
+      await movementJournal.acknowledge(requestId, true)
+      attempt.value = null
+      shift.value = result
+      onChanged()
+      notice.value = kind === 'deposit' ? 'Einlage gebucht.' : 'Entnahme gebucht.'
+      return true
+    } catch (cause) {
+      shiftLoaded.value = false
+      shiftError.value = 'Kassenbewegung ungeklärt. Bitte nicht erneut buchen. ' + errorText(cause, 'Speicher prüfen.')
+      return false
+    } finally {
+      busy.value = false
+    }
+  }
+
+  async function resolveMovement(retry: boolean) {
+    if (busy.value || !recovery.value || !shiftLoaded.value) return
+    const { request, booked: saved } = recovery.value
+    if (retry && !saved) {
+      recovery.value = null
+      attempt.value = { action: 'movement', id: request.requestId, key: '', uncertain: true }
+      await cashMovement(request.kind, request.amountCents, request.reason)
+      return
+    }
+    busy.value = true
+    try {
+      await movementJournal.acknowledge(request.requestId, saved)
+      recovery.value = null
+      attempt.value = null
+      notice.value = saved ? 'Buchung abgeglichen.' : 'Vormerkung verworfen.'
+    } catch (cause) {
+      shiftLoaded.value = false
+      shiftError.value = errorText(cause, 'Abgleich fehlgeschlagen.')
+    } finally {
+      busy.value = false
+    }
   }
 
   async function closeShift(countedCents: number): Promise<boolean> {
@@ -244,6 +308,10 @@ export function useOperations(
   return {
     shift,
     shiftLoaded,
+    shiftError,
+    historyError,
+    recovery,
+    resolveMovement,
     lastClosed,
     history,
     historyLoaded,

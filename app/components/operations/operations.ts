@@ -87,7 +87,7 @@ export const DIFFERENCE_LABELS: Record<DifferenceKind, string> = {
 /** Sollbestand aus den Teilsalden; dient nur zur Plausibilitätsprüfung der gelieferten Daten. */
 export function expectedFromTotals(totals: ShiftTotals): number {
   return totals.openingCents + totals.depositCents - totals.withdrawalCents
-    + totals.cashSalesCents - totals.cashRefundCents
+    + totals.cashSalesCents - totals.cashRefundCents + totals.tipCents
 }
 
 /** Vorzeichenbehafteter Kassenbetrag einer Bewegung (Entnahme negativ). */
@@ -158,7 +158,7 @@ export function reportChecks(report: DailyReport): ReportCheck[] {
       const amount = (reversal ? payment?.reversalCents : payment?.salesCents) ?? 0
       const part = label + ' · ' + PAYMENT_LABELS[method]
       compare(part + ' laut Belegen', amount, sum(receipts.map(r => method === 'cash' ? r.cashCents : r.cardCents)))
-      compare(part + ' laut Journal', amount, sum(entries.map(e => method === 'cash' ? e.cashCents : e.amountCents - e.cashCents)))
+      compare(part + ' laut Journal', amount, sum(entries.map(e => method === 'cash' ? e.cashCents - e.tipCents : e.amountCents - e.cashCents + e.tipCents)))
     }
   }
   for (const p of report.payments) {
@@ -178,8 +178,76 @@ export function reportChecks(report: DailyReport): ReportCheck[] {
     compare(MOVEMENT_LABELS[kind] + ' laut Journal', expected, sum(report.journal.filter(e => e.kind === kind).map(e => e.cashCents)))
     compare(MOVEMENT_LABELS[kind] + ' laut Liste', expected, sum(report.movements.filter(m => m.kind === kind).map(movementSignedCents)))
   }
+  // Bestätigungen können auch zu einem Storno eines früheren Tages gehören.
+  const day = (value: string) => Number.isFinite(Date.parse(value)) && viennaDate(new Date(value)) === report.date
+  const verify = (label: string, valid: boolean) => {
+    if (!valid) compare(label, 1, 0, true)
+  }
+  const confirmations = new Map(report.confirmedCardRefunds.map(c => [c.saleId, c]))
+  const refunds = report.journal.filter(e => e.kind === 'card_refund')
+  const refundIds = new Set(refunds.map(e => e.saleId))
+  verify('Eindeutige Kartenerstattungen', confirmations.size === report.confirmedCardRefunds.length
+    && refunds.length === confirmations.size && refundIds.size === refunds.length)
+  for (const e of refunds) {
+    const confirmation = e.saleId === null ? undefined : confirmations.get(e.saleId)
+    verify(ref.journal(e.entryId) + ' · Kartenerstattung', !!confirmation && confirmation.amountCents > 0
+      && -e.amountCents === confirmation.amountCents && e.createdAt === confirmation.confirmedAt
+      && day(e.createdAt) && e.cashCents === 0)
+  }
+  const cardReversals = report.receipts.filter(r => r.isReversal && r.cardCents < 0)
+  const outstanding = cardReversals.filter(r => !r.cardRefundConfirmedAt)
+  compare('Kartenerstattungen offen', report.openCardRefundCents, sum(outstanding.map(r => -r.cardCents)))
+  compare('Kartenerstattungen bestätigt', report.cardRefundsConfirmedCents, sum(refunds.map(e => -e.amountCents)))
+  for (const r of report.receipts) {
+    const confirmation = confirmations.get(r.saleId)
+    const at = r.cardRefundConfirmedAt
+    verify('Erstattungsstatus Beleg ' + r.saleId, (!at || (r.isReversal && r.cardCents < 0 && Number.isFinite(Date.parse(at))))
+      && (at && day(at) ? !!confirmation && confirmation.confirmedAt === at && confirmation.amountCents === -r.cardCents : !confirmation))
+  }
+
+  const events = report.journal.filter(e => e.kind === 'shift_open' || e.kind === 'shift_close')
+  const shiftIds = new Set(events.map(e => e.shiftId))
+  verify('Schichten im Journal', shiftIds.size === report.shifts.length
+    && new Set(report.shifts.map(s => s.shiftId)).size === report.shifts.length)
+  for (const shift of report.shifts) {
+    const label = ref.shift(shift.shiftId)
+    const totals = shift.totals
+    const rows = report.journal.filter(e => e.shiftId === shift.shiftId)
+    const opens = rows.filter(e => e.kind === 'shift_open')
+    const closes = rows.filter(e => e.kind === 'shift_close')
+    const started = day(shift.openedAt)
+    const ended = !!shift.closedAt && day(shift.closedAt)
+    verify(label + ' · Eröffnung', shiftIds.has(shift.shiftId) && (started || ended)
+      && opens.length === Number(started) && opens.every(e => e.createdAt === shift.openedAt
+        && e.amountCents === shift.openingCents && e.cashCents === 0))
+    verify(label + ' · Abschluss', closes.length === Number(ended) && closes.every(e =>
+      e.createdAt === shift.closedAt && e.amountCents === shift.countedCents && e.cashCents === 0))
+    compare(label + ' · Anfangsbestand', shift.openingCents, totals.openingCents)
+    compare(label + ' · Sollbestand', totals.expectedCents, expectedFromTotals(totals))
+    if (shift.expectedCents !== null) compare(label + ' · gespeichertes Soll', totals.expectedCents, shift.expectedCents)
+    verify(label + ' · Abschlusswerte', shift.status === 'open'
+      ? shift.closedAt === null && shift.differenceCents === null && shift.countedCents === null
+      : !!shift.closedAt && Number.isFinite(Date.parse(shift.closedAt)) && shift.expectedCents !== null
+        && shift.countedCents !== null && shift.countedCents >= 0
+        && shift.differenceCents === shift.countedCents - totals.expectedCents)
+    // Nur vollständige Schichten sind mit einem einzelnen Kalendertag vergleichbar.
+    if (started && (ended || (shift.status === 'open' && day(report.generatedAt)))) {
+      const byKind = (kind: JournalKind) => rows.filter(e => e.kind === kind)
+      compare(label + ' · Bargeld laut Journal', totals.expectedCents, shift.openingCents + sum(rows.map(e => e.cashCents)))
+      compare(label + ' · Einlagen', totals.depositCents, sum(byKind('deposit').map(e => e.cashCents)))
+      compare(label + ' · Entnahmen', totals.withdrawalCents, sum(byKind('withdrawal').map(e => -e.cashCents)))
+      compare(label + ' · Barverkauf', totals.cashSalesCents, sum(byKind('sale').map(e => e.cashCents - e.tipCents)))
+      compare(label + ' · Barstorno', totals.cashRefundCents, sum(byKind('reversal').map(e => e.tipCents - e.cashCents)))
+      compare(label + ' · Trinkgeld', totals.tipCents, sum(rows.map(e => e.tipCents)))
+      const open = outstanding.filter(r => r.shiftId === shift.shiftId)
+      compare(label + ' · offene Kartenerstattungen', shift.openCardRefundCents, sum(open.map(r => -r.cardCents)))
+      compare(label + ' · Anzahl offener Erstattungen', shift.openCardRefundCount, open.length, true)
+    }
+  }
+  compare('Trinkgeld laut Journal', report.tipCents, sum(revenueJournal.map(e => e.tipCents)))
+  compare('Trinkgeld laut Belegen', report.tipCents, sum(report.receipts.map(r => r.tipCents)))
   const cash = report.payments.find(p => p.method === 'cash')?.totalCents ?? 0
-  compare('Bargeldänderung', report.cashFlowCents, cash + report.depositsCents - report.withdrawalsCents)
+  compare('Bargeldänderung', report.cashFlowCents, cash + report.tipCents + report.depositsCents - report.withdrawalsCents)
   compare('Bargeldänderung laut Journal', report.cashFlowCents, sum(report.journal.map(e => e.cashCents)))
   return checks
 }
@@ -256,9 +324,16 @@ export function dailyReportCsv(report: DailyReport): string {
   lines.push(row(['Verkäufe', raw(report.sales.count), amount(report.sales.amountCents)]))
   lines.push(row(['Stornos', raw(report.reversals.count), amount(report.reversals.amountCents)]))
   lines.push(row(['Umsatz', raw(''), amount(report.revenueCents)]))
+  if (report.tipCents) lines.push(row(['Bartrinkgeld', raw(''), amount(report.tipCents)]))
+  lines.push(row(['Kartenerstattungen bestätigt', raw(report.confirmedCardRefunds.length), amount(report.cardRefundsConfirmedCents)]))
   if (report.openCardRefundCents) lines.push(row(['Kartenerstattungen offen', raw(''), amount(report.openCardRefundCents)]))
   blank()
 
+  if (report.confirmedCardRefunds.length) {
+    lines.push(row(['Stornobeleg', 'Am Terminal bestätigt', 'Erstattet']))
+    for (const c of report.confirmedCardRefunds) lines.push(row([ref.reversal(c.saleId), csvTime(c.confirmedAt), amount(c.amountCents)]))
+    blank()
+  }
   lines.push(row(['Zahlungsart', 'Verkäufe', 'Stornos', 'Saldo']))
   for (const payment of report.payments) {
     lines.push(row([
@@ -302,7 +377,7 @@ export function dailyReportCsv(report: DailyReport): string {
   blank()
 
   lines.push(row(['Belege']))
-  lines.push(row(['Referenz', 'Zeitpunkt', 'Art', 'Bezug', 'Betrag', 'Bar', 'Karte']))
+  lines.push(row(['Referenz', 'Zeitpunkt', 'Art', 'Bezug', 'Betrag', 'Bar', 'Karte', 'Bartrinkgeld']))
   for (const receipt of report.receipts) {
     lines.push(row([
       raw(receipt.isReversal ? ref.reversal(receipt.saleId) : ref.sale(receipt.saleId)),
@@ -311,7 +386,7 @@ export function dailyReportCsv(report: DailyReport): string {
       raw(receipt.reversalOfSaleId === null ? '' : ref.sale(receipt.reversalOfSaleId)),
       amount(receipt.totalCents),
       amount(receipt.cashCents),
-      amount(receipt.cardCents),
+      amount(receipt.cardCents), amount(receipt.tipCents),
     ]))
   }
   blank()
@@ -333,13 +408,14 @@ export function dailyReportCsv(report: DailyReport): string {
 
   lines.push(row(['Bargeld', 'Betrag']))
   lines.push(row(['Barumsatz nach Stornos', amount(report.payments.find(p => p.method === 'cash')?.totalCents ?? 0)]))
+  if (report.tipCents) lines.push(row(['Bartrinkgeld', amount(report.tipCents)]))
   lines.push(row(['Einlagen', amount(report.depositsCents)]))
   lines.push(row(['Entnahmen', amount(-report.withdrawalsCents)]))
   lines.push(row(['Bargeldänderung', amount(report.cashFlowCents)]))
   blank()
 
   lines.push(row(['Schichten']))
-  lines.push(row(['Referenz', 'Eröffnet', 'Abgeschlossen', 'Anfangsbestand', 'Sollbestand', 'Istbestand', 'Differenz']))
+  lines.push(row(['Referenz', 'Eröffnet', 'Abgeschlossen', 'Anfangsbestand', 'Sollbestand', 'Istbestand', 'Differenz', 'Trinkgeld', 'Kartenerstattungen offen']))
   for (const shift of report.shifts) {
     lines.push(row([
       raw(ref.shift(shift.shiftId)),
@@ -349,12 +425,13 @@ export function dailyReportCsv(report: DailyReport): string {
       amount(shift.expectedCents ?? shift.totals.expectedCents),
       raw(shift.countedCents === null ? '' : csvAmount(shift.countedCents)),
       raw(shift.differenceCents === null ? '' : csvAmount(shift.differenceCents)),
+      amount(shift.totals.tipCents), amount(shift.openCardRefundCents),
     ]))
   }
   blank()
 
   lines.push(row(['Journal']))
-  lines.push(row(['Journal-Nr.', 'Zeitpunkt', 'Vorgang', 'Referenz', 'Schicht', 'Betrag', 'Bargeld']))
+  lines.push(row(['Journal-Nr.', 'Zeitpunkt', 'Vorgang', 'Referenz', 'Schicht', 'Betrag', 'Bargeld', 'davon Trinkgeld']))
   for (const entry of report.journal) {
     lines.push(row([
       raw(ref.journal(entry.entryId)),
@@ -363,7 +440,7 @@ export function dailyReportCsv(report: DailyReport): string {
       raw(journalReference(entry)),
       raw(entry.shiftId === null ? '' : ref.shift(entry.shiftId)),
       amount(entry.amountCents),
-      amount(entry.cashCents),
+      amount(entry.cashCents), amount(entry.tipCents),
     ]))
   }
   // Anfangs- und Istbestände sind Salden und fließen nicht in die Umsatzsumme ein.
@@ -371,7 +448,7 @@ export function dailyReportCsv(report: DailyReport): string {
   lines.push(row([
     'Summe Umsatz', raw(''), raw(''), raw(''), raw(''),
     amount(sumOf(revenue.map(entry => entry.amountCents))),
-    amount(sumOf(revenue.map(entry => entry.cashCents))),
+    amount(sumOf(revenue.map(entry => entry.cashCents - entry.tipCents))),
   ]))
   lines.push(row([
     'Summe Bargeldbewegung', raw(''), raw(''), raw(''), raw(''), raw(''),

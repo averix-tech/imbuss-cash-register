@@ -50,8 +50,9 @@ onUnmounted(() => window.removeEventListener('keydown', escape))
         </section>
         <section v-if="cash">
           <div class="amount"><span><Banknote :size="20" /> Baranteil</span><strong>{{ formatEuro(cash.amountCents) }}</strong></div>
+          <div v-if="cash.tipCents" class="amount"><span>Bartrinkgeld</span>{{ formatEuro(cash.tipCents) }}</div>
           <div class="amount"><span>Bargeld</span>{{ formatEuro(cash.tenderedCents) }}</div>
-          <div class="amount done"><span>Rückgeld</span>{{ formatEuro(cash.tenderedCents - cash.amountCents) }}</div>
+          <div class="amount done"><span>Rückgeld</span>{{ formatEuro(cash.tenderedCents - cash.amountCents - (cash.tipCents ?? 0)) }}</div>
         </section>
         <template v-if="resolving">
           <p class="warning">Prüfen Sie alle Beträge. Geben Sie erhaltenes Bargeld zurück. Bereits bezahlte Kartenbeträge müssen Sie zuerst am externen Terminal rückerstatten.</p>

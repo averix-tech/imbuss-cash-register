@@ -150,6 +150,9 @@ function step(days: number): void {
               </tr>
             </tbody>
           </table>
+          <p v-if="report.cardRefundsConfirmedCents" class="check check--ok confirmed-refunds">
+            Am Berichtstag bestätigte Kartenerstattungen · {{ formatEuro(report.cardRefundsConfirmedCents) }}
+          </p>
           <p v-if="report.openCardRefundCents" class="warning">
             Kartenerstattungen für diesen Tag noch offen · {{ formatEuro(report.openCardRefundCents) }}
           </p>
@@ -184,8 +187,9 @@ function step(days: number): void {
 
       <section v-if="!empty" class="card" aria-labelledby="report-cash">
         <h4 id="report-cash">Bargeld am Berichtstag</h4>
-        <dl class="cash-summary">
+        <dl class="cash-summary" :class="{ tipped: report.tipCents }">
           <div><dt>Bar nach Stornos</dt><dd>{{ formatEuro(report.payments.find(p => p.method === 'cash')?.totalCents ?? 0) }}</dd></div>
+          <div v-if="report.tipCents"><dt>Bartrinkgeld</dt><dd>{{ formatSignedEuro(report.tipCents) }}</dd></div>
           <div><dt>Einlagen</dt><dd>{{ formatSignedEuro(report.depositsCents) }}</dd></div>
           <div><dt>Entnahmen</dt><dd>{{ formatEuro(-report.withdrawalsCents) }}</dd></div>
           <div><dt>Veränderung</dt><dd>{{ formatSignedEuro(report.cashFlowCents) }}</dd></div>
@@ -218,7 +222,9 @@ function step(days: number): void {
                   <template v-if="receipt.reversalOfSaleId !== null"> zu {{ reference.sale(receipt.reversalOfSaleId) }}</template>
                 </td>
                 <td class="num strong">{{ formatEuro(receipt.totalCents) }}</td>
-                <td class="num">{{ formatEuro(receipt.cashCents) }}</td>
+                <td class="num">{{ formatEuro(receipt.cashCents) }}
+                  <small v-if="receipt.tipCents"><br>Trinkgeld {{ formatSignedEuro(receipt.tipCents) }}</small>
+                </td>
                 <td class="num">{{ formatEuro(receipt.cardCents) }}</td>
               </tr>
             </tbody>

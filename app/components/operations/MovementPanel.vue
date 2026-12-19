@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { ArrowDownToLine, ArrowUpFromLine, Wallet } from '@lucide/vue'
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { formatEuro, MAX_NOTE_LENGTH } from '../../domain/register'
 import { trimVisibleText } from '../../domain/visibleText'
 import { parseEuroToCents } from '../register/euro'
@@ -27,6 +27,11 @@ const REASONS: Record<CashMovementKind, string[]> = {
 const kind = ref<CashMovementKind>('withdrawal')
 const amountText = ref('')
 const reason = ref('')
+
+watch(() => shift.value?.shiftId, () => {
+  amountText.value = reason.value = ''
+  kind.value = 'withdrawal'
+})
 
 const amountCents = computed(() => {
   const cents = parseEuroToCents(amountText.value)

@@ -4,6 +4,7 @@ import { afterEach, expect, it, vi } from 'vitest'
 import RegisterScreen from '../app/components/RegisterScreen.vue'
 import { createDefaultCatalog, type Catalog } from '../app/domain/catalog'
 import { createSaleRequest, createSaleResult, type SaleRequest, type SaleResult, type ParkedOrder } from '../app/domain/register'
+import type { OperationsStorage, Shift } from '../app/components/operations/types'
 
 enableAutoUnmount(afterEach)
 
@@ -696,4 +697,174 @@ it('zeigt den gebuchten Beleg, druckt nur ein Original und sucht unabhängig vom
   expect(screen.get('.receipt-copy').text()).toBe('KOPIE')
   expect(saveSale).toHaveBeenCalledTimes(1)
   print.mockRestore()
+})
+
+/** Schichtspeicher für die Kassenoberfläche: getShift liefert den aktuellen Stand. */
+function shiftStorage() {
+  let open: Shift | null = null
+  const shiftOf = (openingCents: number, requestId: string): Shift => ({
+    openRequestId: requestId, closeRequestId: null, shiftId: 3, status: 'open', openedAt: '2026-12-19T06:00:00.000Z',
+    openingCents, closedAt: null, countedCents: null, expectedCents: null, differenceCents: null,
+    openCardRefundCount: 0, openCardRefundCents: 0,
+    totals: { tipCents: 0, openingCents, depositCents: 0, withdrawalCents: 0, cashSalesCents: 0, cashRefundCents: 0, expectedCents: openingCents },
+    movements: [],
+  })
+  const operations = {
+    getShift: vi.fn(async () => open),
+    listShifts: vi.fn(async () => []),
+    openShift: vi.fn(async (requestId: string, openingCents: number) => (open = shiftOf(openingCents, requestId))),
+    cashMovement: vi.fn(), closeShift: vi.fn(), dailyReport: vi.fn(), exportCsv: vi.fn(),
+  } satisfies OperationsStorage
+  return { operations, closeElsewhere: () => { open = null } }
+}
+
+async function openShiftInDialog(screen: ReturnType<typeof mount>) {
+  await screen.get('.opening-input').setValue('100')
+  await screen.get('.open-button').trigger('click')
+  await flushPromises()
+  await screen.get('.ops-actions .secondary-button').trigger('click')
+  await flushPromises()
+}
+
+it('öffnet ohne offene Schicht statt der Zahlung den Schichtdialog und gibt nach Eröffnung frei', async () => {
+  const { operations, closeElsewhere } = shiftStorage()
+  const saveSale = vi.fn(async (request: SaleRequest) => createSaleResult(request, 5))
+  const storage = { ...ledger(), operations }
+  const screen = mount(RegisterScreen, { props: { storage, saveSale }, attachTo: document.body })
+  await flushPromises()
+
+  const checkout = screen.get('button.checkout-button')
+  expect(checkout.text()).toBe('Schicht eröffnen')
+  // Auch ohne Artikel erreichbar, damit die Schicht direkt eröffnet werden kann.
+  expect(checkout.attributes('disabled')).toBeUndefined()
+  expect(screen.get('.shift-dot').attributes('aria-label')).toBe('geschlossen')
+
+  await screen.get('[aria-label^="Bosna hinzufügen"]').trigger('click')
+  expect(checkout.text()).toBe('Schicht eröffnen')
+  await checkout.trigger('click')
+  await flushPromises()
+  expect(screen.find('.ops-dialog').exists()).toBe(true)
+  expect(screen.find('.quick-button').exists()).toBe(false)
+  expect(storage.reserve).not.toHaveBeenCalled()
+
+  // Ohne Eröffnung schließen: weiterhin gesperrt, die Bestellung bleibt erhalten.
+  await screen.get('.ops-actions .secondary-button').trigger('click')
+  await flushPromises()
+  expect(screen.find('.ops-dialog').exists()).toBe(false)
+  expect(checkout.text()).toBe('Schicht eröffnen')
+  expect(screen.get('.order-line').text()).toContain('Bosna')
+
+  await checkout.trigger('click')
+  await flushPromises()
+  await openShiftInDialog(screen)
+  expect(operations.openShift).toHaveBeenCalledExactlyOnceWith(expect.any(String), 10000)
+  expect(screen.get('.shift-dot').attributes('aria-label')).toBe('offen')
+  expect(checkout.text()).toBe('Kassieren')
+
+  await cash(screen)
+  await flushPromises()
+  expect(saveSale).toHaveBeenCalledTimes(1)
+  expect(screen.get('[role="status"]').text()).toContain('Verkauf Nr. 5')
+
+  // Wird die Schicht anderswo geschlossen, übernimmt die Kasse den Zustand beim nächsten Öffnen.
+  closeElsewhere()
+  await screen.get('.nav-button.operations').trigger('click')
+  await flushPromises()
+  await screen.get('.ops-actions .secondary-button').trigger('click')
+  await flushPromises()
+  expect(screen.get('.shift-dot').attributes('aria-label')).toBe('geschlossen')
+  await screen.get('[aria-label^="Bosna hinzufügen"]').trigger('click')
+  await checkout.trigger('click')
+  await flushPromises()
+  expect(screen.find('.ops-dialog').exists()).toBe(true)
+  expect(screen.find('.quick-button').exists()).toBe(false)
+  expect(saveSale).toHaveBeenCalledTimes(1)
+})
+
+it('sperrt Storno ohne offene Schicht und gibt es nach Eröffnung frei', async () => {
+  const { operations } = shiftStorage()
+  const sale = {
+    ...bosna, ...createSaleResult(bosna, 1), createdAt: '2026-12-19T10:00:00Z',
+    isReversed: false, reversedBySaleId: null, isReversal: false, reversalReason: null,
+  }
+  const reversal = {
+    ...sale, saleId: 2, requestId: 'storno', totalCents: -490, changeCents: -(sale.changeCents ?? 0),
+    isReversal: true, reversalReason: 'Falsch erfasst',
+  }
+  const storage = {
+    ...ledger(), operations,
+    listSales: vi.fn(async () => ({ sales: [sale], hasMore: false })),
+    reverse: vi.fn(async (requestId: string) => ({ ...reversal, requestId })),
+  }
+  const screen = mount(RegisterScreen, { props: { storage, saveSale: vi.fn() }, attachTo: document.body })
+  await flushPromises()
+
+  await screen.get('.history').trigger('click')
+  await flushPromises()
+  const storno = screen.get('[data-sale-id="1"] .storno-button')
+  expect(storno.attributes('disabled')).toBeDefined()
+  expect(screen.get('.dialog-body .notice--warning').text()).toContain('Schicht eröffnen')
+  await storno.trigger('click')
+  expect(screen.find('#storno-reason').exists()).toBe(false)
+  expect(storage.reverse).not.toHaveBeenCalled()
+  // Belegkopien bleiben auch ohne Schicht verfügbar.
+  expect(screen.get('[data-sale-id="1"] .receipt-copy-button').attributes('disabled')).toBeUndefined()
+
+  await screen.get('.dialog-actions .secondary-button').trigger('click')
+  await screen.get('.nav-button.operations').trigger('click')
+  await flushPromises()
+  await openShiftInDialog(screen)
+
+  await screen.get('.history').trigger('click')
+  await flushPromises()
+  expect(screen.find('.dialog-body .notice--warning').exists()).toBe(false)
+  expect(screen.get('[data-sale-id="1"] .storno-button').attributes('disabled')).toBeUndefined()
+  await screen.get('[data-sale-id="1"] .storno-button').trigger('click')
+  await screen.get('#storno-reason').setValue('Falsch erfasst')
+  await screen.get('.confirm-storno').trigger('click')
+  await flushPromises()
+  expect(storage.reverse).toHaveBeenCalledExactlyOnceWith(expect.any(String), { saleId: 1, reason: 'Falsch erfasst' })
+})
+
+it('markiert nur den Küchenbon aus dem Verlauf als Nachdruck, nicht den ersten nach dem Verkauf', async () => {
+  const saveSale = vi.fn(async (request: SaleRequest) => createSaleResult(request, 42))
+  const sale = {
+    ...bosna, ...createSaleResult(bosna, 42), createdAt: '2026-04-04T10:00:00Z',
+    business: { name: 'Stand Ost', address: 'Demo 1, Wien', registerId: 'DEMO' },
+    isReversal: false, isReversed: false, reversalReason: null, reversedBySaleId: null,
+  }
+  const storage = {
+    ...ledger(), getReceipt: vi.fn(async () => sale),
+    listSales: vi.fn(async () => ({ sales: [sale], hasMore: false })),
+    searchSales: vi.fn(async () => ({ sales: [sale], hasMore: false })),
+  }
+  const screen = mount(RegisterScreen, { props: { storage, saveSale }, global: { stubs: { teleport: true } } })
+  await screen.get('[aria-label^="Bosna hinzufügen"]').trigger('click')
+  await cash(screen)
+  await flushPromises()
+
+  const kitchen = screen.findAll('.receipt-tools button').find(button => button.text().includes('Küchenbon'))!
+  await kitchen.trigger('click')
+  await flushPromises()
+  expect(screen.get('.receipt-paper').attributes('data-mode')).toBe('kitchen')
+  expect(screen.find('.receipt-kitchen-reprint').exists()).toBe(false)
+  expect(screen.get('#receipt-dialog-title').text()).toBe('Küchenbon Nr. 42')
+  await screen.get('.receipt-icon-button').trigger('click')
+
+  await screen.get('.history').trigger('click')
+  await flushPromises()
+  await screen.get('[data-sale-id="42"] .receipt-kitchen-button').trigger('click')
+  await flushPromises()
+  expect(storage.getReceipt).toHaveBeenLastCalledWith(42)
+  expect(screen.get('.receipt-paper').attributes('data-mode')).toBe('kitchen-copy')
+  expect(screen.get('#receipt-dialog-title').text()).toBe('Küchenbon Nr. 42 – Nachdruck')
+  expect(screen.findAll('.receipt-kitchen-reprint')).toHaveLength(2)
+  await screen.get('.receipt-icon-button').trigger('click')
+
+  // Referenz aus Bericht und CSV wird auf die bestehende Nummernsuche abgebildet.
+  await screen.get('.search-number').setValue('V-42')
+  await screen.get('.history-search').trigger('submit')
+  await flushPromises()
+  expect(storage.searchSales).toHaveBeenLastCalledWith({ number: '42', date: '' }, undefined)
+  expect(saveSale).toHaveBeenCalledTimes(1)
 })

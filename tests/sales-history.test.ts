@@ -434,7 +434,7 @@ it('übernimmt Suchwerte aus Props und sucht nur nach Datum', async () => {
 
 it('weist ungültige Suchwerte ab, ohne zu suchen', async () => {
   const wrapper = mount(SalesHistory, { props: { sales: [makeSale()] } })
-  for (const value of ['abc', '-3', '0', '1.5']) {
+  for (const value of ['abc', '-3', '0', '1.5', 'V-', 'X-4', 'V-0', 'S-4a', 'VS-4']) {
     await wrapper.get('.search-number').setValue(value)
     await wrapper.get('form').trigger('submit')
     expect(wrapper.get('.search-error').text()).toContain('positive Zahl')
@@ -464,13 +464,13 @@ it('fordert Kopie, Küchenbon und Stornobeleg an, ohne zu buchen', async () => {
 
   expect(wrapper.get('[data-sale-id="7"]').find('.receipt-reversal-button').exists()).toBe(false)
   await wrapper.get('[aria-label="Kopie von Beleg Nr. 7 anzeigen"]').trigger('click')
-  await wrapper.get('[aria-label="Küchenbon zu Verkauf Nr. 7 anzeigen"]').trigger('click')
+  await wrapper.get('[aria-label="Küchenbon-Nachdruck zu Verkauf Nr. 7 anzeigen"]').trigger('click')
   await wrapper.get('[aria-label="Kopie von Stornobeleg Nr. 9 anzeigen"]').trigger('click')
   await wrapper.get('[aria-label="Kopie von Beleg Nr. 8 anzeigen"]').trigger('click')
 
   expect(wrapper.emitted('receipt')).toEqual([
     [{ saleId: 7, mode: 'copy' }],
-    [{ saleId: 7, mode: 'kitchen' }],
+    [{ saleId: 7, mode: 'kitchen-copy' }],
     [{ saleId: 9, mode: 'copy' }],
     [{ saleId: 8, mode: 'copy' }],
   ])
@@ -483,4 +483,39 @@ it('fordert Kopie, Küchenbon und Stornobeleg an, ohne zu buchen', async () => {
   await wrapper.get('form').trigger('submit')
   expect(wrapper.emitted('receipt')).toHaveLength(4)
   expect(wrapper.emitted('search')).toBeUndefined()
+})
+
+it('akzeptiert die Referenzen V- und S- aus Tagesbericht und CSV als Belegnummer', async () => {
+  const wrapper = mount(SalesHistory, { props: { sales: [makeSale()] } })
+  const cases: Array<[string, string]> = [
+    ['V-1', '1'],
+    [' s-4 ', '4'],
+    ['S - 13', '13'],
+    ['v-42', '42'],
+    ['Nr.7', '7'],
+    ['8', '8'],
+  ]
+  for (const [input] of cases) {
+    await wrapper.get('.search-number').setValue(input)
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.find('.search-error').exists()).toBe(false)
+  }
+  expect(wrapper.emitted('search')).toEqual(cases.map(([, number]) => [{ number, date: '' }]))
+  // Das Eingabefeld zeigt danach die normalisierte Nummer der bestehenden Suche.
+  expect((wrapper.get('.search-number').element as HTMLInputElement).value).toBe('8')
+
+  await wrapper.get('.search-number').setValue('S-4')
+  await wrapper.get('.search-date').setValue('2026-12-19')
+  await wrapper.get('form').trigger('submit')
+  expect(wrapper.emitted('search')?.at(-1)).toEqual([{ number: '4', date: '2026-12-19' }])
+  // Keine Zifferntastatur erzwingen, damit V- und S- eingegeben werden können.
+  expect(wrapper.get('.search-number').attributes('inputmode')).toBeUndefined()
+})
+
+it('fordert Küchenbons aus dem Verlauf immer als gekennzeichneten Nachdruck an', async () => {
+  const wrapper = mount(SalesHistory, { props: { sales: [makeSale()] } })
+  const button = wrapper.get('.receipt-kitchen-button')
+  expect(button.attributes('aria-label')).toBe('Küchenbon-Nachdruck zu Verkauf Nr. 7 anzeigen')
+  await button.trigger('click')
+  expect(wrapper.emitted('receipt')).toEqual([[{ saleId: 7, mode: 'kitchen-copy' }]])
 })

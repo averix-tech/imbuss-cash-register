@@ -3,11 +3,13 @@
 import argparse
 import json
 import os
+import re
 import signal
 import sqlite3
 import subprocess
 import tempfile
 import time
+import zlib
 from contextlib import closing, contextmanager, suppress
 from pathlib import Path
 
@@ -45,12 +47,12 @@ def xdo(*args):
 
 
 @contextmanager
-def launch(home, limited=False):
+def launch(home, limited=False, cwd=None):
     env = dict(os.environ, XDG_DATA_HOME=str(home), XDG_CONFIG_HOME=str(tmp / "config"),
                XDG_CACHE_HOME=str(tmp / "cache"))
     command = ["prlimit", "--fsize=1:1", BINARY] if limited else [BINARY]
     with (tmp / "app.log").open("wb") as log:
-        proc = subprocess.Popen(command, env=env, stdout=log, stderr=log, start_new_session=True)
+        proc = subprocess.Popen(command, env=env, stdout=log, stderr=log, start_new_session=True, cwd=cwd)
         APP.append(proc)
         try:
             yield proc
@@ -360,11 +362,103 @@ def open_shift(proc, home):
     xdo("mousemove", 200, 15)
 
 
+# Systemdruckdialog von GTK (WebKitGTK ruft ihn für window.print() auf).
+PRINT_DIALOG = "^(Print|Drucken)$"
+PRINT_ROW = bytes.fromhex("3584e4")
+
+
+def print_only_to_file():
+    """Beschränkt GTK in der isolierten Konfiguration auf das Datei-Backend.
+    Damit kann der Test keinen echten Drucker erreichen."""
+    settings = tmp / "config" / "gtk-3.0" / "settings.ini"
+    settings.parent.mkdir(parents=True, exist_ok=True)
+    settings.write_text("[Settings]\ngtk-print-backends=file\n")
+
+
+def print_dialog(proc, y):
+    """Tippt auf den Druckknopf des Belegdialogs und wartet auf den Systemdruckdialog.
+    Der Knopf ist bereits über button_y als aktiv und ruhend erkannt."""
+    quiet(proc)
+    click(743, y)
+    def found():
+        result = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", PRINT_DIALOG],
+                                capture_output=True, text=True, timeout=5)
+        return result.stdout.split()[0] if result.returncode == 0 and result.stdout.split() else None
+    wait_for(proc, found, "Systemdruckdialog erscheint nicht")
+    wid = found()
+    geometry = {k: int(v) for k, v in (line.split("=", 1) for line in xdo("getwindowgeometry", "--shell", wid).splitlines())}
+    quiet(proc)
+    return wid, geometry
+
+
+def print_dialog_closed(proc, wid):
+    def gone():
+        result = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", PRINT_DIALOG],
+                                capture_output=True, text=True, timeout=5)
+        return wid not in result.stdout.split()
+    wait_for(proc, gone, "Systemdruckdialog schließt nicht")
+
+
+def print_receipts(proc, home, items, before):
+    """Echter Druckpfad: Beleg-Druck abbrechen, Küchenbon in eine temporäre PDF drucken."""
+    output = tmp / "druck" / "output.pdf"
+    step("Druck: Systemdialog öffnen und abbrechen")
+    tap(111, 567, ready=True)
+    wid, g = print_dialog(proc, button_y(proc, 743, 490, 748))
+    click(g["X"] + g["WIDTH"] - 146, g["Y"] + g["HEIGHT"] - 30)
+    print_dialog_closed(proc, wid)
+    # Nach dem Abbruch bleibt der Beleg ohne Fehlermeldung bedienbar.
+    button_y(proc, 743, 490, 748)
+    rgb = quiet(proc)
+    assert not any(rgb[i:i+3] == PENDING for i in range(0, len(rgb), 3)), "Druckfehler nach Abbruch angezeigt"
+    assert not output.exists()
+    key("Escape")
+    step("Druck: Küchenbon als PDF ausgeben")
+    tap(252, 567, ready=True)
+    wid, g = print_dialog(proc, button_y(proc, 743, 490, 748))
+    row = (g["X"] + 83, g["Y"] + 86)
+    click(*row)
+    def selected(rgb):
+        # Die gewählte Zeile „Print to File“ wird im Dialog flächig markiert.
+        band = range(max(0, row[1] - 12), min(768, row[1] + 12))
+        return sum(rgb[(1024*y+x)*3:(1024*y+x)*3+3] == PRINT_ROW
+                   for y in band for x in range(g["X"], min(1024, g["X"] + g["WIDTH"]), 4)) > 300
+    wait_screen(proc, selected, "Ausgabe in Datei nicht wählbar")
+    click(g["X"] + g["WIDTH"] - 56, g["Y"] + g["HEIGHT"] - 30)
+    print_dialog_closed(proc, wid)
+    wait_for(proc, lambda: output.exists() and output.stat().st_size > 1000, "PDF-Ausgabe fehlt")
+    size = -1
+    def finished():
+        nonlocal size
+        current = output.stat().st_size
+        done = current == size and output.read_bytes().rstrip().endswith(b"%%EOF")
+        size = current
+        return done
+    wait_for(proc, finished, "PDF-Ausgabe wird nicht fertig")
+    pdf = output.read_bytes()
+    assert pdf.startswith(b"%PDF-"), pdf[:16]
+    pages = len(re.findall(rb"/Type\s*/Page[^s]", pdf))
+    assert pages == 1, f"{pages} Seiten statt einer Küchenbonseite"
+    def inflate(data):
+        try:
+            return zlib.decompressobj().decompress(data)
+        except zlib.error:
+            return b""
+    streams = [inflate(m.group(1)) for m in re.finditer(rb"/FlateDecode.*?stream\r?\n(.*?)endstream", pdf, re.S)]
+    assert any(re.search(rb"\bT[Jj]\b", stream) for stream in streams), "PDF enthält keinen Text"
+    button_y(proc, 743, 490, 748)
+    key("Escape")
+    assert snapshot(home, items) == before
+    print(f"Systemdruckdialog geprüft: Abbruch ohne Fehler, Küchenbon als PDF ({len(pdf)} Byte, 1 Seite), kein Drucker.")
+
+
 def double_tap():
     home = tmp / "normal"
     items = [("kaesekrainer", 2), ("bosna", 1), ("radler", 1)]
     step("Doppeltipp: Bestellung aufnehmen")
-    with launch(home) as proc:
+    print_only_to_file()
+    (tmp / "druck").mkdir(exist_ok=True)
+    with launch(home, cwd=tmp / "druck") as proc:
         main_window(proc)
         open_shift(proc, home)
         for i, (x, y) in enumerate([(480, 160), (690, 160), (905, 530), (137, 215)], 1):
@@ -385,6 +479,7 @@ def double_tap():
             button_y(proc, 743, 490, 748)
             key("Escape")
         assert snapshot(home, items) == before
+        print_receipts(proc, home, items, before)
     step("Doppeltipp: Neustart")
     with launch(home) as proc:
         main_window(proc)

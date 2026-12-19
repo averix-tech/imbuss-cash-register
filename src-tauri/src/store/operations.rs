@@ -146,6 +146,7 @@ pub struct CashMovement {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Shift {
+    pub tip_cents: i64,
     pub open_request_id: String,
     pub close_request_id: Option<String>,
     pub shift_id: i64,
@@ -184,6 +185,7 @@ pub struct ShiftsPage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct JournalEntry {
+    pub tip_cents: i64,
     pub entry_id: i64,
     pub created_at: String,
     pub kind: JournalKind,
@@ -254,6 +256,7 @@ pub struct VatTotal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReportReceipt {
+    pub tip_cents: i64,
     pub sale_id: i64,
     pub created_at: String,
     pub is_reversal: bool,
@@ -262,12 +265,26 @@ pub struct ReportReceipt {
     pub total_cents: i64,
     pub cash_cents: i64,
     pub card_cents: i64,
+    /// Bei Stornos mit Kartenanteil: Zeitpunkt der Terminalbestätigung,
+    /// solange offen `None` (auch wenn sie nach dem Berichtszeitraum liegt).
+    pub card_refund_confirmed_at: Option<String>,
+}
+
+/// Im Berichtszeitraum am Terminal bestätigte Kartenerstattung, auch zu
+/// einem Storno aus einem früheren Zeitraum. `amount_cents` ist positiv.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ConfirmedCardRefund {
+    pub sale_id: i64,
+    pub confirmed_at: String,
+    pub amount_cents: i64,
 }
 
 /// Tagesbericht für das UTC-Intervall `[from, to)`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DailyReport {
+    pub tip_cents: i64,
     pub shifts: Vec<Shift>,
     pub from: String,
     pub to: String,
@@ -286,6 +303,9 @@ pub struct DailyReport {
     pub card_refunds_confirmed_cents: i64,
     /// Kartenerstattungen der Stornos im Zeitraum, die noch offen sind (positiv).
     pub open_card_refund_cents: i64,
+    /// Einzelne im Zeitraum bestätigte Kartenerstattungen (Summe =
+    /// `card_refunds_confirmed_cents`).
+    pub confirmed_card_refunds: Vec<ConfirmedCardRefund>,
     pub journal: Vec<JournalEntry>,
 }
 
@@ -335,17 +355,27 @@ pub(super) fn journal_sale(
         .query_row(at_query, [sale_id], |r| r.get(0))
         .map_err(sql("Journalzeit konnte nicht gelesen werden"))?;
     let shift_id = open_shift_id(tx)?;
+    let tip_cents: i64 = if kind == JournalKind::CardRefund {
+        0
+    } else {
+        tx.query_row(
+            "SELECT COALESCE(SUM(tip_cents),0) FROM payments WHERE sale_id=?1",
+            [sale_id],
+            |r| r.get(0),
+        )
+        .map_err(sql("Trinkgeld konnte nicht gelesen werden"))?
+    };
     tx.execute(
         "INSERT INTO journal_entries \
-         (created_at, kind, shift_id, sale_id, movement_id, amount_cents, cash_cents, legacy) \
-         VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, 0)",
+         (created_at, kind, shift_id, sale_id, movement_id, amount_cents, cash_cents, legacy, tip_cents) \
+         VALUES (?1, ?2, ?3, ?4, NULL, ?5, ?6, 0, ?7)",
         params![
             created_at,
             kind.as_str(),
             shift_id,
             sale_id,
             amount_cents,
-            cash_cents
+            add(cash_cents,tip_cents)?, tip_cents
         ],
     )
     .map_err(sql("Journalzeile konnte nicht gespeichert werden"))?;
@@ -360,20 +390,122 @@ pub(crate) fn check_journal_complete(conn: &Connection) -> Result<(), String> {
              SELECT 1 FROM journal_entries j WHERE j.sale_id = s.id \
              AND j.kind = CASE WHEN s.is_reversal = 1 THEN 'reversal' ELSE 'sale' END))
              OR EXISTS(SELECT 1 FROM shifts s WHERE
-                 NOT EXISTS(SELECT 1 FROM journal_entries WHERE shift_id=s.id AND kind='shift_open')
+                 NOT EXISTS(SELECT 1 FROM journal_entries WHERE shift_id=s.id AND kind='shift_open' AND amount_cents=s.opening_cents AND cash_cents=0 AND created_at=s.opened_at)
                  OR (s.closed_at IS NOT NULL AND NOT EXISTS(
-                      SELECT 1 FROM journal_entries WHERE shift_id=s.id AND kind='shift_close')))
+                      SELECT 1 FROM journal_entries WHERE shift_id=s.id AND kind='shift_close' AND amount_cents=s.counted_cents AND cash_cents=0 AND created_at=s.closed_at)))
              OR EXISTS(SELECT 1 FROM cash_movements m WHERE NOT EXISTS(
                  SELECT 1 FROM journal_entries WHERE movement_id=m.id AND kind=m.kind
-                   AND shift_id=m.shift_id AND amount_cents=CASE WHEN m.kind='deposit' THEN m.amount_cents ELSE -m.amount_cents END))
+                   AND shift_id=m.shift_id AND cash_cents=amount_cents AND created_at=m.created_at AND amount_cents=CASE WHEN m.kind='deposit' THEN m.amount_cents ELSE -m.amount_cents END))
              OR EXISTS(SELECT 1 FROM payments p WHERE refund_status='confirmed' AND NOT EXISTS(
-                 SELECT 1 FROM journal_entries WHERE sale_id=p.sale_id AND kind='card_refund' AND amount_cents=p.amount_cents))",
+                 SELECT 1 FROM journal_entries WHERE sale_id=p.sale_id AND kind='card_refund' AND amount_cents=p.amount_cents AND cash_cents=0 AND created_at=strftime('%Y-%m-%dT%H:%M:%fZ',p.refund_confirmed_at)))",
             [],
             |r| r.get(0),
         )
         .map_err(sql("Buchungsjournal konnte nicht geprüft werden"))?;
     if missing {
         return Err("Das Buchungsjournal ist unvollständig.".into());
+    }
+    Ok(())
+}
+
+/// Gespeicherter Zeitpunkt im Journalformat (wie bei der Migration:
+/// SQLite-normalisiert, sonst unverändert).
+fn stored_instant(conn: &Connection, value: &str) -> Result<String, String> {
+    conn.query_row(
+        "SELECT COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', ?1), ?1)",
+        [value],
+        |r| r.get(0),
+    )
+    .map_err(sql("Zeitpunkt konnte nicht gelesen werden"))
+}
+
+/// Werteabgleich des gesamten Bestands für Sicherungen (nur lesend):
+/// Beträge, Zeitpunkte, Baranteile und Zuordnung jeder Schicht-, Bewegungs-,
+/// Beleg- und Kartenerstattungszeile sowie gespeicherter Sollbestände.
+fn check_journal_values(conn: &Connection) -> Result<(), String> {
+    check_journal_complete(conn)?;
+    const AT: &str = "COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', {}), {})";
+    let sale_at = AT.replace("{}", "s.created_at");
+    let refund_at = AT.replace("{}", "p.refund_confirmed_at");
+    let inconsistent: bool = conn
+        .query_row(
+            &format!(
+                "SELECT
+                 EXISTS(SELECT 1 FROM shifts s WHERE NOT EXISTS(SELECT 1 FROM journal_entries j
+                     WHERE j.kind = 'shift_open' AND j.shift_id = s.id AND j.amount_cents = s.opening_cents
+                       AND j.cash_cents = 0 AND j.created_at = s.opened_at))
+                 OR EXISTS(SELECT 1 FROM shifts s WHERE (s.closed_at IS NULL) <> (s.open_slot IS 1)
+                     OR (s.closed_at IS NULL AND EXISTS(SELECT 1 FROM journal_entries j
+                           WHERE j.kind = 'shift_close' AND j.shift_id = s.id))
+                     OR (s.closed_at IS NOT NULL AND NOT EXISTS(SELECT 1 FROM journal_entries j
+                           WHERE j.kind = 'shift_close' AND j.shift_id = s.id
+                             AND j.amount_cents = s.counted_cents AND j.cash_cents = 0
+                             AND j.created_at = s.closed_at)))
+                 OR EXISTS(SELECT 1 FROM shifts s WHERE s.closed_at IS NOT NULL
+                     AND (s.expected_cents IS NOT s.opening_cents + (SELECT COALESCE(SUM(j.cash_cents), 0)
+                             FROM journal_entries j WHERE j.shift_id = s.id
+                               AND j.kind NOT IN ('shift_open', 'shift_close'))
+                          OR s.difference_cents IS NOT s.counted_cents - s.expected_cents))
+                 OR EXISTS(SELECT 1 FROM journal_entries j WHERE j.shift_id IS NOT NULL AND (
+                     NOT EXISTS(SELECT 1 FROM shifts s WHERE s.id = j.shift_id)
+                     OR j.id < (SELECT o.id FROM journal_entries o
+                                WHERE o.kind = 'shift_open' AND o.shift_id = j.shift_id)
+                     OR j.id > (SELECT c.id FROM journal_entries c
+                                WHERE c.kind = 'shift_close' AND c.shift_id = j.shift_id)))
+                 OR EXISTS(SELECT 1 FROM cash_movements m WHERE NOT EXISTS(SELECT 1 FROM journal_entries j
+                     WHERE j.movement_id = m.id AND j.kind = m.kind AND j.shift_id = m.shift_id
+                       AND j.created_at = m.created_at AND j.cash_cents = j.amount_cents
+                       AND j.amount_cents = CASE WHEN m.kind = 'deposit' THEN m.amount_cents
+                                                 ELSE -m.amount_cents END))
+                 OR EXISTS(SELECT 1 FROM journal_entries j WHERE j.kind IN ('deposit', 'withdrawal')
+                     AND NOT EXISTS(SELECT 1 FROM cash_movements m WHERE m.id = j.movement_id))
+                 OR EXISTS(SELECT 1 FROM sales s WHERE NOT EXISTS(SELECT 1 FROM journal_entries j
+                     WHERE j.sale_id = s.id
+                       AND j.kind = CASE WHEN s.is_reversal = 1 THEN 'reversal' ELSE 'sale' END
+                       AND j.amount_cents = s.total_cents AND j.created_at = {sale_at}
+                       AND j.tip_cents = (SELECT COALESCE(SUM(tip_cents),0) FROM payments WHERE sale_id=s.id)
+                       AND j.cash_cents = j.tip_cents + (SELECT COALESCE(SUM(p.amount_cents), 0) FROM payments p
+                                           WHERE p.sale_id = s.id AND p.method = 'cash')))
+                 OR EXISTS(SELECT 1 FROM journal_entries j WHERE j.kind IN ('sale', 'reversal')
+                     AND NOT EXISTS(SELECT 1 FROM sales s WHERE s.id = j.sale_id
+                       AND s.is_reversal = (j.kind = 'reversal')))
+                 OR EXISTS(SELECT 1 FROM payments p WHERE p.refund_status = 'confirmed'
+                     AND NOT EXISTS(SELECT 1 FROM journal_entries j WHERE j.kind = 'card_refund'
+                       AND j.sale_id = p.sale_id AND j.amount_cents = p.amount_cents
+                       AND j.cash_cents = 0 AND j.created_at = {refund_at}))
+                 OR EXISTS(SELECT 1 FROM journal_entries j WHERE j.kind = 'card_refund'
+                     AND NOT EXISTS(SELECT 1 FROM payments p JOIN sales s ON s.id = p.sale_id
+                       WHERE p.sale_id = j.sale_id AND s.is_reversal = 1 AND p.method = 'card'
+                         AND p.refund_status = 'confirmed'))"
+            ),
+            [],
+            |r| r.get(0),
+        )
+        .map_err(sql("Buchungsjournal konnte nicht geprüft werden"))?;
+    if inconsistent {
+        return Err(INCONSISTENT.into());
+    }
+    // Jeder Beleg wird wie beim Nachdruck vollständig nachgerechnet.
+    for entry in load_journal(conn, "kind IN ('sale', 'reversal')", &[])? {
+        verify_with_journal(conn, &entry)?;
+    }
+    check_movements(
+        &load_journal(conn, "movement_id IS NOT NULL", &[])?,
+        &load_movements(conn, "1 = 1", &[])?,
+    )?;
+    let rows = {
+        let mut stmt = conn
+            .prepare(&format!("SELECT {SHIFT_COLUMNS} FROM shifts ORDER BY id"))
+            .map_err(sql("Schichten konnten nicht gelesen werden"))?;
+        let rows = stmt
+            .query_map([], shift_from_row)
+            .map_err(sql("Schichten konnten nicht gelesen werden"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql("Schichten konnten nicht gelesen werden"))?;
+        rows
+    };
+    for row in rows {
+        summarize_shift(conn, row, false)?;
     }
     Ok(())
 }
@@ -392,6 +524,7 @@ fn journal_from_row(row: &rusqlite::Row<'_>) -> rusqlite::Result<(JournalEntry, 
             cash_cents: row.get(7)?,
             revenue_cents: 0,
             legacy: row.get::<_, i64>(8)? != 0,
+            tip_cents: row.get(9)?,
         },
         kind,
     ))
@@ -405,7 +538,7 @@ fn load_journal(
     let mut stmt = conn
         .prepare(&format!(
             "SELECT id, created_at, kind, shift_id, sale_id, movement_id, amount_cents, \
-             cash_cents, legacy FROM journal_entries WHERE {filter} ORDER BY id ASC"
+             cash_cents, legacy, tip_cents FROM journal_entries WHERE {filter} ORDER BY id ASC"
         ))
         .map_err(sql("Buchungsjournal konnte nicht gelesen werden"))?;
     let rows = stmt
@@ -489,6 +622,11 @@ pub(super) fn check_record(
     mut sale: VerifiedSale,
 ) -> Result<VerifiedSale, String> {
     let (cash, _) = verified_split(&sale)?;
+    let tip = sale
+        .payments
+        .iter()
+        .find(|p| p.method == PaymentMethod::Cash)
+        .map_or(0, |p| p.tip_cents);
     let kind = if sale.header.is_reversal {
         "reversal"
     } else {
@@ -501,12 +639,12 @@ pub(super) fn check_record(
     let at = conn.query_row(
         "SELECT j.created_at FROM journal_entries j
          LEFT JOIN journal_entries refund ON refund.sale_id = j.sale_id AND refund.kind = 'card_refund'
-         WHERE j.kind = ?1 AND j.sale_id = ?2 AND j.amount_cents = ?3 AND j.cash_cents = ?4
+         WHERE j.kind = ?1 AND j.sale_id = ?2 AND j.amount_cents = ?3 AND j.cash_cents = ?4 AND j.tip_cents = ?8
            AND j.created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?5)
            AND refund.amount_cents IS ?6
            AND refund.created_at IS strftime('%Y-%m-%dT%H:%M:%fZ', ?7)",
-        params![kind, sale.header.id, sale.header.total_cents, cash, sale.header.created_at,
-            confirmed.map(|p| p.amount_cents), confirmed.and_then(|p| p.refund_confirmed_at.as_deref())],
+        params![kind, sale.header.id, sale.header.total_cents, add(cash,tip)?, sale.header.created_at,
+            confirmed.map(|p| p.amount_cents), confirmed.and_then(|p| p.refund_confirmed_at.as_deref()), tip],
         |r| r.get(0),
     ).optional().map_err(sql("Beleg konnte nicht mit dem Journal abgeglichen werden"))?;
     sale.header.created_at = at.ok_or(INCONSISTENT)?;
@@ -552,10 +690,31 @@ fn verify_with_journal(
         _ => return Err(INCONSISTENT.into()),
     };
     let (cash, card) = verified_split(&verified)?;
-    if entry.amount_cents != verified.header.total_cents || entry.cash_cents != cash {
+    if entry.amount_cents != verified.header.total_cents
+        || entry.cash_cents != add(cash, entry.tip_cents)?
+    {
         return Err(INCONSISTENT.into());
     }
     Ok((verified, cash, card))
+}
+
+/// Offene Kartenerstattungen eines Stornos ohne Vollprüfung (Anzahl, positiver
+/// Betrag). Eine bestätigte Erstattung zählt nicht mehr, auch nicht in einer
+/// bereits abgeschlossenen Schicht.
+fn open_card_refunds(conn: &Connection, entry: &JournalEntry) -> Result<(i64, i64), String> {
+    let sale_id = entry.sale_id.ok_or(INCONSISTENT)?;
+    let (count, cents): (i64, i64) = conn
+        .query_row(
+            "SELECT COUNT(*), COALESCE(-SUM(amount_cents), 0) FROM payments \
+             WHERE sale_id = ?1 AND method = 'card' AND refund_status <> ?2",
+            params![sale_id, REFUND_CONFIRMED],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(sql("Kartenerstattungen konnten nicht gelesen werden"))?;
+    if !(0..=MAX_TOTAL_CENTS).contains(&cents) {
+        return Err(INCONSISTENT.into());
+    }
+    Ok((count, cents))
 }
 
 struct ShiftRow {
@@ -609,6 +768,7 @@ fn summarize_shift(conn: &Connection, row: ShiftRow, verify: bool) -> Result<Shi
     let entries = load_journal(conn, "shift_id = ?1", &[&row.id])?;
     let movements = load_movements(conn, "shift_id = ?1", &[&row.id])?;
     let mut shift = Shift {
+        tip_cents: 0,
         open_request_id: row.open_request_id,
         close_request_id: row.close_request_id.clone(),
         shift_id: row.id,
@@ -638,6 +798,8 @@ fn summarize_shift(conn: &Connection, row: ShiftRow, verify: bool) -> Result<Shi
     for entry in &entries {
         match entry.kind {
             JournalKind::Sale | JournalKind::Reversal => {
+                shift.tip_cents = add(shift.tip_cents, entry.tip_cents)?;
+                let revenue_cash = sub(entry.cash_cents, entry.tip_cents)?;
                 let card = if verify {
                     let (verified, _, card) = verify_with_journal(conn, entry)?;
                     if entry.kind == JournalKind::Reversal {
@@ -653,17 +815,22 @@ fn summarize_shift(conn: &Connection, row: ShiftRow, verify: bool) -> Result<Shi
                     }
                     card
                 } else {
-                    sub(entry.amount_cents, entry.cash_cents)?
+                    if entry.kind == JournalKind::Reversal {
+                        let (count, cents) = open_card_refunds(conn, entry)?;
+                        shift.open_card_refund_count += count;
+                        shift.open_card_refund_cents = add(shift.open_card_refund_cents, cents)?;
+                    }
+                    sub(entry.amount_cents, revenue_cash)?
                 };
                 shift.card_cents = add(shift.card_cents, card)?;
                 if entry.kind == JournalKind::Sale {
                     shift.sale_count += 1;
                     shift.sales_cents = add(shift.sales_cents, entry.amount_cents)?;
-                    shift.cash_sales_cents = add(shift.cash_sales_cents, entry.cash_cents)?;
+                    shift.cash_sales_cents = add(shift.cash_sales_cents, revenue_cash)?;
                 } else {
                     shift.reversal_count += 1;
                     shift.reversals_cents = add(shift.reversals_cents, entry.amount_cents)?;
-                    shift.cash_refunds_cents = add(shift.cash_refunds_cents, entry.cash_cents)?;
+                    shift.cash_refunds_cents = add(shift.cash_refunds_cents, revenue_cash)?;
                 }
             }
             JournalKind::Deposit => {
@@ -699,7 +866,10 @@ fn summarize_shift(conn: &Connection, row: ShiftRow, verify: bool) -> Result<Shi
             add(shift.opening_cents, shift.deposits_cents)?,
             shift.withdrawals_cents,
         )?,
-        add(shift.cash_sales_cents, shift.cash_refunds_cents)?,
+        add(
+            add(shift.cash_sales_cents, shift.cash_refunds_cents)?,
+            shift.tip_cents,
+        )?,
     )?;
     if !shift.is_open {
         let counted = shift.counted_cents.ok_or(INCONSISTENT)?;
@@ -725,7 +895,7 @@ pub(super) fn ensure_request_unused(conn: &Connection, request_id: &str) -> Resu
         )
         .map_err(sql("Buchungs-ID konnte nicht geprüft werden"))?;
     if used {
-        return Err("Diese Buchungs-ID gehört zu einem anderen Vorgang.".into());
+        return Err(REUSED_REQUEST.into());
     }
     Ok(())
 }
@@ -752,6 +922,104 @@ fn journal_shift_event(
     )
     .map_err(sql("Journalzeile konnte nicht gespeichert werden"))?;
     Ok(())
+}
+
+fn check_business(business: &ReceiptBusiness) -> Result<ReceiptBusiness, String> {
+    validate_visible_text(&business.name, 80, "Betriebsname")?;
+    validate_visible_text(&business.address, 160, "Anschrift")?;
+    validate_visible_text(&business.register_id, 30, "Kassennummer")?;
+    Ok(ReceiptBusiness {
+        name: business.name.trim().to_owned(),
+        address: business.address.trim().to_owned(),
+        register_id: business.register_id.trim().to_owned(),
+    })
+}
+
+const REUSED_REQUEST: &str = "Diese Buchungs-ID gehört zu einem anderen Vorgang.";
+
+fn check_open_request(request: &OpenShiftRequest) -> Result<(), String> {
+    validate_request_id(&request.request_id)?;
+    check_amount(request.opening_cents, "Anfangsbestand", true)
+}
+
+fn check_movement_request(request: &CashMovementRequest) -> Result<&str, String> {
+    validate_request_id(&request.request_id)?;
+    check_amount(request.amount_cents, "Betrag", false)?;
+    let reason = request.reason.trim();
+    validate_visible_text(reason, MAX_REASON_LEN, "Begründung")?;
+    Ok(reason)
+}
+
+fn check_close_request(request: &CloseShiftRequest) -> Result<&str, String> {
+    validate_request_id(&request.request_id)?;
+    check_amount(request.counted_cents, "Istbestand", true)?;
+    let note = request.note.trim();
+    validate_note(note, MAX_CLOSE_NOTE_LEN, "Notiz")?;
+    if request.shift_id <= 0 {
+        return Err("Ungültige Schicht.".into());
+    }
+    Ok(note)
+}
+
+/// Bereits eröffnete Schicht zur gleichen ID. Ein abweichender Betrag ist ein
+/// anderer Vorgang.
+fn replay_open(conn: &Connection, request: &OpenShiftRequest) -> Result<Option<Shift>, String> {
+    let row = conn
+        .query_row(
+            &format!("SELECT {SHIFT_COLUMNS} FROM shifts WHERE open_request_id = ?1"),
+            [&request.request_id],
+            shift_from_row,
+        )
+        .optional()
+        .map_err(sql("Schicht konnte nicht gelesen werden"))?;
+    let Some(row) = row else { return Ok(None) };
+    if row.opening_cents != request.opening_cents {
+        return Err(REUSED_REQUEST.into());
+    }
+    summarize_shift(conn, row, true).map(Some)
+}
+
+fn replay_movement(
+    conn: &Connection,
+    request: &CashMovementRequest,
+    reason: &str,
+) -> Result<Option<Shift>, String> {
+    let found = load_movements(conn, "request_id = ?1", &[&request.request_id])?;
+    let Some(movement) = found.into_iter().next() else {
+        return Ok(None);
+    };
+    if movement.shift_id != request.shift_id
+        || movement.kind != request.kind
+        || movement.amount_cents != request.amount_cents
+        || movement.reason != reason
+    {
+        return Err(REUSED_REQUEST.into());
+    }
+    let row = load_shift_row(conn, movement.shift_id)?.ok_or(INCONSISTENT)?;
+    summarize_shift(conn, row, true).map(Some)
+}
+
+fn replay_close(
+    conn: &Connection,
+    request: &CloseShiftRequest,
+    note: &str,
+) -> Result<Option<Shift>, String> {
+    let row = conn
+        .query_row(
+            &format!("SELECT {SHIFT_COLUMNS} FROM shifts WHERE close_request_id = ?1"),
+            [&request.request_id],
+            shift_from_row,
+        )
+        .optional()
+        .map_err(sql("Schicht konnte nicht gelesen werden"))?;
+    let Some(row) = row else { return Ok(None) };
+    if row.id != request.shift_id
+        || row.counted_cents != Some(request.counted_cents)
+        || row.close_note != note
+    {
+        return Err(REUSED_REQUEST.into());
+    }
+    summarize_shift(conn, row, true).map(Some)
 }
 
 // ---------------------------------------------------------------------------
@@ -847,6 +1115,23 @@ pub fn vienna_day_bounds(date: &str) -> Result<(String, String), String> {
     Ok((format_utc(start(day)), format_utc(start(day + 1))))
 }
 
+/// Wiener Kalendertag `YYYY-MM-DD` eines UTC-Zeitpunkts.
+fn vienna_date(instant: &str) -> Result<String, String> {
+    let at = normalize_instant(instant)?;
+    let day = parse_date(&at[..10])?;
+    // Wien liegt UTC voraus: der Ortstag ist der UTC-Tag oder der folgende.
+    for candidate in [day + 1, day] {
+        let (y, m, d) = civil_from_days(candidate);
+        let date = format!("{y:04}-{m:02}-{d:02}");
+        if let Ok((from, to)) = vienna_day_bounds(&date) {
+            if from <= at && at < to {
+                return Ok(date);
+            }
+        }
+    }
+    Err("Ungültiger Zeitpunkt.".into())
+}
+
 /// Normalisiert einen UTC-Zeitpunkt `YYYY-MM-DDTHH:MM:SS[.fff]Z` auf das
 /// gespeicherte Format mit Millisekunden.
 fn normalize_instant(value: &str) -> Result<String, String> {
@@ -915,23 +1200,127 @@ pub(super) fn receipt_business(conn: &Connection, sale_id: i64) -> Result<Receip
     })).map_err(sql("Belegkopf konnte nicht gelesen werden"))
 }
 
+fn pending_movement(conn: &Connection) -> Result<Option<CashMovementRequest>, String> {
+    let row: Option<(String, String)> = conn
+        .query_row(
+            "SELECT request_id, payload FROM pending_movement WHERE slot=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(sql("Offene Bewegung konnte nicht gelesen werden"))?;
+    row.map(|(id, json)| {
+        let request: CashMovementRequest = serde_json::from_str(&json).map_err(|_| INCONSISTENT)?;
+        check_movement_request(&request)?;
+        if id != request.request_id || open_shift_id(conn)? != Some(request.shift_id) {
+            return Err(INCONSISTENT.into());
+        }
+        Ok(request)
+    })
+    .transpose()
+}
+
 impl Store {
+    pub fn pending_movement(&self) -> Result<Option<CashMovementRequest>, String> {
+        pending_movement(&*self.lock()?)
+    }
+
+    pub fn prepare_movement(&self, request: &CashMovementRequest) -> Result<(), String> {
+        check_movement_request(request)?;
+        self.write_once(
+            |tx| match pending_movement(tx)? {
+                Some(existing) if existing == *request => Ok(Some(())),
+                Some(_) => Err("Bitte zuerst die letzte Kassenbewegung abgleichen.".into()),
+                None => Ok(None),
+            },
+            |tx| {
+                ensure_request_unused(tx, &request.request_id)?;
+                if open_shift_id(tx)? != Some(request.shift_id) {
+                    return Err(NO_OPEN_SHIFT.into());
+                }
+                let payload = serde_json::to_string(request).map_err(|_| INCONSISTENT)?;
+                tx.execute(
+                    "INSERT INTO pending_movement VALUES (1,?1,?2)",
+                    params![request.request_id, payload],
+                )
+                .map_err(sql("Bewegung konnte nicht vorgemerkt werden"))?;
+                Ok(())
+            },
+        )
+    }
+
+    pub fn acknowledge_movement(&self, id: &str, booked: bool) -> Result<(), String> {
+        self.write_once(
+            |tx| Ok(pending_movement(tx)?.is_none().then_some(())),
+            |tx| {
+                let request = pending_movement(tx)?.ok_or(INCONSISTENT)?;
+                if request.request_id != id
+                    || replay_movement(tx, &request, request.reason.trim())?.is_some() != booked
+                {
+                    return Err(
+                        "Status der Bewegung hat sich geändert. Bitte erneut prüfen.".into(),
+                    );
+                }
+                tx.execute("DELETE FROM pending_movement WHERE slot=1", [])
+                    .map_err(sql("Abgleich fehlgeschlagen"))?;
+                Ok(())
+            },
+        )
+    }
+
+    /// Prüft eine Sicherungskopie der Verkaufsdatei ausschließlich lesend
+    /// gegen ihr Buchungsjournal. Ein widersprüchlicher Bestand schlägt fehl.
+    pub(crate) fn verify_journal(conn: &Connection) -> Result<(), String> {
+        pending_movement(conn)?;
+        check_journal_values(conn)
+    }
+
+    /// Wiener Kalendertage mit mindestens einer Journalzeile, aufsteigend.
+    pub fn booking_days(&self) -> Result<Vec<String>, String> {
+        let conn = self.lock()?;
+        let mut stmt = conn
+            .prepare("SELECT DISTINCT substr(created_at, 1, 13) FROM journal_entries ORDER BY 1")
+            .map_err(sql("Buchungstage konnten nicht gelesen werden"))?;
+        let hours = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .map_err(sql("Buchungstage konnten nicht gelesen werden"))?
+            .collect::<Result<Vec<_>, _>>()
+            .map_err(sql("Buchungstage konnten nicht gelesen werden"))?;
+        let mut days = std::collections::BTreeSet::new();
+        // Wiener Ortszeit weicht immer um ganze Stunden von UTC ab.
+        for hour in hours {
+            days.insert(vienna_date(&format!("{hour}:00:00Z"))?);
+        }
+        Ok(days.into_iter().collect())
+    }
+
     pub fn business(&self) -> Result<ReceiptBusiness, String> {
         let conn = self.lock()?;
         receipt_business(&conn, i64::MAX)
     }
 
+    /// Speichert den Belegkopf ab der nächsten Belegnummer. Ein unveränderter
+    /// Kopf (auch als Wiederholung) schreibt nichts und erhöht keinen Datenstand.
     pub fn save_business(&self, business: &ReceiptBusiness) -> Result<(), String> {
-        validate_visible_text(&business.name, 80, "Betriebsname")?;
-        validate_visible_text(&business.address, 160, "Anschrift")?;
-        validate_visible_text(&business.register_id, 30, "Kassennummer")?;
-        self.write(|tx| {
-            tx.execute("INSERT INTO receipt_profiles VALUES ((SELECT COALESCE(MAX(id),0)+1 FROM sales),?1,?2,?3)
-                ON CONFLICT(first_sale_id) DO UPDATE SET name=excluded.name,address=excluded.address,register_id=excluded.register_id",
-                params![business.name.trim(),business.address.trim(),business.register_id.trim()])
+        let business = check_business(business)?;
+        self.write_once(
+            |tx| Ok((receipt_business(tx, i64::MAX)? == business).then_some(())),
+            |tx| {
+                tx.execute(
+                    "INSERT INTO receipt_profiles VALUES ((SELECT COALESCE(MAX(id),0)+1 FROM sales),?1,?2,?3)
+                     ON CONFLICT(first_sale_id) DO UPDATE SET name=excluded.name,address=excluded.address,register_id=excluded.register_id",
+                    params![business.name, business.address, business.register_id],
+                )
                 .map_err(sql("Belegkopf konnte nicht gespeichert werden"))?;
-            Ok(())
-        })
+                Ok(())
+            },
+        )
+    }
+
+    /// `true`, wenn der geltende Belegkopf bereits dem angegebenen entspricht.
+    pub fn replayed_business(&self, business: &ReceiptBusiness) -> Result<bool, String> {
+        let business = check_business(business)?;
+        Ok(receipt_business(&*self.lock()?, i64::MAX)? == business)
     }
 
     fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
@@ -941,14 +1330,23 @@ impl Store {
     }
 
     /// Schreibt in einer Transaktion mit Generationswechsel. Eine inzwischen
-    /// neuere Schemaversion wird nie beschrieben.
-    fn write<T>(&self, action: impl FnOnce(&Connection) -> Result<T, String>) -> Result<T, String> {
+    /// neuere Schemaversion wird nie beschrieben. Zuerst wird innerhalb
+    /// derselben Immediate-Transaktion eine bereits gebuchte Wiederholung
+    /// erkannt und ohne Änderung und ohne neuen Datenstand zurückgegeben.
+    fn write_once<T>(
+        &self,
+        replay: impl FnOnce(&Connection) -> Result<Option<T>, String>,
+        action: impl FnOnce(&Connection) -> Result<T, String>,
+    ) -> Result<T, String> {
         let mut conn = self.lock()?;
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("Transaktion konnte nicht gestartet werden: {e}"))?;
         if ensure_known_schema(&tx)? != SCHEMA_VERSION {
             return Err(NEWER_SCHEMA.into());
+        }
+        if let Some(value) = replay(&tx)? {
+            return Ok(value);
         }
         let value = action(&tx)?;
         bump_generation(&tx)?;
@@ -1002,212 +1400,171 @@ impl Store {
         Ok(ShiftsPage { shifts, has_more })
     }
 
-    /// Eröffnet eine Schicht. Es ist höchstens eine Schicht offen.
+    /// Wiederholung einer bereits gebuchten Eröffnung (gleiche ID, gleicher
+    /// Betrag) ohne Schreibzugriff, sonst `None`. Prüft die Eingabe vorab.
+    pub fn replayed_open_shift(&self, request: &OpenShiftRequest) -> Result<Option<Shift>, String> {
+        check_open_request(request)?;
+        replay_open(&*self.lock()?, request)
+    }
+
+    /// Wiederholung einer bereits gebuchten Bewegung ohne Schreibzugriff.
+    pub fn replayed_cash_movement(
+        &self,
+        request: &CashMovementRequest,
+    ) -> Result<Option<Shift>, String> {
+        let reason = check_movement_request(request)?;
+        replay_movement(&*self.lock()?, request, reason)
+    }
+
+    /// Wiederholung eines bereits gebuchten Abschlusses ohne Schreibzugriff.
+    pub fn replayed_close_shift(
+        &self,
+        request: &CloseShiftRequest,
+    ) -> Result<Option<Shift>, String> {
+        let note = check_close_request(request)?;
+        replay_close(&*self.lock()?, request, note)
+    }
+
+    /// Eröffnet eine Schicht. Es ist höchstens eine Schicht offen. Eine
+    /// Wiederholung wird in derselben Schreibtransaktion erkannt und erhöht
+    /// den Datenstand nicht.
     pub fn open_shift(&self, request: &OpenShiftRequest) -> Result<Shift, String> {
-        validate_request_id(&request.request_id)?;
-        check_amount(request.opening_cents, "Anfangsbestand", true)?;
-        let existing = {
-            let conn = self.lock()?;
-            conn.query_row(
-                &format!("SELECT {SHIFT_COLUMNS} FROM shifts WHERE open_request_id = ?1"),
-                [&request.request_id],
-                shift_from_row,
-            )
-            .optional()
-            .map_err(sql("Schicht konnte nicht gelesen werden"))?
-            .map(|row| {
-                if row.opening_cents != request.opening_cents {
-                    return Err("Diese Buchungs-ID gehört zu einem anderen Vorgang.".to_string());
+        check_open_request(request)?;
+        self.write_once(
+            |tx| replay_open(tx, request),
+            |tx| {
+                ensure_request_unused(tx, &request.request_id)?;
+                if open_shift_id(tx)?.is_some() {
+                    return Err("Es ist bereits eine Schicht offen.".into());
                 }
-                summarize_shift(&conn, row, true)
-            })
-        };
-        if let Some(shift) = existing {
-            return shift;
-        }
-        let shift_id = self.write(|tx| {
-            ensure_request_unused(tx, &request.request_id)?;
-            if open_shift_id(tx)?.is_some() {
-                return Err("Es ist bereits eine Schicht offen.".into());
-            }
-            let opened_at: String = tx
-                .query_row(&format!("SELECT {NOW}"), [], |r| r.get(0))
-                .map_err(sql("Zeitpunkt konnte nicht bestimmt werden"))?;
-            tx.execute(
-                "INSERT INTO shifts (open_request_id, opened_at, opening_cents, open_slot) \
-                 VALUES (?1, ?2, ?3, 1)",
-                params![request.request_id, opened_at, request.opening_cents],
-            )
-            .map_err(sql("Schicht konnte nicht eröffnet werden"))?;
-            let shift_id = tx.last_insert_rowid();
-            journal_shift_event(
-                tx,
-                JournalKind::ShiftOpen,
-                shift_id,
-                request.opening_cents,
-                &opened_at,
-            )?;
-            Ok(shift_id)
-        })?;
-        let conn = self.lock()?;
-        let row = load_shift_row(&conn, shift_id)?.ok_or(INCONSISTENT)?;
-        summarize_shift(&conn, row, true)
+                let opened_at: String = tx
+                    .query_row(&format!("SELECT {NOW}"), [], |r| r.get(0))
+                    .map_err(sql("Zeitpunkt konnte nicht bestimmt werden"))?;
+                tx.execute(
+                    "INSERT INTO shifts (open_request_id, opened_at, opening_cents, open_slot) \
+                     VALUES (?1, ?2, ?3, 1)",
+                    params![request.request_id, opened_at, request.opening_cents],
+                )
+                .map_err(sql("Schicht konnte nicht eröffnet werden"))?;
+                let shift_id = tx.last_insert_rowid();
+                journal_shift_event(
+                    tx,
+                    JournalKind::ShiftOpen,
+                    shift_id,
+                    request.opening_cents,
+                    &opened_at,
+                )?;
+                let row = load_shift_row(tx, shift_id)?.ok_or(INCONSISTENT)?;
+                summarize_shift(tx, row, true)
+            },
+        )
     }
 
     /// Bucht eine begründete Einlage oder Entnahme in der offenen Schicht.
     /// Eine Entnahme darf den Sollbestand nicht unterschreiten. Liefert die
     /// Schicht der Bewegung (auch bei Wiederholung nach Schichtabschluss).
     pub fn cash_movement(&self, request: &CashMovementRequest) -> Result<Shift, String> {
-        validate_request_id(&request.request_id)?;
-        check_amount(request.amount_cents, "Betrag", false)?;
-        let reason = request.reason.trim();
-        validate_visible_text(reason, MAX_REASON_LEN, "Begründung")?;
-        let existing = {
-            let conn = self.lock()?;
-            let found = load_movements(&conn, "request_id = ?1", &[&request.request_id])?;
-            match found.into_iter().next() {
-                Some(movement) => {
-                    if movement.shift_id != request.shift_id
-                        || movement.kind != request.kind
-                        || movement.amount_cents != request.amount_cents
-                        || movement.reason != reason
-                    {
-                        return Err("Diese Buchungs-ID gehört zu einem anderen Vorgang.".into());
+        let reason = check_movement_request(request)?;
+        self.write_once(
+            |tx| replay_movement(tx, request, reason),
+            |tx| {
+                ensure_request_unused(tx, &request.request_id)?;
+                let shift_id = open_shift_id(tx)?.ok_or(NO_OPEN_SHIFT)?;
+                if shift_id != request.shift_id {
+                    return Err("Die Schicht hat gewechselt. Bitte Kassenstand prüfen.".into());
+                }
+                let row = load_shift_row(tx, shift_id)?.ok_or(INCONSISTENT)?;
+                let current = summarize_shift(tx, row, true)?;
+                if request.kind == CashMovementKind::Deposit {
+                    add(current.deposits_cents, request.amount_cents)?;
+                    add(current.expected_cents, request.amount_cents)?;
+                } else if request.amount_cents > current.expected_cents {
+                    return Err("Die Entnahme übersteigt den erwarteten Kassenbestand.".to_string());
+                }
+                let created_at: String = tx
+                    .query_row(&format!("SELECT {NOW}"), [], |r| r.get(0))
+                    .map_err(sql("Zeitpunkt konnte nicht bestimmt werden"))?;
+                tx.execute(
+                    "INSERT INTO cash_movements (request_id, shift_id, created_at, kind, amount_cents, reason) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    params![
+                        request.request_id,
+                        shift_id,
+                        created_at,
+                        request.kind.as_str(),
+                        request.amount_cents,
+                        reason
+                    ],
+                )
+                .map_err(sql("Kassenbewegung konnte nicht gespeichert werden"))?;
+                let movement_id = tx.last_insert_rowid();
+                let (kind, signed) = match request.kind {
+                    CashMovementKind::Deposit => (JournalKind::Deposit, request.amount_cents),
+                    CashMovementKind::Withdrawal => {
+                        (JournalKind::Withdrawal, -request.amount_cents)
                     }
-                    let row = load_shift_row(&conn, movement.shift_id)?.ok_or(INCONSISTENT)?;
-                    Some(summarize_shift(&conn, row, true)?)
-                }
-                None => None,
-            }
-        };
-        if let Some(shift) = existing {
-            return Ok(shift);
-        }
-        let shift_id = self.write(|tx| {
-            ensure_request_unused(tx, &request.request_id)?;
-            let shift_id = open_shift_id(tx)?.ok_or(NO_OPEN_SHIFT)?;
-            if shift_id != request.shift_id { return Err("Die Schicht hat gewechselt. Bitte Kassenstand prüfen.".into()); }
-            let row = load_shift_row(tx, shift_id)?.ok_or(INCONSISTENT)?;
-            let current = summarize_shift(tx, row, true)?;
-            if request.kind == CashMovementKind::Deposit {
-                add(current.deposits_cents, request.amount_cents)?;
-                add(current.expected_cents, request.amount_cents)?;
-            } else {
-                if request.amount_cents > current.expected_cents {
-                    return Err(
-                        "Die Entnahme übersteigt den erwarteten Kassenbestand.".to_string()
-                    );
-                }
-            }
-            let created_at: String = tx
-                .query_row(&format!("SELECT {NOW}"), [], |r| r.get(0))
-                .map_err(sql("Zeitpunkt konnte nicht bestimmt werden"))?;
-            tx.execute(
-                "INSERT INTO cash_movements (request_id, shift_id, created_at, kind, amount_cents, reason) \
-                 VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
-                params![
-                    request.request_id,
-                    shift_id,
-                    created_at,
-                    request.kind.as_str(),
-                    request.amount_cents,
-                    reason
-                ],
-            )
-            .map_err(sql("Kassenbewegung konnte nicht gespeichert werden"))?;
-            let movement_id = tx.last_insert_rowid();
-            let (kind, signed) = match request.kind {
-                CashMovementKind::Deposit => (JournalKind::Deposit, request.amount_cents),
-                CashMovementKind::Withdrawal => (JournalKind::Withdrawal, -request.amount_cents),
-            };
-            tx.execute(
-                "INSERT INTO journal_entries \
-                 (created_at, kind, shift_id, sale_id, movement_id, amount_cents, cash_cents, legacy) \
-                 VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?5, 0)",
-                params![created_at, kind.as_str(), shift_id, movement_id, signed],
-            )
-            .map_err(sql("Journalzeile konnte nicht gespeichert werden"))?;
-            Ok(shift_id)
-        })?;
-        let conn = self.lock()?;
-        let row = load_shift_row(&conn, shift_id)?.ok_or(INCONSISTENT)?;
-        summarize_shift(&conn, row, true)
+                };
+                tx.execute(
+                    "INSERT INTO journal_entries \
+                     (created_at, kind, shift_id, sale_id, movement_id, amount_cents, cash_cents, legacy) \
+                     VALUES (?1, ?2, ?3, NULL, ?4, ?5, ?5, 0)",
+                    params![created_at, kind.as_str(), shift_id, movement_id, signed],
+                )
+                .map_err(sql("Journalzeile konnte nicht gespeichert werden"))?;
+                let row = load_shift_row(tx, shift_id)?.ok_or(INCONSISTENT)?;
+                summarize_shift(tx, row, true)
+            },
+        )
     }
 
     /// Schließt die offene Schicht mit gezähltem Istbestand. Sollbestand und
     /// Differenz werden aus geprüften Belegen berechnet und gespeichert.
     /// Offene Zahlungsvorgänge prüft die Kasse vorher ([`crate::checkout`]).
     pub fn close_shift(&self, request: &CloseShiftRequest) -> Result<Shift, String> {
-        validate_request_id(&request.request_id)?;
-        check_amount(request.counted_cents, "Istbestand", true)?;
-        let note = request.note.trim();
-        validate_note(note, MAX_CLOSE_NOTE_LEN, "Notiz")?;
-        if request.shift_id <= 0 {
-            return Err("Ungültige Schicht.".into());
-        }
-        let existing = {
-            let conn = self.lock()?;
-            conn.query_row(
-                &format!("SELECT {SHIFT_COLUMNS} FROM shifts WHERE close_request_id = ?1"),
-                [&request.request_id],
-                shift_from_row,
-            )
-            .optional()
-            .map_err(sql("Schicht konnte nicht gelesen werden"))?
-            .map(|row| {
-                if row.id != request.shift_id
-                    || row.counted_cents != Some(request.counted_cents)
-                    || row.close_note != note
-                {
-                    return Err("Diese Buchungs-ID gehört zu einem anderen Vorgang.".to_string());
+        let note = check_close_request(request)?;
+        self.write_once(
+            |tx| replay_close(tx, request, note),
+            |tx| {
+                ensure_request_unused(tx, &request.request_id)?;
+                let row = load_shift_row(tx, request.shift_id)?.ok_or("Schicht nicht gefunden.")?;
+                if !row.is_open {
+                    return Err("Diese Schicht ist bereits abgeschlossen.".into());
                 }
-                summarize_shift(&conn, row, true)
-            })
-        };
-        if let Some(shift) = existing {
-            return shift;
-        }
-        self.write(|tx| {
-            ensure_request_unused(tx, &request.request_id)?;
-            let row = load_shift_row(tx, request.shift_id)?.ok_or("Schicht nicht gefunden.")?;
-            if !row.is_open {
-                return Err("Diese Schicht ist bereits abgeschlossen.".into());
-            }
-            let current = summarize_shift(tx, row, true)?;
-            let difference = sub(request.counted_cents, current.expected_cents)?;
-            let closed_at: String = tx
-                .query_row(&format!("SELECT {NOW}"), [], |r| r.get(0))
-                .map_err(sql("Zeitpunkt konnte nicht bestimmt werden"))?;
-            let updated = tx
-                .execute(
-                    "UPDATE shifts SET open_slot = NULL, close_request_id = ?2, closed_at = ?3, \
-                     counted_cents = ?4, expected_cents = ?5, difference_cents = ?6, close_note = ?7 \
-                     WHERE id = ?1 AND open_slot = 1",
-                    params![
-                        request.shift_id,
-                        request.request_id,
-                        closed_at,
-                        request.counted_cents,
-                        current.expected_cents,
-                        difference,
-                        note
-                    ],
-                )
-                .map_err(sql("Schicht konnte nicht geschlossen werden"))?;
-            if updated != 1 {
-                return Err("Schicht konnte nicht geschlossen werden.".into());
-            }
-            journal_shift_event(
-                tx,
-                JournalKind::ShiftClose,
-                request.shift_id,
-                request.counted_cents,
-                &closed_at,
-            )
-        })?;
-        let conn = self.lock()?;
-        let row = load_shift_row(&conn, request.shift_id)?.ok_or(INCONSISTENT)?;
-        summarize_shift(&conn, row, true)
+                let current = summarize_shift(tx, row, true)?;
+                let difference = sub(request.counted_cents, current.expected_cents)?;
+                let closed_at: String = tx
+                    .query_row(&format!("SELECT {NOW}"), [], |r| r.get(0))
+                    .map_err(sql("Zeitpunkt konnte nicht bestimmt werden"))?;
+                let updated = tx
+                    .execute(
+                        "UPDATE shifts SET open_slot = NULL, close_request_id = ?2, closed_at = ?3, \
+                         counted_cents = ?4, expected_cents = ?5, difference_cents = ?6, close_note = ?7 \
+                         WHERE id = ?1 AND open_slot = 1",
+                        params![
+                            request.shift_id,
+                            request.request_id,
+                            closed_at,
+                            request.counted_cents,
+                            current.expected_cents,
+                            difference,
+                            note
+                        ],
+                    )
+                    .map_err(sql("Schicht konnte nicht geschlossen werden"))?;
+                if updated != 1 {
+                    return Err("Schicht konnte nicht geschlossen werden.".into());
+                }
+                journal_shift_event(
+                    tx,
+                    JournalKind::ShiftClose,
+                    request.shift_id,
+                    request.counted_cents,
+                    &closed_at,
+                )?;
+                let row = load_shift_row(tx, request.shift_id)?.ok_or(INCONSISTENT)?;
+                summarize_shift(tx, row, true)
+            },
+        )
     }
 
     /// Vollständiger, geprüfter Beleg (Original oder Storno) zur Verkaufsnummer.
@@ -1307,10 +1664,13 @@ impl Store {
         let mut deposits_cents = 0i64;
         let mut withdrawals_cents = 0i64;
         let mut cash_flow_cents = 0i64;
+        let mut tip_cents = 0i64;
         let mut card_refunds_confirmed_cents = 0i64;
         let mut open_card_refund_cents = 0i64;
+        let mut confirmed_card_refunds = Vec::new();
 
         for entry in &journal {
+            tip_cents = add(tip_cents, entry.tip_cents)?;
             cash_flow_cents = add(cash_flow_cents, entry.cash_cents)?;
             match entry.kind {
                 JournalKind::Sale | JournalKind::Reversal => {
@@ -1354,7 +1714,19 @@ impl Store {
                             slot.1 = add(slot.1, payment.amount_cents)?;
                         }
                     }
+                    let card_refund_confirmed_at = match verified
+                        .payments
+                        .iter()
+                        .find(|p| is_reversal && p.refund_status == REFUND_CONFIRMED)
+                    {
+                        Some(p) => Some(stored_instant(
+                            &conn,
+                            p.refund_confirmed_at.as_deref().ok_or(INCONSISTENT)?,
+                        )?),
+                        None => None,
+                    };
                     receipts.push(ReportReceipt {
+                        tip_cents: entry.tip_cents,
                         sale_id: verified.header.id,
                         created_at: entry.created_at.clone(),
                         is_reversal,
@@ -1363,15 +1735,33 @@ impl Store {
                         total_cents: verified.header.total_cents,
                         cash_cents: cash,
                         card_cents: card,
+                        card_refund_confirmed_at,
                     });
                 }
                 JournalKind::CardRefund => {
                     // Erstattung kann an einem späteren Tag als das Storno bestätigt werden.
                     let id = entry.sale_id.ok_or(INCONSISTENT)?;
                     let header = load_sale_header_by_id(&conn, id)?.ok_or(INCONSISTENT)?;
-                    verify_reversal_sale(&conn, &header)?;
+                    let verified = verify_reversal_sale(&conn, &header)?;
+                    let card = verified
+                        .payments
+                        .iter()
+                        .find(|p| p.refund_status == REFUND_CONFIRMED)
+                        .ok_or(INCONSISTENT)?;
+                    let at = card.refund_confirmed_at.as_deref().ok_or(INCONSISTENT)?;
+                    if card.amount_cents != entry.amount_cents
+                        || entry.cash_cents != 0
+                        || stored_instant(&conn, at)? != entry.created_at
+                    {
+                        return Err(INCONSISTENT.into());
+                    }
                     card_refunds_confirmed_cents =
                         sub(card_refunds_confirmed_cents, entry.amount_cents)?;
+                    confirmed_card_refunds.push(ConfirmedCardRefund {
+                        sale_id: id,
+                        confirmed_at: entry.created_at.clone(),
+                        amount_cents: sub(0, entry.amount_cents)?,
+                    });
                 }
                 JournalKind::Deposit => deposits_cents = add(deposits_cents, entry.cash_cents)?,
                 JournalKind::Withdrawal => {
@@ -1437,6 +1827,7 @@ impl Store {
             })
             .collect::<Result<Vec<_>, String>>()?;
         Ok(DailyReport {
+            tip_cents,
             shifts,
             from,
             to,
@@ -1452,6 +1843,7 @@ impl Store {
             cash_flow_cents,
             card_refunds_confirmed_cents,
             open_card_refund_cents,
+            confirmed_card_refunds,
             journal,
         })
     }

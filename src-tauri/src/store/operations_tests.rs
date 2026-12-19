@@ -77,6 +77,7 @@ fn sale_request(id: &str, cash: i64, tendered: i64) -> SaleRequest {
             method: PaymentMethod::Cash,
             amount_cents: cash,
             tendered_cents: tendered,
+            tip_cents: 0,
             confirmed: true,
         });
     }
@@ -85,6 +86,7 @@ fn sale_request(id: &str, cash: i64, tendered: i64) -> SaleRequest {
             method: PaymentMethod::Card,
             amount_cents: total - cash,
             tendered_cents: total - cash,
+            tip_cents: 0,
             confirmed: true,
         });
     }
@@ -694,6 +696,7 @@ fn vienna_day_bounds_follow_daylight_saving_time() {
 #[test]
 fn dto_serializes_in_camel_case() {
     let json = serde_json::to_value(JournalEntry {
+        tip_cents: 0,
         entry_id: 1,
         created_at: "t".into(),
         kind: JournalKind::CardRefund,
@@ -786,4 +789,238 @@ fn inconsistent_cash_split_blocks_receipt_and_reversal() {
     assert!(store.search_sales(&SalesQuery::default()).is_err());
     assert!(reverse(&store, "cancel", sale.sale_id).is_err());
     assert_eq!(db.count("SELECT COUNT(*) FROM sales"), 1);
+}
+
+/// Grenzen `now ± 1 h`, um `days` Tage in die Vergangenheit verschoben.
+fn bounds_days_ago(db: &TempDb, days: i64) -> (String, String) {
+    let conn = Connection::open(&db.path).unwrap();
+    conn.query_row(
+        &format!(
+            "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{days} days', '-1 hour'), \
+             strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-{days} days', '+1 hour')"
+        ),
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap()
+}
+
+/// Befund f-mxuvp5g21yc2: Eine beim Abschluss offene Kartenerstattung bleibt
+/// in Schichthistorie und Tagesbericht sichtbar und verschwindet erst mit
+/// der Bestätigung, auch wenn diese in einer späteren Schicht erfolgt.
+#[test]
+fn open_card_refund_stays_visible_in_history_until_confirmed() {
+    let db = TempDb::new("offene-erstattung");
+    let mut store = Store::open(&db.path).unwrap();
+    store.require_shifts();
+    let first = open(&store, "s1", 1_000);
+    let card = store.save_demo_sale(sale_request("karte", 0, 0)).unwrap();
+    let reversal = reverse(&store, "k-storno", card.sale_id).unwrap();
+    let closed = store
+        .close_shift(&close("c1", first.shift_id, 1_000))
+        .unwrap();
+    assert_eq!(
+        (closed.open_card_refund_count, closed.open_card_refund_cents),
+        (1, total())
+    );
+    assert_eq!(
+        store.list_shifts(None).unwrap().shifts,
+        vec![closed.clone()]
+    );
+    let (from, to) = now_bounds(&db);
+    let report = store.daily_report(&from, &to).unwrap();
+    assert_eq!(report.shifts, vec![closed.clone()]);
+    assert_eq!(report.open_card_refund_cents, total());
+    assert!(report.confirmed_card_refunds.is_empty());
+    let receipt = |report: &DailyReport| {
+        report
+            .receipts
+            .iter()
+            .find(|r| r.sale_id == reversal.sale_id)
+            .map(|r| r.card_refund_confirmed_at.clone())
+    };
+    assert_eq!(receipt(&report), Some(None));
+
+    // Bestätigung in der Folgeschicht: offen ist nichts mehr.
+    let second = open(&store, "s2", 0);
+    store.confirm_card_refund(reversal.sale_id).unwrap();
+    let confirmed_at: String = Connection::open(&db.path)
+        .unwrap()
+        .query_row(
+            "SELECT created_at FROM journal_entries WHERE kind = 'card_refund'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    let history = store.list_shifts(None).unwrap().shifts;
+    assert_eq!(
+        (
+            history[0].open_card_refund_count,
+            history[0].open_card_refund_cents
+        ),
+        (0, 0)
+    );
+    let current = store.current_shift().unwrap().unwrap();
+    assert_eq!(current.shift_id, second.shift_id);
+    assert_eq!(current.open_card_refund_count, 0);
+    let report = store.daily_report(&from, &to).unwrap();
+    assert_eq!(report.open_card_refund_cents, 0);
+    assert_eq!(report.card_refunds_confirmed_cents, total());
+    assert!(report.shifts.iter().all(|s| s.open_card_refund_count == 0));
+    let expected = vec![ConfirmedCardRefund {
+        sale_id: reversal.sale_id,
+        confirmed_at: confirmed_at.clone(),
+        amount_cents: total(),
+    }];
+    assert_eq!(report.confirmed_card_refunds, expected);
+    assert_eq!(receipt(&report), Some(Some(confirmed_at.clone())));
+    let json = serde_json::to_value(&report).unwrap();
+    assert_eq!(json["confirmedCardRefunds"][0]["amountCents"], total());
+    assert_eq!(json["confirmedCardRefunds"][0]["saleId"], reversal.sale_id);
+    assert!(json["receipts"][0]
+        .as_object()
+        .unwrap()
+        .contains_key("cardRefundConfirmedAt"));
+
+    // Storno an einem früheren Tag: die heutige Bestätigung gehört zu heute,
+    // der Beleg selbst zum Storno-Tag.
+    backdate(
+        &db,
+        &format!("id IN ({}, {})", card.sale_id, reversal.sale_id),
+        2,
+    );
+    let today = store.daily_report(&from, &to).unwrap();
+    assert!(today.receipts.is_empty());
+    assert_eq!(today.confirmed_card_refunds, expected);
+    let (old_from, old_to) = bounds_days_ago(&db, 2);
+    let earlier = store.daily_report(&old_from, &old_to).unwrap();
+    assert!(earlier.confirmed_card_refunds.is_empty());
+    assert_eq!(earlier.card_refunds_confirmed_cents, 0);
+    assert_eq!(receipt(&earlier), Some(Some(confirmed_at)));
+}
+
+/// Befund f-mxuvp5g2usmq: Gleichzeitige identische Aufrufe liefern dieselbe
+/// Buchung, und nur der erste erhöht den Datenstand.
+#[test]
+fn parallel_identical_requests_book_once() {
+    let db = TempDb::new("parallel");
+    let store = Store::open(&db.path).unwrap();
+    fn all_same<T: Send + PartialEq + std::fmt::Debug>(
+        call: impl Fn() -> Result<T, String> + Sync,
+    ) -> T {
+        let barrier = std::sync::Barrier::new(8);
+        let results: Vec<_> = std::thread::scope(|scope| {
+            let handles: Vec<_> = (0..8)
+                .map(|_| {
+                    scope.spawn(|| {
+                        barrier.wait();
+                        call()
+                    })
+                })
+                .collect();
+            handles.into_iter().map(|h| h.join().unwrap()).collect()
+        });
+        let first = results[0].as_ref().unwrap();
+        for result in &results {
+            assert_eq!(result.as_ref().unwrap(), first);
+        }
+        results.into_iter().next().unwrap().unwrap()
+    }
+    let g0 = generation(&db);
+    let shift = all_same(|| {
+        store.open_shift(&OpenShiftRequest {
+            request_id: "auf".into(),
+            opening_cents: 5_000,
+        })
+    });
+    assert_eq!(generation(&db), g0 + 1);
+    let moved = all_same(|| store.cash_movement(&movement("ein", CashMovementKind::Deposit, 700)));
+    assert_eq!(moved.movements.len(), 1);
+    assert_eq!(generation(&db), g0 + 2);
+    let closed = all_same(|| store.close_shift(&close("zu", shift.shift_id, 5_700)));
+    assert_eq!(closed.difference_cents, Some(0));
+    assert_eq!(generation(&db), g0 + 3);
+    let mut business = store.business().unwrap();
+    business.name = "Stand Nord".into();
+    all_same(|| store.save_business(&business));
+    assert_eq!(generation(&db), g0 + 4);
+    // Wiederholungen (auch mit Leerraum) schreiben nichts mehr.
+    business.name = "  Stand Nord ".into();
+    store.save_business(&business).unwrap();
+    store
+        .open_shift(&OpenShiftRequest {
+            request_id: "auf".into(),
+            opening_cents: 5_000,
+        })
+        .unwrap();
+    store
+        .cash_movement(&movement("ein", CashMovementKind::Deposit, 700))
+        .unwrap();
+    assert_eq!(
+        store
+            .close_shift(&close("zu", shift.shift_id, 5_700))
+            .unwrap(),
+        closed
+    );
+    assert_eq!(generation(&db), g0 + 4);
+    assert_eq!(db.count("SELECT COUNT(*) FROM shifts"), 1);
+    assert_eq!(db.count("SELECT COUNT(*) FROM cash_movements"), 1);
+    assert_eq!(db.count("SELECT COUNT(*) FROM journal_entries"), 3);
+}
+
+#[test]
+fn tip_is_separate_from_vat_and_reversed_only_once() {
+    let db = TempDb::new("tip");
+    let store = Store::open(&db.path).unwrap();
+    open(&store, "open", 10000);
+    let mut request = sale_request("round", 300, 350);
+    request.payments[0].tip_cents = 51;
+    assert!(store.save_demo_sale(request.clone()).is_err());
+    request.payments[0].tip_cents = 50;
+    request.payments[1].tip_cents = 1;
+    assert!(store.save_demo_sale(request.clone()).is_err());
+    request.payments[1].tip_cents = 0;
+    let sale = store.save_demo_sale(request.clone()).unwrap();
+    assert_eq!(sale.change_cents, 0);
+    assert_eq!(store.save_demo_sale(request.clone()).unwrap(), sale);
+    request.payments[0].tip_cents = 0;
+    assert!(store.save_demo_sale(request).is_err());
+    let (from, to) = now_bounds(&db);
+    let report = store.daily_report(&from, &to).unwrap();
+    assert_eq!(
+        (
+            report.tip_cents,
+            report.cash_flow_cents,
+            report.total.gross_cents
+        ),
+        (50, 350, total())
+    );
+    assert_eq!(
+        report.vat.iter().map(|v| v.total.gross_cents).sum::<i64>(),
+        total()
+    );
+    assert_eq!(
+        store.current_shift().unwrap().unwrap().expected_cents,
+        10350
+    );
+    let rev = reverse(&store, "rev", sale.sale_id).unwrap();
+    assert_eq!(
+        store.get_receipt(rev.sale_id).unwrap().payments[0].tip_cents,
+        -50
+    );
+    assert_eq!(reverse(&store, "rev", sale.sale_id).unwrap(), rev);
+    store.confirm_card_refund(rev.sale_id).unwrap();
+    let report = store.daily_report(&from, &to).unwrap();
+    assert_eq!(
+        (
+            report.tip_cents,
+            report.cash_flow_cents,
+            report.total.gross_cents
+        ),
+        (0, 0, 0)
+    );
+    assert_eq!(
+        store.current_shift().unwrap().unwrap().expected_cents,
+        10000
+    );
 }

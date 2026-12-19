@@ -22,7 +22,7 @@ const MIGRATION_0005: &str = include_str!("../migrations/0005_catalog.sql");
 const MIGRATION_0006: &str = include_str!("../migrations/0006_integrity.sql");
 const MIGRATION_0007: &str = include_str!("../migrations/0007_operations.sql");
 /// Aktuelle Schemaversion (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 7;
+pub const SCHEMA_VERSION: i64 = 8;
 
 mod operations;
 pub(crate) use operations::check_journal_complete;
@@ -48,7 +48,9 @@ pub(crate) fn ensure_known_schema(conn: &Connection) -> Result<i64, String> {
         || (version == SCHEMA_VERSION
             && (!table_has_column(conn, "ledger_generation", "generation")?
                 || !table_has_column(conn, "receipt_profiles", "first_sale_id")?
-                || !table_has_column(conn, "journal_entries", "cash_cents")?))
+                || !table_has_column(conn, "journal_entries", "tip_cents")?
+                || !table_has_column(conn, "pending_movement", "payload")?
+                || !table_has_column(conn, "payments", "tip_cents")?))
     {
         return Err(NEWER_SCHEMA.into());
     }
@@ -182,6 +184,8 @@ pub struct Payment {
     pub method: PaymentMethod,
     pub amount_cents: i64,
     pub tendered_cents: i64,
+    #[serde(default)]
+    pub tip_cents: i64,
     pub confirmed: bool,
 }
 
@@ -257,6 +261,8 @@ pub struct PaymentRecord {
     pub method: PaymentMethod,
     pub amount_cents: i64,
     pub tendered_cents: i64,
+    #[serde(default)]
+    pub tip_cents: i64,
     pub confirmed: bool,
     pub change_cents: i64,
 }
@@ -458,6 +464,7 @@ impl Store {
                     stored.method == current.method
                         && stored.amount_cents == current.amount_cents
                         && stored.tendered_cents == current.tendered_cents
+                        && stored.tip_cents == current.tip_cents
                         && stored.confirmed == current.confirmed
                 });
 
@@ -674,14 +681,16 @@ impl Store {
             let mut stmt = tx
                 .prepare(
                     "INSERT INTO payments \
-                     (sale_id, payment_index, method, amount_cents, tendered_cents, confirmed, change_cents) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+                     (sale_id, payment_index, method, amount_cents, tendered_cents, confirmed, change_cents, tip_cents) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
                 )
                 .map_err(|e| format!("Zahlungen konnten nicht vorbereitet werden: {e}"))?;
 
             for (index, payment) in validated.payments.iter().enumerate() {
                 let change_cents = match payment.method {
-                    PaymentMethod::Cash => payment.tendered_cents - payment.amount_cents,
+                    PaymentMethod::Cash => {
+                        payment.tendered_cents - payment.amount_cents - payment.tip_cents
+                    }
                     PaymentMethod::Card => 0,
                 };
                 stmt.execute(params![
@@ -692,6 +701,7 @@ impl Store {
                     payment.tendered_cents,
                     if payment.confirmed { 1 } else { 0 },
                     change_cents,
+                    payment.tip_cents,
                 ])
                 .map_err(|e| format!("Zahlung konnte nicht gespeichert werden: {e}"))?;
             }
@@ -733,7 +743,7 @@ impl Store {
             }
         }
 
-        // Bargeldbewegung ist ausschließlich der gespeicherte Baranteil.
+        // Der Baranteil ist Umsatz. Das Journal erfasst zusätzlich das Trinkgeld.
         let cash_cents = validated
             .payments
             .iter()
@@ -1051,8 +1061,8 @@ impl Store {
                 .prepare(
                     "INSERT INTO payments \
                      (sale_id, payment_index, method, amount_cents, tendered_cents, confirmed, \
-                      change_cents, refund_status, refund_confirmed_at) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL)",
+                      change_cents, refund_status, refund_confirmed_at, tip_cents) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, NULL, ?9)",
                 )
                 .map_err(|e| format!("Stornozahlungen konnten nicht vorbereitet werden: {e}"))?;
             for (index, payment) in original.payments.iter().enumerate() {
@@ -1071,6 +1081,7 @@ impl Store {
                     confirmed,
                     neg(payment.change_cents)?,
                     refund_status,
+                    neg(payment.tip_cents)?,
                 ])
                 .map_err(|e| format!("Stornozahlung konnte nicht gespeichert werden: {e}"))?;
             }
@@ -1299,6 +1310,7 @@ struct StoredPayment {
     method: PaymentMethod,
     amount_cents: i64,
     tendered_cents: i64,
+    tip_cents: i64,
     confirmed: bool,
     change_cents: i64,
     refund_status: String,
@@ -1372,7 +1384,7 @@ fn load_sale_payments(conn: &Connection, sale_id: i64) -> Result<Vec<StoredPayme
     let mut stmt = conn
         .prepare(
             "SELECT method, amount_cents, tendered_cents, confirmed, change_cents, \
-             refund_status, refund_confirmed_at \
+             refund_status, refund_confirmed_at, tip_cents \
              FROM payments WHERE sale_id = ?1 ORDER BY payment_index ASC",
         )
         .map_err(|e| format!("Zahlungen konnten nicht gelesen werden: {e}"))?;
@@ -1386,6 +1398,7 @@ fn load_sale_payments(conn: &Connection, sale_id: i64) -> Result<Vec<StoredPayme
                 row.get::<_, i64>(4)?,
                 row.get::<_, String>(5)?,
                 row.get::<_, Option<String>>(6)?,
+                row.get::<_, i64>(7)?,
             ))
         })
         .map_err(|e| format!("Zahlungen konnten nicht gelesen werden: {e}"))?
@@ -1400,12 +1413,14 @@ fn load_sale_payments(conn: &Connection, sale_id: i64) -> Result<Vec<StoredPayme
         change_cents,
         refund_status,
         refund_confirmed_at,
+        tip_cents,
     ) in rows
     {
         payments.push(StoredPayment {
             method: PaymentMethod::from_db(&method)?,
             amount_cents,
             tendered_cents,
+            tip_cents,
             confirmed: confirmed != 0,
             change_cents,
             refund_status,
@@ -1538,6 +1553,8 @@ fn verify_original_sale(conn: &Connection, header: &SaleHeader) -> Result<Verifi
                 if seen_cash
                     || payment.tendered_cents < payment.amount_cents
                     || payment.tendered_cents > MAX_TOTAL_CENTS
+                    || payment.tip_cents < 0
+                    || payment.tip_cents > payment.tendered_cents - payment.amount_cents
                 {
                     return Err(
                         "Gespeicherter Verkauf ist inkonsistent und für Buchungen gesperrt.".into(),
@@ -1547,6 +1564,7 @@ fn verify_original_sale(conn: &Connection, header: &SaleHeader) -> Result<Verifi
                 let expected_change = payment
                     .tendered_cents
                     .checked_sub(payment.amount_cents)
+                    .and_then(|n| n.checked_sub(payment.tip_cents))
                     .ok_or_else(|| {
                         "Gespeicherter Verkauf ist inkonsistent und für Buchungen gesperrt."
                             .to_string()
@@ -1563,6 +1581,7 @@ fn verify_original_sale(conn: &Connection, header: &SaleHeader) -> Result<Verifi
             PaymentMethod::Card => {
                 if seen_card
                     || payment.tendered_cents != payment.amount_cents
+                    || payment.tip_cents != 0
                     || payment.change_cents != 0
                 {
                     return Err(
@@ -1683,6 +1702,7 @@ fn verify_reversal_sale(conn: &Connection, header: &SaleHeader) -> Result<Verifi
         if reversal.method != source.method
             || reversal.amount_cents != neg(source.amount_cents)?
             || reversal.tendered_cents != neg(source.tendered_cents)?
+            || reversal.tip_cents != neg(source.tip_cents)?
             || reversal.change_cents != neg(source.change_cents)?
         {
             return Err(
@@ -1772,6 +1792,7 @@ fn build_sale_record(
             method: payment.method,
             amount_cents: payment.amount_cents,
             tendered_cents: payment.tendered_cents,
+            tip_cents: payment.tip_cents,
             confirmed: payment.confirmed,
             change_cents: payment.change_cents,
         })
@@ -1975,6 +1996,7 @@ pub fn parse_journal_request(json: &str) -> Result<SaleRequest, String> {
         method: PaymentMethod::Cash,
         amount_cents: total_cents,
         tendered_cents: total_cents,
+        tip_cents: 0,
         confirmed: true,
     }];
     Ok(request)
@@ -2040,6 +2062,17 @@ fn migrate_database(conn: &mut Connection) -> Result<(), String> {
         // Schichten und Buchungsjournal; Altbestand wird genau einmal übernommen.
         tx.execute_batch(MIGRATION_0007)
             .map_err(|e| format!("Buchungsjournal konnte nicht angelegt werden: {e}"))?;
+        if !table_has_column(&tx, "payments", "tip_cents")? {
+            tx.execute_batch(
+                "ALTER TABLE payments ADD COLUMN tip_cents INTEGER NOT NULL DEFAULT 0
+                CHECK (tip_cents = 0 OR method = 'cash')",
+            )
+            .map_err(|e| format!("Trinkgeldmigration fehlgeschlagen: {e}"))?;
+        }
+        if !table_has_column(&tx, "journal_entries", "tip_cents")? {
+            tx.execute_batch(include_str!("../migrations/0008_tips.sql"))
+                .map_err(|e| format!("Trinkgeldmigration fehlgeschlagen: {e}"))?;
+        }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
             .map_err(|e| format!("Schemaversion konnte nicht gespeichert werden: {e}"))?;
         tx.commit()
@@ -2519,6 +2552,8 @@ fn validate_payments(
                 seen_cash = true;
                 if payment.tendered_cents < payment.amount_cents
                     || payment.tendered_cents > MAX_TOTAL_CENTS
+                    || payment.tip_cents < 0
+                    || payment.tip_cents > payment.tendered_cents - payment.amount_cents
                 {
                     return Err(
                         "Gegebenes Bargeld muss mindestens dem Baranteil entsprechen.".into(),
@@ -2527,6 +2562,7 @@ fn validate_payments(
                 let diff = payment
                     .tendered_cents
                     .checked_sub(payment.amount_cents)
+                    .and_then(|n| n.checked_sub(payment.tip_cents))
                     .ok_or_else(|| "Wechselgeld läuft über.".to_string())?;
                 change = change
                     .checked_add(diff)
@@ -2537,7 +2573,7 @@ fn validate_payments(
                     return Err("Es ist höchstens ein Kartenanteil erlaubt.".into());
                 }
                 seen_card = true;
-                if payment.tendered_cents != payment.amount_cents {
+                if payment.tendered_cents != payment.amount_cents || payment.tip_cents != 0 {
                     return Err("Kartenzahlung muss genau dem Kartenanteil entsprechen.".into());
                 }
             }

@@ -3,6 +3,7 @@
 mod backup;
 mod catalog;
 mod checkout;
+mod csv_export;
 mod store;
 
 use catalog::Catalog;
@@ -182,6 +183,33 @@ fn open_shift(
 }
 
 #[tauri::command(async)]
+fn pending_movement(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+) -> Result<Option<store::CashMovementRequest>, String> {
+    register.pending_movement(&data_dir(&app)?)
+}
+
+#[tauri::command(async)]
+fn prepare_movement(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    request: store::CashMovementRequest,
+) -> Result<(), String> {
+    register.prepare_movement(&data_dir(&app)?, request)
+}
+
+#[tauri::command(async)]
+fn acknowledge_movement(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    request_id: String,
+    booked: bool,
+) -> Result<(), String> {
+    register.acknowledge_movement(&data_dir(&app)?, &request_id, booked)
+}
+
+#[tauri::command(async)]
 fn cash_movement(
     app: tauri::AppHandle,
     register: State<'_, Register>,
@@ -246,39 +274,8 @@ fn daily_report(
 
 #[tauri::command(async)]
 fn export_csv(app: tauri::AppHandle, filename: String, content: String) -> Result<String, String> {
-    use std::{fs::OpenOptions, io::Write};
-    let date = filename
-        .strip_prefix("tagesbericht-")
-        .and_then(|s| s.strip_suffix(".csv"))
-        .ok_or("Ungültiger Dateiname.")?;
-    store::vienna_day_bounds(date)?;
-    let dir = data_dir(&app)?.join("Exporte");
-    checkout::private_directory(&dir).map_err(|_| "Exportordner konnte nicht angelegt werden.")?;
-    for i in 0..10000 {
-        let path = if i == 0 {
-            dir.join(&filename)
-        } else {
-            dir.join(format!("tagesbericht-{date}-{i}.csv"))
-        };
-        let mut file = match OpenOptions::new().create_new(true).write(true).open(&path) {
-            Ok(f) => f,
-            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
-            Err(_) => return Err("CSV-Datei konnte nicht angelegt werden.".into()),
-        };
-        if file
-            .write_all(content.as_bytes())
-            .and_then(|_| file.sync_all())
-            .is_err()
-        {
-            drop(file);
-            let _ = std::fs::remove_file(&path);
-            return Err(
-                "CSV konnte nicht vollständig gespeichert werden. Speicherplatz prüfen.".into(),
-            );
-        }
-        return Ok(path.display().to_string());
-    }
-    Err("Bitte ältere Tagesberichte aus dem Exportordner verschieben.".into())
+    let path = csv_export::write_report(&data_dir(&app)?.join("Exporte"), &filename, &content)?;
+    Ok(path.display().to_string())
 }
 
 // Bei sehr wenig Speicher kann bereits der WebView selbst nicht starten.
@@ -359,6 +356,9 @@ fn main() {
             get_shift,
             list_shifts,
             open_shift,
+            pending_movement,
+            prepare_movement,
+            acknowledge_movement,
             cash_movement,
             close_shift,
             get_receipt,

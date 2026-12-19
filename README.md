@@ -84,16 +84,21 @@ Zugriff auf den lokalen Kassenspeicher.
    Hinweise, aber keine Preise. Nach dem ersten Druckaufruf gilt ein
    weiterer Belegdruck als Kopie, auch wenn der Systemdialog abgebrochen wurde.
 4. Über „Verlauf“ nach Belegnummer, Stornonummer oder Wiener Datum suchen.
+   Auch Referenzen wie „V-12“ oder „S-13“ aus der CSV sind möglich.
+   Küchenbons aus dem Verlauf sind als „NACHDRUCK“ gekennzeichnet.
    Eine Stornonummer findet den verknüpften Originalverkauf. „Kopie“ und
    „Stornobeleg“ öffnen den jeweiligen Nachdruck ohne weitere Buchung.
 5. „Schicht“ → „Kassenbewegung“ erfasst Einlagen und Entnahmen mit Grund.
    Beim Kassensturz gilt Anfangsbestand plus Einlagen minus Entnahmen
-   plus Baranteile der Verkäufe minus Barerstattungen. Die Differenz ist
+   plus Baranteile der Verkäufe minus Barerstattungen plus Bartrinkgeldsaldo.
+   Die Differenz ist
    der gezählte Betrag abzüglich Sollbestand. Nach Bestätigung bleibt
    der Abschluss unter „Frühere Abschlüsse“ abrufbar.
 6. Unter „Tagesbericht“ einen Wiener Kalendertag wählen. Die Umsätze
    umfassen alle Schichten dieses Tages. Ein späteres Storno zählt am
-   Stornotag. Offene Kartenerstattungen werden separat ausgewiesen.
+   Stornotag. Offene Kartenerstattungen bleiben in der Schichthistorie
+   sichtbar. Bestätigungen erscheinen am Tag der Bestätigung, auch
+   wenn das Storno früher stattfand. Sie ändern den Umsatz nicht erneut.
    „Bargeld am Berichtstag“ zeigt die Veränderung der Lade ohne Anfangsbestand.
    Die Tabelle darunter zeigt alle an diesem Tag eröffneten oder abgeschlossenen
    Schichten. Bei einer Schicht über Mitternacht gelten Soll und Ist für die
@@ -111,6 +116,22 @@ Das technische Zahlungsjournal in `checkout.sqlite3` bleibt für die
 Wiederaufnahme zuständig. Beim Upgrade werden bisherige Buchungen einmalig
 ohne Schicht übernommen. Eine bereits vorbereitete Zahlung lässt sich auch
 vor der ersten Schichteröffnung abschließen.
+
+### Bartrinkgeld und ungeklärte Kassenbewegungen
+
+Bei Barzahlung und „Bar + Karte“ bleibt der überschüssige Barbetrag zunächst
+Rückgeld. „Stimmt so“ übernimmt ihn auf Wunsch vollständig als Bartrinkgeld.
+Beispielsweise bleiben bei 9,50 € Warenwert und 10 € gegeben dann 10 € in der
+Lade. Der Demobericht führt 9,50 € Umsatz und 0,50 € Trinkgeld getrennt.
+Die USt-Berechnung verwendet ausschließlich den Warenwert. Ein Vollstorno
+kehrt auch das Trinkgeld um. Die Demo unterstützt kein Kartentrinkgeld.
+
+Vor jeder Einlage oder Entnahme speichert die Desktop-App die Buchungs-ID
+und den Auftrag in SQLite. Nach einer unterbrochenen Bestätigung „Schicht“
+erneut öffnen und die Vormerkung prüfen. Bereits gebuchte Beträge nur
+bestätigen. Ist die Bewegung noch nicht gebucht, kann sie mit derselben ID
+erneut ausgeführt oder verworfen werden. Die Schicht lässt sich erst nach
+diesem Abgleich schließen.
 
 ## Probelauf
 

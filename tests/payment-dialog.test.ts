@@ -151,3 +151,18 @@ it('weist ungültige Bargeldeingaben ab', async () => {
   await wrapper.get('#payment-cash-given').setValue('-5')
   expect(wrapper.get('[role="alert"]').text()).toContain('Bargeldbetrag')
 })
+
+it('bucht „Stimmt so“ nur auf ausdrückliche Auswahl und setzt es bei Betragsänderung zurück', async () => {
+  const dialog = mountDialog({ totalCents: 950 })
+  await dialog.get('#payment-cash-given').setValue('10')
+  await dialog.get('.tip-button').trigger('click')
+  expect(normalize(dialog.get('.change-amount').text())).toContain('€ 0,00')
+  await dialog.get('#payment-cash-given').setValue('20')
+  expect(dialog.get('.tip-button').attributes('aria-pressed')).toBe('false')
+  await dialog.get('#payment-cash-given').setValue('10')
+  await dialog.get('.tip-button').trigger('click')
+  await dialog.get('.confirm-button').trigger('click')
+  expect(dialog.emitted('reserve')).toEqual([[[
+    { method: 'cash', amountCents: 950, tenderedCents: 1000, tipCents: 50, confirmed: false },
+  ]]])
+})

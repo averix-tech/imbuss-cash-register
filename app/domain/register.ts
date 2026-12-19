@@ -31,6 +31,7 @@ export type Payment = {
   method: PaymentMethod
   amountCents: number
   tenderedCents: number
+  tipCents?: number
   confirmed: boolean
 }
 
@@ -756,6 +757,11 @@ export function validatePayments(
     if (!Number.isSafeInteger(payment.tenderedCents) || payment.tenderedCents < 0) {
       throw new RangeError('Gegebener Betrag muss ein nichtnegativer ganzzahliger Cent-Betrag sein.')
     }
+    const tip = payment.tipCents ?? 0
+    if (!Number.isSafeInteger(tip) || tip < 0 || (tip > 0
+      && (payment.method !== 'cash' || tip > payment.tenderedCents - payment.amountCents))) {
+      throw new RangeError('Bartrinkgeld darf das Rückgeld nicht übersteigen.')
+    }
     if (typeof payment.confirmed !== 'boolean') {
       throw new Error('Bestätigung der Zahlung fehlt.')
     }
@@ -774,7 +780,7 @@ export function validatePayments(
       }
       if (!payment.confirmed) throw new Error('Baranteil muss bestätigt werden.')
       cashCents += payment.amountCents
-      changeCents += payment.tenderedCents - payment.amountCents
+      changeCents += payment.tenderedCents - payment.amountCents - tip
     }
     paid += BigInt(payment.amountCents)
   }
@@ -870,6 +876,7 @@ export function createSaleRequest(
       method: payment.method,
       amountCents: payment.amountCents,
       tenderedCents: payment.tenderedCents,
+      ...(payment.tipCents ? { tipCents: payment.tipCents } : {}),
       confirmed: payment.confirmed,
     })),
   ) as Payment[]

@@ -65,7 +65,7 @@ export type RegisterStorage = {
   operations?: OperationsStorage
   getReceipt?: (saleId: number) => Promise<SaleRecord & { business: ReceiptBusiness }>
   searchSales?: (query: HistorySearch, beforeId?: number) => Promise<SalePage>
-  maintainBackup?: () => Promise<{ overdue: boolean, failed: boolean }>
+  maintainBackup?: () => Promise<{ overdue: boolean, failed: boolean, cleanupFailed?: boolean }>
   getCatalog?: () => Promise<Catalog>
   saveCatalog?: (catalog: Catalog) => Promise<Catalog>
   reserve: (request: SaleRequest, previousId: string | null) => Promise<string>

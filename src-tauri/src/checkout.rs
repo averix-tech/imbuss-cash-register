@@ -277,7 +277,14 @@ impl Register {
         business: crate::store::ReceiptBusiness,
     ) -> Result<(), String> {
         self.with_session(dir, true, |s| {
-            s.ledger_change(|store| store.save_business(&business))
+            s.check_pair()?;
+            if s.store
+                .replayed_business(&business)
+                .map_err(financial_error)?
+            {
+                return Ok(());
+            }
+            s.ledger_change(|store| store.save_business(&business).map_err(financial_error))
         })
     }
 
@@ -302,15 +309,55 @@ impl Register {
 
     /// Eröffnet die Schicht. Eine offene Zahlung aus der Zeit vor der
     /// Schichtführung bleibt abschließbar und zählt dann zu dieser Schicht.
+    /// Eine Wiederholung mit gleicher Buchungs-ID liefert dieselbe Schicht
+    /// ohne neuen Datenstand (unter der Kassensperre geprüft).
     pub fn open_shift(&self, dir: &Path, request: OpenShiftRequest) -> Result<Shift, String> {
         self.with_session(dir, false, |session| {
+            session.check_pair()?;
+            if let Some(shift) = session
+                .store
+                .replayed_open_shift(&request)
+                .map_err(financial_error)?
+            {
+                return Ok(shift);
+            }
             session.ledger_change(|store| store.open_shift(&request).map_err(financial_error))
+        })
+    }
+
+    pub fn pending_movement(&self, dir: &Path) -> Result<Option<CashMovementRequest>, String> {
+        self.with_session(dir, false, |s| {
+            s.check_pair()?;
+            s.store.pending_movement()
+        })
+    }
+
+    pub fn prepare_movement(&self, dir: &Path, request: CashMovementRequest) -> Result<(), String> {
+        self.with_session(dir, true, |s| {
+            s.ledger_change(|store| store.prepare_movement(&request))
+        })
+    }
+
+    pub fn acknowledge_movement(&self, dir: &Path, id: &str, booked: bool) -> Result<(), String> {
+        self.with_session(dir, true, |s| {
+            s.ledger_change(|store| store.acknowledge_movement(id, booked))
         })
     }
 
     /// Begründete Einlage oder Entnahme in der offenen Schicht.
     pub fn cash_movement(&self, dir: &Path, request: CashMovementRequest) -> Result<Shift, String> {
         self.with_session(dir, false, |session| {
+            session.check_pair()?;
+            if let Some(shift) = session
+                .store
+                .replayed_cash_movement(&request)
+                .map_err(financial_error)?
+            {
+                return Ok(shift);
+            }
+            if session.store.pending_movement()?.as_ref() != Some(&request) {
+                return Err("Die vorgemerkte Bewegung stimmt nicht überein.".into());
+            }
             session.ledger_change(|store| store.cash_movement(&request).map_err(financial_error))
         })
     }
@@ -319,8 +366,19 @@ impl Register {
     /// Buchungsstatus ungeklärt ist, bleibt die Schicht offen.
     pub fn close_shift(&self, dir: &Path, request: CloseShiftRequest) -> Result<Shift, String> {
         self.with_session(dir, false, |session| {
+            session.check_pair()?;
+            if let Some(shift) = session
+                .store
+                .replayed_close_shift(&request)
+                .map_err(financial_error)?
+            {
+                return Ok(shift);
+            }
             if session.current()?.is_some_and(|c| c.result.is_none()) {
                 return Err(OPEN_PAYMENT.into());
+            }
+            if session.store.pending_movement()?.is_some() {
+                return Err("Bitte zuerst die letzte Kassenbewegung abgleichen.".into());
             }
             session.ledger_change(|store| store.close_shift(&request).map_err(financial_error))
         })
@@ -334,6 +392,14 @@ impl Register {
                 .store
                 .daily_report(from, to)
                 .map_err(financial_error)
+        })
+    }
+
+    /// Wiener Kalendertage mit Buchungen (für Probe-Wiederherstellungen).
+    pub fn booking_days(&self, dir: &Path) -> Result<Vec<String>, String> {
+        self.with_session(dir, false, |session| {
+            session.check_pair()?;
+            session.store.booking_days().map_err(financial_error)
         })
     }
 
@@ -546,6 +612,8 @@ pub fn verify_backup(dir: &Path) -> Result<i64, String> {
         return Err(INVALID.into());
     }
     check_journal_complete(&ledger).map_err(|_| INVALID)?;
+    // Beträge, Zeitpunkte, Baranteile und Zuordnungen müssen übereinstimmen.
+    Store::verify_journal(&ledger).map_err(|_| INVALID)?;
     let token = |conn: &Connection| -> Result<String, String> {
         conn.query_row("SELECT token FROM register_pair WHERE slot=1", [], |r| {
             r.get(0)
@@ -1338,6 +1406,7 @@ mod tests {
                 method: PaymentMethod::Cash,
                 amount_cents: product.unit_price_cents,
                 tendered_cents: product.unit_price_cents,
+                tip_cents: 0,
                 confirmed: true,
             }],
             parked_order_id: None,
@@ -1491,6 +1560,7 @@ mod tests {
             method: PaymentMethod::Card,
             amount_cents: first.total_cents,
             tendered_cents: first.total_cents,
+            tip_cents: 0,
             confirmed: true,
         }];
         assert!(register
@@ -2081,16 +2151,41 @@ mod tests {
             ("schichtbeginn", |_, _| {}, |r, d| ensure_shift(r, d)),
             (
                 "einlage",
-                |r, d| ensure_shift(r, d),
                 |r, d| {
-                    r.cash_movement(
+                    ensure_shift(r, d);
+                    r.prepare_movement(d, movement("einlage", true, 5000))
+                        .unwrap();
+                },
+                |r, d| {
+                    r.cash_movement(d, movement("einlage", true, 5000)).unwrap();
+                },
+            ),
+            (
+                "entnahme",
+                |r, d| {
+                    ensure_shift(r, d);
+                    r.prepare_movement(d, movement("einlage", true, 5000))
+                        .unwrap();
+                    r.cash_movement(d, movement("einlage", true, 5000)).unwrap();
+                    r.acknowledge_movement(d, "einlage", true).unwrap();
+                    r.prepare_movement(d, movement("entnahme", false, 1000))
+                        .unwrap();
+                },
+                |r, d| {
+                    r.cash_movement(d, movement("entnahme", false, 1000))
+                        .unwrap();
+                },
+            ),
+            (
+                "belegkopf",
+                |_, _| {},
+                |r, d| {
+                    r.save_business(
                         d,
-                        CashMovementRequest {
-                            shift_id: 1,
-                            request_id: "einlage".into(),
-                            kind: crate::store::CashMovementKind::Deposit,
-                            amount_cents: 5000,
-                            reason: "Wechselgeld".into(),
+                        crate::store::ReceiptBusiness {
+                            name: "Stand Nord".into(),
+                            address: "Markt 1, 1010 Wien".into(),
+                            register_id: "NORD-01".into(),
                         },
                     )
                     .unwrap();
@@ -2624,5 +2719,542 @@ mod tests {
         );
         assert_eq!(register.recover(&dir.0).unwrap_err(), UNKNOWN);
         assert!(register.save(planned(&req), None).is_err());
+    }
+    /// Dauerhafte Schichtvorgänge mit fester Buchungs-ID: Name, Vorbereitung
+    /// und wiederholbarer Vorgang.
+    type ShiftOp = (
+        &'static str,
+        fn(&Register, &Path),
+        fn(&Register, &Path) -> Result<(), String>,
+    );
+
+    fn shift_ops() -> Vec<ShiftOp> {
+        fn opened(r: &Register, d: &Path) {
+            r.open_shift(
+                d,
+                OpenShiftRequest {
+                    request_id: "auf".into(),
+                    opening_cents: 1_000,
+                },
+            )
+            .unwrap();
+        }
+        vec![
+            (
+                "eroeffnung",
+                |_, _| {},
+                |r, d| {
+                    r.open_shift(
+                        d,
+                        OpenShiftRequest {
+                            request_id: "auf".into(),
+                            opening_cents: 1_000,
+                        },
+                    )
+                    .map(drop)
+                },
+            ),
+            (
+                "einlage",
+                |r, d| {
+                    opened(r, d);
+                    r.prepare_movement(d, movement("ein", true, 500)).unwrap();
+                },
+                |r, d| r.cash_movement(d, movement("ein", true, 500)).map(drop),
+            ),
+            (
+                "entnahme",
+                |r, d| {
+                    opened(r, d);
+                    r.prepare_movement(d, movement("aus", false, 300)).unwrap();
+                },
+                |r, d| r.cash_movement(d, movement("aus", false, 300)).map(drop),
+            ),
+            ("abschluss", opened, |r, d| {
+                r.close_shift(
+                    d,
+                    CloseShiftRequest {
+                        request_id: "zu".into(),
+                        shift_id: 1,
+                        counted_cents: 990,
+                        note: "Zählung".into(),
+                    },
+                )
+                .map(drop)
+            }),
+            (
+                "belegkopf",
+                |_, _| {},
+                |r, d| {
+                    r.save_business(
+                        d,
+                        crate::store::ReceiptBusiness {
+                            name: "Stand Nord".into(),
+                            address: "Markt 1, 1010 Wien".into(),
+                            register_id: "NORD-01".into(),
+                        },
+                    )
+                },
+            ),
+        ]
+    }
+
+    /// Alle Schicht-, Bewegungs-, Journal- und Belegkopfzeilen als Text.
+    fn ledger_state(dir: &Path) -> String {
+        let conn = Connection::open(dir.join("demo.sqlite3")).unwrap();
+        [
+            "SELECT group_concat(id||'|'||open_request_id||'|'||opened_at||'|'||opening_cents||'|'||\
+             ifnull(close_request_id,'-')||'|'||ifnull(closed_at,'-')||'|'||ifnull(counted_cents,'-')||'|'||\
+             ifnull(expected_cents,'-')||'|'||close_note, ';') FROM shifts",
+            "SELECT group_concat(id||'|'||request_id||'|'||shift_id||'|'||kind||'|'||amount_cents||'|'||created_at, ';') \
+             FROM cash_movements",
+            "SELECT group_concat(id||'|'||kind||'|'||ifnull(shift_id,'-')||'|'||ifnull(movement_id,'-')||'|'||\
+             amount_cents||'|'||cash_cents||'|'||created_at, ';') FROM journal_entries",
+            "SELECT group_concat(first_sale_id||'|'||name||'|'||address||'|'||register_id, ';') FROM receipt_profiles",
+        ]
+        .map(|q| {
+            conn.query_row(q, [], |r| r.get::<_, Option<String>>(0))
+                .unwrap()
+                .unwrap_or_default()
+        })
+        .join("\n")
+    }
+
+    /// Befund f-mxuvlds1qp63: Schreibfehler vor dem Ledger-Commit und Abbruch
+    /// nach dem Commit vor dem Journalabgleich hinterlassen für Eröffnung,
+    /// Einlage, Entnahme, Abschluss und Belegkopf entweder nichts oder alles.
+    /// Nach dem Neustart ist die Generation abgeglichen, die Sicherung
+    /// geprüft, und die Wiederholung mit gleicher ID bucht genau einmal.
+    #[test]
+    fn shift_operations_fail_atomically_and_retry_idempotently() {
+        let base = Directory::new();
+        for (name, setup, op) in shift_ops() {
+            for committed in [false, true] {
+                let dir = base.0.join(format!("{name}-{committed}"));
+                let (ledger, journal) = (dir.join("demo.sqlite3"), dir.join("checkout.sqlite3"));
+                let register = Register::default();
+                register.recover(&dir).unwrap();
+                setup(&register, &dir);
+                let before = ledger_state(&dir);
+                let (known, pending, generation) = generations(&dir);
+                assert_eq!((pending, generation), (None, known), "{name}");
+                if committed {
+                    // Ledger-Commit gelingt, der Journalabgleich nicht.
+                    sql(
+                        &journal,
+                        "CREATE TRIGGER fault BEFORE UPDATE ON register_generation WHEN NEW.pending IS NULL \
+                         BEGIN SELECT RAISE(ABORT, 'simulierter Abbruch'); END;",
+                    );
+                } else {
+                    // Letzte Anweisung vor dem Ledger-Commit scheitert.
+                    sql(
+                        &ledger,
+                        "CREATE TRIGGER fault BEFORE UPDATE ON ledger_generation \
+                         BEGIN SELECT RAISE(ABORT, 'simulierter Schreibfehler'); END;",
+                    );
+                }
+                assert!(op(&register, &dir).is_err(), "{name}/{committed}");
+                drop(register);
+                let interrupted = ledger_state(&dir);
+                if committed {
+                    assert_ne!(interrupted, before, "{name}");
+                    assert_eq!(generations(&dir), (known, Some(known + 1), known + 1));
+                    sql(&journal, "DROP TRIGGER fault;");
+                } else {
+                    assert_eq!(interrupted, before, "{name}");
+                    assert_eq!(generations(&dir), (known, Some(known + 1), known));
+                    sql(&ledger, "DROP TRIGGER fault;");
+                }
+
+                // Neustart: Generationswechsel abgeschlossen, Bestand prüfbar.
+                let register = Register::default();
+                register.recover(&dir).unwrap();
+                assert_eq!(generations(&dir), (known + 1, None, known + 1), "{name}");
+                assert_eq!(ledger_state(&dir), interrupted, "{name}");
+                register.backup(&dir, &dir.join("probe")).unwrap();
+                op(&register, &dir).unwrap();
+                let done = ledger_state(&dir);
+                assert_ne!(done, before, "{name}");
+                if committed {
+                    assert_eq!(done, interrupted, "{name}");
+                    assert_eq!(generations(&dir), (known + 1, None, known + 1));
+                }
+                let settled = generations(&dir);
+                op(&register, &dir).unwrap();
+                drop(register);
+                let register = Register::default();
+                register.recover(&dir).unwrap();
+                op(&register, &dir).unwrap();
+                assert_eq!(generations(&dir), settled, "{name}");
+                assert_eq!(ledger_state(&dir), done, "{name}");
+                register.backup(&dir, &dir.join("danach")).unwrap();
+            }
+        }
+    }
+
+    /// Befund f-mxuvlds1qp63: Dateigrößenlimit (wie ein voller Datenträger)
+    /// in einem eigenen Prozess, da das Limit prozessweit gilt.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn shift_operations_survive_file_size_limit() {
+        const NAME: &str = "checkout::tests::shift_operations_survive_file_size_limit";
+        if let (Ok(dir), Ok(name)) = (
+            std::env::var("IMBUSS_FSIZE_DIR"),
+            std::env::var("IMBUSS_FSIZE_OP"),
+        ) {
+            let (_, _, op) = shift_ops().into_iter().find(|o| o.0 == name).unwrap();
+            let dir = PathBuf::from(dir);
+            let register = Register::default();
+            register.recover(&dir).unwrap();
+            // SAFETY: Nur in diesem Kindprozess; Schreibfehler statt Signal.
+            unsafe {
+                libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                let mut limit = std::mem::zeroed::<libc::rlimit>();
+                assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit), 0);
+                limit.rlim_cur = 1;
+                assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+            }
+            let outcome = op(&register, &dir);
+            println!(
+                "IMBUSS-ERGEBNIS {}",
+                if outcome.is_err() {
+                    "fehler"
+                } else {
+                    "gebucht"
+                }
+            );
+            return;
+        }
+        let base = Directory::new();
+        for (name, setup, op) in shift_ops() {
+            let dir = base.0.join(name);
+            {
+                let register = Register::default();
+                register.recover(&dir).unwrap();
+                setup(&register, &dir);
+            }
+            let before = ledger_state(&dir);
+            let (known, _, _) = generations(&dir);
+            let output = std::process::Command::new(std::env::current_exe().unwrap())
+                .args([NAME, "--exact", "--nocapture", "--test-threads=1"])
+                .env("IMBUSS_FSIZE_DIR", &dir)
+                .env("IMBUSS_FSIZE_OP", name)
+                .output()
+                .unwrap();
+            let stdout = String::from_utf8_lossy(&output.stdout);
+            assert!(output.status.success(), "{name}: {stdout}");
+            assert!(
+                stdout.contains("IMBUSS-ERGEBNIS fehler"),
+                "{name}: {stdout}"
+            );
+            assert_eq!(ledger_state(&dir), before, "{name}");
+            let register = Register::default();
+            register.recover(&dir).unwrap();
+            let (now, pending, generation) = generations(&dir);
+            assert!(
+                pending.is_none() && now == generation && now >= known,
+                "{name}"
+            );
+            assert_eq!(ledger_state(&dir), before, "{name}");
+            op(&register, &dir).unwrap();
+            let done = ledger_state(&dir);
+            assert_ne!(done, before, "{name}");
+            let settled = generations(&dir);
+            op(&register, &dir).unwrap();
+            assert_eq!(
+                (generations(&dir), ledger_state(&dir)),
+                (settled, done),
+                "{name}"
+            );
+            register.backup(&dir, &dir.join("probe")).unwrap();
+        }
+    }
+
+    /// Ein Tag mit Eröffnung, Einlage, Entnahme, Bar- und Kartenverkauf,
+    /// Bar- und Kartenstorno, bestätigter Kartenerstattung, Abschluss mit
+    /// Differenz und einer neuen offenen Schicht mit offener Erstattung.
+    fn phase_four_day(register: &Register, dir: &Path) {
+        register.recover(dir).unwrap();
+        let shift = register
+            .open_shift(
+                dir,
+                OpenShiftRequest {
+                    request_id: "auf".into(),
+                    opening_cents: 10_000,
+                },
+            )
+            .unwrap();
+        for (id, kind, amount) in [
+            ("ein", crate::store::CashMovementKind::Deposit, 2_000),
+            ("aus", crate::store::CashMovementKind::Withdrawal, 500),
+        ] {
+            let req = CashMovementRequest {
+                shift_id: shift.shift_id,
+                request_id: id.into(),
+                kind,
+                amount_cents: amount,
+                reason: "Wechselgeld".into(),
+            };
+            register.prepare_movement(dir, req.clone()).unwrap();
+            register.cash_movement(dir, req).unwrap();
+            register.acknowledge_movement(dir, id, true).unwrap();
+        }
+        reserve_cash(register, dir, "bar", None);
+        register.save(bosna("bar"), None).unwrap();
+        let mut previous = Some("bar".to_string());
+        for id in ["karte", "karte2"] {
+            register
+                .reserve(dir, card_request(id), previous.clone())
+                .unwrap();
+            register.confirm_card(dir, id).unwrap();
+            register.save(planned(&card_request(id)), None).unwrap();
+            previous = Some(id.into());
+        }
+        for (id, sale_id) in [("bar-storno", 1), ("karte-storno", 2)] {
+            register
+                .reverse_sale(
+                    dir,
+                    ReverseSaleRequest {
+                        request_id: id.into(),
+                        sale_id,
+                        reason: "Retour".into(),
+                    },
+                )
+                .unwrap();
+        }
+        register.refund(dir, 5).unwrap();
+        let expected = register.get_shift(dir).unwrap().unwrap().expected_cents;
+        assert_eq!(expected, 10_000 + 2_000 - 500);
+        register
+            .close_shift(
+                dir,
+                CloseShiftRequest {
+                    request_id: "zu".into(),
+                    shift_id: shift.shift_id,
+                    counted_cents: expected - 20,
+                    note: "Fehlbetrag".into(),
+                },
+            )
+            .unwrap();
+        register
+            .open_shift(
+                dir,
+                OpenShiftRequest {
+                    request_id: "auf2".into(),
+                    opening_cents: expected - 20,
+                },
+            )
+            .unwrap();
+        register
+            .reverse_sale(
+                dir,
+                ReverseSaleRequest {
+                    request_id: "karte2-storno".into(),
+                    sale_id: 3,
+                    reason: "Retour".into(),
+                },
+            )
+            .unwrap();
+    }
+
+    /// Alles, was die Kasse nach einer Wiederherstellung anzeigt.
+    fn register_view(register: &Register, dir: &Path) -> String {
+        let mut view = vec![
+            format!("{:?}", register.get_shift(dir).unwrap()),
+            format!("{:?}", register.list_shifts(dir, None).unwrap()),
+            format!("{:?}", register.business(dir).unwrap()),
+            format!("{:?}", register.list_sales(dir, None).unwrap()),
+        ];
+        for sale_id in 1..=6 {
+            view.push(format!("{:?}", register.get_receipt(dir, sale_id).unwrap()));
+        }
+        for day in register.booking_days(dir).unwrap() {
+            let (from, to) = crate::store::vienna_day_bounds(&day).unwrap();
+            view.push(format!(
+                "{:?}",
+                register.daily_report(dir, &from, &to).unwrap()
+            ));
+            let query = SalesQuery {
+                date: Some(day),
+                ..SalesQuery::default()
+            };
+            view.push(format!("{:?}", register.search_sales(dir, query).unwrap()));
+        }
+        view.join("\n")
+    }
+
+    /// Befund f-mxuvlds11axe: Die geprüfte Sicherung enthält Schichten,
+    /// Bewegungen, Belege, Stornos, Erstattungen und Berichte unverändert.
+    /// Ein widersprüchlicher Bestand erhält nie das Kennzeichen „geprueft“.
+    #[test]
+    fn verified_backup_restores_shifts_movements_receipts_and_reports() {
+        let dir = Directory::new();
+        let live = dir.0.join("live");
+        let register = Register::default();
+        phase_four_day(&register, &live);
+        let shift = register.get_shift(&live).unwrap().unwrap();
+        assert_eq!(
+            (shift.open_card_refund_count, shift.open_card_refund_cents),
+            (1, 490)
+        );
+        let closed = register.list_shifts(&live, None).unwrap().shifts;
+        assert_eq!(closed[0].difference_cents, Some(-20));
+        assert_eq!(closed[0].open_card_refund_count, 0);
+        let expected = register_view(&register, &live);
+        let status = crate::backup::maintain(&register, &live).unwrap();
+        assert!(!status.failed && !status.overdue && !status.cleanup_failed);
+        let set = fs::read_dir(live.join("sicherungen"))
+            .unwrap()
+            .map(|e| e.unwrap().path())
+            .find(|p| p.join("geprueft").is_file())
+            .unwrap();
+        let restored_dir = dir.0.join("wiederhergestellt");
+        fs::create_dir(&restored_dir).unwrap();
+        for name in ["demo.sqlite3", "checkout.sqlite3"] {
+            fs::copy(set.join(name), restored_dir.join(name)).unwrap();
+        }
+        let restored = Register::default();
+        restored.recover(&restored_dir).unwrap();
+        assert_eq!(register_view(&restored, &restored_dir), expected);
+        drop(restored);
+
+        // Jeder einzelne Widerspruch lässt die Prüfung der Kopie scheitern.
+        let unlock =
+            "DROP TRIGGER journal_entries_no_update; DROP TRIGGER cash_movements_no_update; \
+                      DROP TRIGGER shifts_closed_immutable;";
+        let corruptions = [
+            "UPDATE journal_entries SET amount_cents = amount_cents + 1 WHERE kind = 'shift_open' AND shift_id = 1",
+            "UPDATE journal_entries SET created_at = '2001-01-01T00:00:00.000Z' WHERE kind = 'shift_close'",
+            "UPDATE journal_entries SET created_at = '2001-01-01T00:00:00.000Z' WHERE kind = 'card_refund'",
+            "UPDATE journal_entries SET amount_cents = amount_cents + 1 WHERE kind = 'card_refund'",
+            "UPDATE journal_entries SET cash_cents = 0 WHERE kind = 'sale' AND cash_cents > 0",
+            "UPDATE journal_entries SET created_at = '2001-01-01T00:00:00.000Z' WHERE kind = 'sale'",
+            "UPDATE journal_entries SET shift_id = 2 WHERE kind = 'deposit'",
+            "UPDATE journal_entries SET shift_id = 2 WHERE kind = 'reversal' AND sale_id = 4",
+            "UPDATE cash_movements SET created_at = '2001-01-01T00:00:00.000Z' WHERE kind = 'withdrawal'",
+            "UPDATE cash_movements SET amount_cents = amount_cents + 1 WHERE kind = 'deposit'",
+            "UPDATE shifts SET expected_cents = expected_cents + 5, difference_cents = difference_cents - 5 WHERE id = 1",
+            "UPDATE shifts SET opened_at = '2001-01-01T00:00:00.000Z' WHERE id = 1",
+            "UPDATE payments SET refund_confirmed_at = '2001-01-01T00:00:00.000Z' WHERE refund_status = 'confirmed'",
+        ];
+        for (i, corruption) in corruptions.iter().enumerate() {
+            let copy = dir.0.join(format!("kaputt-{i}"));
+            fs::create_dir(&copy).unwrap();
+            for name in ["demo.sqlite3", "checkout.sqlite3"] {
+                fs::copy(set.join(name), copy.join(name)).unwrap();
+            }
+            assert!(verify_backup(&copy).is_ok(), "{corruption}");
+            sql(
+                &copy.join("demo.sqlite3"),
+                &format!("{unlock} {corruption};"),
+            );
+            assert!(verify_backup(&copy).is_err(), "{corruption}");
+        }
+
+        // Ein widersprüchlicher Live-Bestand wird nicht als geprüft veröffentlicht.
+        let broken = dir.0.join("defekt");
+        let register = Register::default();
+        phase_four_day(&register, &broken);
+        sql(
+            &broken.join("demo.sqlite3"),
+            &format!("{unlock} {};", corruptions[1]),
+        );
+        let status = crate::backup::maintain(&register, &broken).unwrap();
+        assert!(status.failed && !status.cleanup_failed);
+        assert_eq!(fs::read_dir(broken.join("sicherungen")).unwrap().count(), 0);
+    }
+
+    fn movement(id: &str, deposit: bool, amount_cents: i64) -> CashMovementRequest {
+        use crate::store::CashMovementKind;
+        CashMovementRequest {
+            shift_id: 1,
+            request_id: id.into(),
+            kind: if deposit {
+                CashMovementKind::Deposit
+            } else {
+                CashMovementKind::Withdrawal
+            },
+            amount_cents,
+            reason: "Wechselgeld".into(),
+        }
+    }
+
+    #[test]
+    fn movement_intent_survives_restart_until_confirmed() {
+        let dir = Directory::new();
+        let d = &dir.0;
+        let r = Register::default();
+        r.recover(d).unwrap();
+        ensure_shift(&r, d);
+        let req = movement("ein", true, 500);
+        r.prepare_movement(d, req.clone()).unwrap();
+        drop(r);
+        let r = Register::default();
+        r.recover(d).unwrap();
+        assert_eq!(r.pending_movement(d).unwrap().as_ref(), Some(&req));
+        r.cash_movement(d, req.clone()).unwrap();
+        drop(r);
+        let r = Register::default();
+        r.recover(d).unwrap();
+        assert_eq!(r.pending_movement(d).unwrap().as_ref(), Some(&req));
+        assert!(r
+            .prepare_movement(d, movement("ein-neu", true, 500))
+            .is_err());
+        assert!(r.acknowledge_movement(d, "ein", false).is_err());
+        assert!(r
+            .close_shift(
+                d,
+                CloseShiftRequest {
+                    shift_id: 1,
+                    request_id: "ende".into(),
+                    counted_cents: 500,
+                    note: String::new()
+                }
+            )
+            .is_err());
+        assert_eq!(r.cash_movement(d, req).unwrap().expected_cents, 500);
+        r.acknowledge_movement(d, "ein", true).unwrap();
+        assert_eq!(r.pending_movement(d).unwrap(), None);
+        let canceled = movement("abbruch", true, 100);
+        r.prepare_movement(d, canceled.clone()).unwrap();
+        r.acknowledge_movement(d, "abbruch", false).unwrap();
+        assert!(r.cash_movement(d, canceled).is_err());
+        assert_eq!(r.get_shift(d).unwrap().unwrap().movements.len(), 1);
+    }
+
+    #[test]
+    fn round_up_survives_recovery_and_verified_backup() {
+        let dir = Directory::new();
+        let r = Register::default();
+        r.recover(&dir.0).unwrap();
+        ensure_shift(&r, &dir.0);
+        let mut req = bosna("runde");
+        req.payments[0].tendered_cents = 500;
+        req.payments[0].tip_cents = 10;
+        req.payments[0].confirmed = false;
+        r.reserve(&dir.0, req.clone(), None).unwrap();
+        drop(r);
+        let r = Register::default();
+        let resumed = r.recover(&dir.0).unwrap().unwrap();
+        assert_eq!(resumed.request, req);
+        let sale = r.save(planned(&req), None).unwrap();
+        assert_eq!((sale.total_cents, sale.change_cents), (490, 0));
+        let target = dir.0.join("probe");
+        r.backup(&dir.0, &target).unwrap();
+        verify_backup(&target).unwrap();
+        let restored = Register::default();
+        restored.recover(&target).unwrap();
+        assert_eq!(
+            restored
+                .get_receipt(&target, sale.sale_id)
+                .unwrap()
+                .payments[0]
+                .tip_cents,
+            10
+        );
+        assert_eq!(
+            restored.get_shift(&target).unwrap().unwrap().expected_cents,
+            500
+        );
     }
 }

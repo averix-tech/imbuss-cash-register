@@ -33,6 +33,7 @@ function emptyReport(date = '2026-12-19'): DailyReport {
     generatedAt: '2026-12-19T19:00:00.000Z',
     sales: { count: 0, amountCents: 0 },
     reversals: { count: 0, amountCents: 0 },
+    tipCents: 0, openCardRefundCents: 0, cardRefundsConfirmedCents: 0, confirmedCardRefunds: [],
     revenueCents: 0, depositsCents: 0, withdrawalsCents: 0, cashFlowCents: 0,
     payments: [
       { method: 'cash', salesCents: 0, reversalCents: 0, totalCents: 0 },
@@ -57,6 +58,8 @@ function busyReport(): DailyReport {
     generatedAt: '2026-12-19T19:00:00.000Z',
     sales: { count: 3, amountCents: 3350 },
     reversals: { count: 1, amountCents: -2010 },
+    tipCents: 0, openCardRefundCents: 0, cardRefundsConfirmedCents: 1000,
+    confirmedCardRefunds: [{ saleId: 44, amountCents: 1000, confirmedAt: '2026-12-19T12:00:00.000Z' }],
     revenueCents: 1340, depositsCents: 2000, withdrawalsCents: 5000, cashFlowCents: -2550,
     payments: [
       { method: 'cash', salesCents: 1460, reversalCents: -1010, totalCents: 450 },
@@ -83,25 +86,33 @@ function busyReport(): DailyReport {
       },
     ],
     receipts: [
-      { saleId: 41, createdAt: '2026-12-19T11:30:05.000Z', isReversal: false, reversalOfSaleId: null, totalCents: 2010, cashCents: 1010, cardCents: 1000 },
-      { saleId: 42, createdAt: '2026-12-19T11:35:00.000Z', isReversal: false, reversalOfSaleId: null, totalCents: 450, cashCents: 450, cardCents: 0 },
-      { saleId: 43, createdAt: '2026-12-19T11:40:00.000Z', isReversal: false, reversalOfSaleId: null, totalCents: 890, cashCents: 0, cardCents: 890 },
-      { saleId: 44, createdAt: '2026-12-19T11:42:00.000Z', isReversal: true, reversalOfSaleId: 41, totalCents: -2010, cashCents: -1010, cardCents: -1000 },
+      { shiftId: 2, tipCents: 0, cardRefundConfirmedAt: null, saleId: 41, createdAt: '2026-12-19T11:30:05.000Z', isReversal: false, reversalOfSaleId: null, totalCents: 2010, cashCents: 1010, cardCents: 1000 },
+      { shiftId: 2, tipCents: 0, cardRefundConfirmedAt: null, saleId: 42, createdAt: '2026-12-19T11:35:00.000Z', isReversal: false, reversalOfSaleId: null, totalCents: 450, cashCents: 450, cardCents: 0 },
+      { shiftId: 2, tipCents: 0, cardRefundConfirmedAt: null, saleId: 43, createdAt: '2026-12-19T11:40:00.000Z', isReversal: false, reversalOfSaleId: null, totalCents: 890, cashCents: 0, cardCents: 890 },
+      { shiftId: 2, tipCents: 0, cardRefundConfirmedAt: '2026-12-19T12:00:00.000Z', saleId: 44, createdAt: '2026-12-19T11:42:00.000Z', isReversal: true, reversalOfSaleId: 41, totalCents: -2010, cashCents: -1010, cardCents: -1000 },
     ],
     movements: [
       { movementId: 3, requestId: 'mv-3', shiftId: 2, createdAt: '2026-12-19T13:00:00.000Z', kind: 'withdrawal', amountCents: 5000, reason: 'Bankeinzahlung; "Filiale" Nord' },
       { movementId: 4, requestId: 'mv-4', shiftId: 2, createdAt: '2026-12-19T14:00:00.000Z', kind: 'deposit', amountCents: 2000, reason: '=Münzrollen' },
     ],
-    shifts: [],
+    shifts: [{
+      openCardRefundCount: 0, openCardRefundCents: 0,
+      shiftId: 2, status: 'open', openRequestId: 'begin', closeRequestId: null,
+      openedAt: '2026-12-19T06:00:00.000Z', closedAt: null, openingCents: 15000,
+      expectedCents: 12450, countedCents: null, differenceCents: null,
+      totals: { tipCents: 0, openingCents: 15000, depositCents: 2000, withdrawalCents: 5000,
+        cashSalesCents: 1460, cashRefundCents: 1010, expectedCents: 12450 },
+      movements: [],
+    }],
     journal: [
-      { entryId: 10, createdAt: '2026-12-19T06:00:00.000Z', kind: 'shift_open', shiftId: 2, saleId: null, movementId: null, amountCents: 15000, cashCents: 0 },
-      { entryId: 11, createdAt: '2026-12-19T11:30:05.000Z', kind: 'sale', shiftId: 2, saleId: 41, movementId: null, amountCents: 2010, cashCents: 1010 },
-      { entryId: 12, createdAt: '2026-12-19T11:35:00.000Z', kind: 'sale', shiftId: 2, saleId: 42, movementId: null, amountCents: 450, cashCents: 450 },
-      { entryId: 13, createdAt: '2026-12-19T11:40:00.000Z', kind: 'sale', shiftId: 2, saleId: 43, movementId: null, amountCents: 890, cashCents: 0 },
-      { entryId: 14, createdAt: '2026-12-19T11:42:00.000Z', kind: 'reversal', shiftId: 2, saleId: 44, movementId: null, amountCents: -2010, cashCents: -1010 },
-      { entryId: 15, createdAt: '2026-12-19T12:00:00.000Z', kind: 'card_refund', shiftId: 2, saleId: 44, movementId: null, amountCents: -1000, cashCents: 0 },
-      { entryId: 16, createdAt: '2026-12-19T13:00:00.000Z', kind: 'withdrawal', shiftId: 2, saleId: null, movementId: 3, amountCents: -5000, cashCents: -5000 },
-      { entryId: 17, createdAt: '2026-12-19T14:00:00.000Z', kind: 'deposit', shiftId: 2, saleId: null, movementId: 4, amountCents: 2000, cashCents: 2000 },
+      { tipCents: 0, entryId: 10, createdAt: '2026-12-19T06:00:00.000Z', kind: 'shift_open', shiftId: 2, saleId: null, movementId: null, amountCents: 15000, cashCents: 0 },
+      { tipCents: 0, entryId: 11, createdAt: '2026-12-19T11:30:05.000Z', kind: 'sale', shiftId: 2, saleId: 41, movementId: null, amountCents: 2010, cashCents: 1010 },
+      { tipCents: 0, entryId: 12, createdAt: '2026-12-19T11:35:00.000Z', kind: 'sale', shiftId: 2, saleId: 42, movementId: null, amountCents: 450, cashCents: 450 },
+      { tipCents: 0, entryId: 13, createdAt: '2026-12-19T11:40:00.000Z', kind: 'sale', shiftId: 2, saleId: 43, movementId: null, amountCents: 890, cashCents: 0 },
+      { tipCents: 0, entryId: 14, createdAt: '2026-12-19T11:42:00.000Z', kind: 'reversal', shiftId: 2, saleId: 44, movementId: null, amountCents: -2010, cashCents: -1010 },
+      { tipCents: 0, entryId: 15, createdAt: '2026-12-19T12:00:00.000Z', kind: 'card_refund', shiftId: 2, saleId: 44, movementId: null, amountCents: -1000, cashCents: 0 },
+      { tipCents: 0, entryId: 16, createdAt: '2026-12-19T13:00:00.000Z', kind: 'withdrawal', shiftId: 2, saleId: null, movementId: 3, amountCents: -5000, cashCents: -5000 },
+      { tipCents: 0, entryId: 17, createdAt: '2026-12-19T14:00:00.000Z', kind: 'deposit', shiftId: 2, saleId: null, movementId: 4, amountCents: 2000, cashCents: 2000 },
     ],
   }
 }
@@ -199,6 +210,7 @@ it('CSV-Summen entsprechen den gelieferten Berichtswerten und dem Journal', () =
     ['Verkäufe', '3', '33,50'],
     ['Stornos', '1', '-20,10'],
     ['Umsatz', '', '13,40'],
+    ['Kartenerstattungen bestätigt', '1', '10,00'],
   ])
 
   const payments = section(csv, 'Zahlungsart;')
@@ -220,7 +232,7 @@ it('CSV-Summen entsprechen den gelieferten Berichtswerten und dem Journal', () =
 
   const receipts = section(csv, 'Referenz;Zeitpunkt;Art;Bezug')
   expect(receipts.map(row => row[0])).toEqual(['V-41', 'V-42', 'V-43', 'S-44'])
-  expect(receipts[3]).toEqual(['S-44', '19.12.2026 12:42:00', 'Storno', 'V-41', '-20,10', '-10,10', '-10,00'])
+  expect(receipts[3]).toEqual(['S-44', '19.12.2026 12:42:00', 'Storno', 'V-41', '-20,10', '-10,10', '-10,00', '0,00'])
   expect(receipts.reduce((sum, row) => sum + toCents(row[4]!), 0)).toBe(report.revenueCents)
   // Splitzahlung: Bar- und Kartenanteil ergeben den Belegbetrag.
   for (const row of receipts) expect(toCents(row[5]!) + toCents(row[6]!)).toBe(toCents(row[4]!))
@@ -255,7 +267,7 @@ it('CSV-Summen entsprechen den gelieferten Berichtswerten und dem Journal', () =
 it('exportiert einen leeren Tag mit Nullsummen', () => {
   const csv = dailyReportCsv(emptyReport('2026-12-18'))
   expect(csv.startsWith('\uFEFFTagesbericht;2026-12-18')).toBe(true)
-  expect(section(csv, 'Übersicht;')).toEqual([['Verkäufe', '0', '0,00'], ['Stornos', '0', '0,00'], ['Umsatz', '', '0,00']])
+  expect(section(csv, 'Übersicht;')).toEqual([['Verkäufe', '0', '0,00'], ['Stornos', '0', '0,00'], ['Umsatz', '', '0,00'], ['Kartenerstattungen bestätigt', '0', '0,00']])
   expect(section(csv, 'USt-Satz %;')).toEqual([['Summe', '0,00', '0,00', '0,00', '0,00', '0,00', '0,00', '0,00', '0,00', '0,00']])
   expect(section(csv, 'Journal-Nr.;').map(row => row[0])).toEqual(['Summe Umsatz', 'Summe Bargeldbewegung'])
 })
@@ -269,7 +281,7 @@ it('gleicht Bericht und Journal ab und meldet Abweichungen', () => {
   expect(failed).toEqual([
     'Journal (Verkäufe und Stornos) = Umsatz', 'Anzahl Belege im Journal',
     'Stornos · Anzahl', 'Stornos · Journal', 'Stornos · Bar laut Journal',
-    'Stornos · Karte/Bankomat laut Journal', 'Bargeldänderung laut Journal',
+    'Stornos · Karte/Bankomat laut Journal', 'SCH-2 · Bargeld laut Journal', 'SCH-2 · Barstorno', 'Bargeldänderung laut Journal',
   ])
 })
 
@@ -408,17 +420,18 @@ it('erkennt falsche USt und ausgeglichene Fehler bei Einlagen und Entnahmen', ()
 it('gleicht die Bargeldänderung und den Schichtabschluss mit der CSV ab', async () => {
   const report = busyReport()
   report.shifts = [{
+    openCardRefundCents: 0, openCardRefundCount: 0,
     shiftId: 2, status: 'closed', openRequestId: 'begin', closeRequestId: 'end',
     openedAt: '2026-12-19T06:00:00.000Z', closedAt: '2026-12-19T18:00:00.000Z',
     openingCents: 15000, expectedCents: 12450, countedCents: 12400, differenceCents: -50,
     totals: {
-      openingCents: 15000, depositCents: 2000, withdrawalCents: 5000,
+      tipCents: 0, openingCents: 15000, depositCents: 2000, withdrawalCents: 5000,
       cashSalesCents: 1460, cashRefundCents: 1010, expectedCents: 12450,
     },
     movements: report.movements,
   }]
   report.journal.push({
-    entryId: 18, createdAt: '2026-12-19T18:00:00.000Z', kind: 'shift_close', shiftId: 2,
+    tipCents: 0, entryId: 18, createdAt: '2026-12-19T18:00:00.000Z', kind: 'shift_close', shiftId: 2,
     saleId: null, movementId: null, amountCents: 12400, cashCents: 0,
   })
   const storage = reportStorage(() => report)
@@ -461,4 +474,90 @@ it('erlaubt nach Mitternacht in Wien den neuen Tag ohne Neustart', async () => {
   expect(storage.dailyReport).toHaveBeenLastCalledWith('2026-12-20')
   expect(wrapper.get('.report-title').text()).toContain('20.12.2026')
   wrapper.unmount()
+})
+
+it('sperrt den Export für abweichende Schicht- und Erstattungswerte', async () => {
+  const cases: Array<(r: DailyReport) => void> = [
+    r => { r.shifts[0]!.totals.cashSalesCents++ },
+    r => { r.shifts[0]!.expectedCents = 12500 },
+    r => { r.shifts[0]!.differenceCents = 5 },
+    r => { r.shifts[0]!.openedAt = '2026-12-19T06:00:01.000Z' },
+    r => { r.shifts.length = 0 },
+    r => { r.openCardRefundCents = 1000 },
+    r => { r.cardRefundsConfirmedCents++ },
+    r => { r.confirmedCardRefunds[0]!.amountCents++ },
+    r => { r.confirmedCardRefunds[0]!.confirmedAt = '2026-12-19T12:01:00.000Z' },
+    r => { r.receipts[3]!.cardRefundConfirmedAt = null },
+    r => { r.journal.find(e => e.kind === 'card_refund')!.amountCents++ },
+    r => { r.journal.find(e => e.kind === 'card_refund')!.createdAt = '2026-12-19T12:01:00.000Z' },
+  ]
+  const storage = reportStorage(busyReport)
+  const wrapper = mount(OperationsDialog, { props: { storage, initialTab: 'report' } })
+  await flushPromises()
+  for (const change of cases) {
+    const report = busyReport()
+    change(report)
+    storage.dailyReport.mockResolvedValueOnce(report)
+    await wrapper.get('.reload-report').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.export-csv').attributes('disabled'), String(change)).toBeDefined()
+    await wrapper.get('.export-csv').trigger('click')
+  }
+  expect(storage.exportCsv).not.toHaveBeenCalled()
+})
+
+it('zeigt eine später bestätigte Erstattung am Bestätigungstag ohne erneuten Umsatz', async () => {
+  const report = emptyReport()
+  const old = busyReport()
+  report.journal = old.journal.filter(e => e.kind === 'card_refund')
+  report.confirmedCardRefunds = old.confirmedCardRefunds
+  report.cardRefundsConfirmedCents = 1000
+  const storage = reportStorage(() => report)
+  const wrapper = mount(OperationsDialog, { props: { storage, initialTab: 'report' } })
+  await flushPromises()
+  expect(normalize(wrapper.get('.confirmed-refunds').text())).toContain('€ 10,00')
+  expect(normalize(wrapper.get('.kpi-net').text())).toContain('€ 0,00')
+  await wrapper.get('.export-csv').trigger('click')
+  await flushPromises()
+  expect(storage.exportCsv.mock.calls[0]![1]).toContain('Kartenerstattungen bestätigt;1;10,00')
+  expect(storage.exportCsv.mock.calls[0]![1]).toContain('S-44;19.12.2026 13:00:00;10,00')
+})
+
+it('prüft Schichtabschlüsse und lässt schichtübergreifende Tage zu', () => {
+  const report = busyReport()
+  const shift = report.shifts[0]!
+  shift.status = 'closed'
+  shift.closedAt = '2026-12-20T05:30:00.000Z'
+  shift.countedCents = 12400
+  shift.differenceCents = -50
+  shift.closeRequestId = 'end'
+  expect(reportChecks(report).every(check => check.ok)).toBe(true)
+  shift.differenceCents = -51
+  expect(reportChecks(report).some(check => !check.ok)).toBe(true)
+  shift.differenceCents = -50
+  shift.closedAt = '2026-12-19T18:00:00.000Z'
+  expect(reportChecks(report).some(check => !check.ok)).toBe(true)
+  report.journal.push({
+    entryId: 18, kind: 'shift_close', createdAt: shift.closedAt, amountCents: 12400,
+    shiftId: 2, cashCents: 0, tipCents: 0, movementId: null, saleId: null,
+  })
+  expect(reportChecks(report).every(check => check.ok)).toBe(true)
+  report.journal.at(-1)!.amountCents++
+  expect(reportChecks(report).some(check => !check.ok)).toBe(true)
+})
+
+it('weist Trinkgeld separat von Umsatz und Barverkäufen aus', () => {
+  const report = busyReport()
+  report.receipts[0]!.tipCents = 50
+  report.journal[1]!.tipCents = 50
+  report.journal[1]!.cashCents += 50
+  report.tipCents = 50
+  report.cashFlowCents += 50
+  report.shifts[0]!.totals.tipCents = 50
+  report.shifts[0]!.expectedCents = report.shifts[0]!.totals.expectedCents += 50
+  expect(reportChecks(report).every(check => check.ok)).toBe(true)
+  const csv = dailyReportCsv(report)
+  expect(csv).toContain('Bartrinkgeld;;0,50')
+  expect(csv).toContain('Summe Umsatz;;;;;13,40;4,50')
+  expect(csv).toContain('Bargeldänderung;-25,00')
 })

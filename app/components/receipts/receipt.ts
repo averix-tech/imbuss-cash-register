@@ -8,13 +8,17 @@ export type ReceiptBusiness = {
   registerId: string
 }
 
-export type ReceiptMode = 'original' | 'copy' | 'kitchen'
+/**
+ * original: erster Kundenbeleg; copy: Kundenbeleg-Nachdruck; kitchen: erster Küchenbon
+ * nach dem Verkauf; kitchen-copy: Küchenbon-Nachdruck aus dem Verlauf.
+ */
+export type ReceiptMode = 'original' | 'copy' | 'kitchen' | 'kitchen-copy'
 
 /** Suchanfrage aus dem Verkaufsverlauf; Datum im Format YYYY-MM-DD, leer = alle. */
 export type HistorySearch = { number: string, date: string }
 
 /** Anforderung eines Nachdrucks oder Küchenbons aus dem Verlauf. */
-export type ReceiptRequest = { saleId: number, mode: 'copy' | 'kitchen' }
+export type ReceiptRequest = { saleId: number, mode: 'copy' | 'kitchen-copy' }
 
 /**
  * Vom Backend gespeicherte Position. Die Beträge wurden beim Verkauf festgeschrieben
@@ -61,6 +65,7 @@ export type ReceiptModel = {
   subtotalCents: number
   discountCents: number
   totalCents: number
+  tipCents: number
   cashCents: number
   cardCents: number
   tenderedCents: number
@@ -91,6 +96,24 @@ export function formatReceiptTime(value: string): string {
 /** Steuersatz in österreichischer Schreibweise, z. B. „4,9 %“. */
 export function formatVatRate(rate: number): string {
   return `${rate.toLocaleString('de-AT', { maximumFractionDigits: 2 })} %`
+}
+
+/** Erkennt Küchenbons, gleich ob erster Bon oder Nachdruck. */
+export function isKitchenMode(mode: ReceiptMode): boolean {
+  return mode === 'kitchen' || mode === 'kitchen-copy'
+}
+
+/**
+ * Normalisiert eine eingegebene Belegreferenz auf die reine Nummer. Akzeptiert
+ * „12“, „Nr. 12“ sowie die Bericht- und CSV-Referenzen „V-12“ (Verkauf) und
+ * „S-12“ (Storno). Verkäufe und Stornos teilen sich einen Nummernkreis.
+ * Liefert null bei ungültiger Eingabe und '' bei leerer Eingabe.
+ */
+export function normalizeReceiptReference(value: string): string | null {
+  const trimmed = value.trim()
+  if (!trimmed) return ''
+  const match = /^(?:Nr\.?\s*|[VS]\s*-\s*)?([1-9]\d{0,15})$/i.exec(trimmed)
+  return match ? match[1]! : null
 }
 
 /** Entfernt Bidi-Steuerzeichen, damit gespeicherte Texte den Beleg nicht umordnen. */
@@ -130,7 +153,7 @@ export function buildReceipt(sale: SaleRecord, mode: ReceiptMode): ReceiptModel 
     tenderedCents: payment.tenderedCents,
     changeCents: Number.isSafeInteger(payment.changeCents)
       ? payment.changeCents as number
-      : payment.method === 'cash' ? payment.tenderedCents - payment.amountCents : 0,
+      : payment.method === 'cash' ? payment.tenderedCents - payment.amountCents - (payment.tipCents ?? 0) : 0,
     confirmed: payment.confirmed,
   }))
   const cash = payments.filter(payment => payment.method === 'cash')
@@ -139,13 +162,14 @@ export function buildReceipt(sale: SaleRecord, mode: ReceiptMode): ReceiptModel 
     isReversal,
     reversalOfSaleId: sale.reversalOfSaleId ?? null,
     reversalReason: sale.reversalReason ? receiptText(sale.reversalReason) : null,
-    isCopy: mode === 'copy',
+    isCopy: mode === 'copy' || mode === 'kitchen-copy',
     issuedAt: formatReceiptTime(sale.createdAt),
     lines,
     subtotalCents,
     // Gespeicherter Rabatt ist positiv bei Verkäufen und negativ bei Stornos.
     discountCents,
     totalCents: sale.totalCents,
+    tipCents: sale.payments.reduce((sum, p) => sum + (p.tipCents ?? 0), 0),
     cashCents: cash.reduce((sum, payment) => sum + payment.amountCents, 0),
     cardCents: payments
       .filter(payment => payment.method === 'card')

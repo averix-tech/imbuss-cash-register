@@ -59,6 +59,7 @@ fn cash(amount_cents: i64, tendered_cents: i64) -> Payment {
         method: PaymentMethod::Cash,
         amount_cents,
         tendered_cents,
+        tip_cents: 0,
         confirmed: true,
     }
 }
@@ -68,6 +69,7 @@ fn card(amount_cents: i64) -> Payment {
         method: PaymentMethod::Card,
         amount_cents,
         tendered_cents: amount_cents,
+        tip_cents: 0,
         confirmed: true,
     }
 }
@@ -340,6 +342,7 @@ fn validates_discount_and_payments_strictly() {
                 method: PaymentMethod::Card,
                 amount_cents: total,
                 tendered_cents: total,
+                tip_cents: 0,
                 confirmed: false,
             }],
         ),
@@ -349,6 +352,7 @@ fn validates_discount_and_payments_strictly() {
                 method: PaymentMethod::Card,
                 amount_cents: total,
                 tendered_cents: total + 1,
+                tip_cents: 0,
                 confirmed: true,
             }],
         ),

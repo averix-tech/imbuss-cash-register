@@ -92,6 +92,10 @@ const previewChangeCents = computed<number | null>(() => {
   return cashGivenCents.value - cashDueCents.value
 })
 
+const roundUp = ref(false)
+const tipCents = computed(() => roundUp.value ? previewChangeCents.value ?? 0 : 0)
+watch([mode, cashGivenInput, cardAmountInput, () => props.totalCents], () => { roundUp.value = false })
+
 const canConfirm = computed(() => {
   if (locked.value || !validTotal.value || shownInputError.value !== '') return false
   if (mode.value === 'cash') {
@@ -128,6 +132,7 @@ function buildPayments(): Payment[] | null {
       method: 'cash',
       amountCents: props.totalCents,
       tenderedCents: cashGivenCents.value,
+      ...(tipCents.value ? { tipCents: tipCents.value } : {}),
       confirmed: true,
     }]
   }
@@ -147,6 +152,7 @@ function buildPayments(): Payment[] | null {
       method: 'cash',
       amountCents: cashDueCents.value,
       tenderedCents: cashGivenCents.value,
+      ...(tipCents.value ? { tipCents: tipCents.value } : {}),
       confirmed: true,
     },
     {
@@ -391,8 +397,14 @@ onUnmounted(() => {
                 <dd class="open-amount">{{ formatEuro(previewOpenCents) }}</dd>
               </div>
               <div v-else-if="previewChangeCents !== null" class="change-row">
-                <dt>Rückgeld</dt>
-                <dd class="change-amount">{{ formatEuro(previewChangeCents) }}</dd>
+                <dt>
+                  <button v-if="previewChangeCents" class="tip-button" type="button" :disabled="locked"
+                    :aria-pressed="roundUp" @click="roundUp = !roundUp">
+                    {{ roundUp ? '✓ Trinkgeld' : 'Stimmt so' }} · {{ formatEuro(previewChangeCents) }}
+                  </button>
+                  <span v-else>Rückgeld</span>
+                </dt>
+                <dd class="change-amount"><small v-if="previewChangeCents">Rückgeld </small>{{ formatEuro(previewChangeCents - tipCents) }}</dd>
               </div>
               <div v-if="mode === 'split'" class="card-status-row">
                 <dt>Karte</dt>
@@ -641,6 +653,10 @@ button.icon-button {
 .payment-preview dt { color: var(--muted, #53687f); font-size: .88rem; font-weight: 650; }
 .payment-preview dd { font-weight: 800; text-align: right; }
 .open-row .open-amount { color: #9a3412; font-size: 1.12rem; }
+.payment-preview > .change-row { align-items: center; flex-wrap: wrap; }
+.tip-button { min-height: 44px; padding: 6px 9px; border: 1px solid #aac6ef; border-radius: 9px; background: white; }
+.tip-button[aria-pressed="true"] { color: white; background: #146645; border-color: #146645; }
+.change-amount small { font-size: .82rem; font-weight: 600; }
 .change-row .change-amount { color: #0b6b47; font-size: 1.18rem; }
 .card-status-row dd { font-size: .88rem; }
 .vat-section { display: flex; flex-direction: column; gap: 6px; }

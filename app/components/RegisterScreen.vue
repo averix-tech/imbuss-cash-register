@@ -57,7 +57,8 @@ async function checkBackup() {
     const status = await bounded(props.storage.maintainBackup(), 60000)
     backupWarning.value = status.failed
       ? (status.overdue ? 'Geprüfte Sicherung überfällig. Speicher prüfen.' : 'Sicherung fehlgeschlagen. Speicher prüfen.')
-      : status.overdue ? 'Überfällige Sicherung wurde nachgeholt und geprüft.' : ''
+      : status.cleanupFailed ? 'Sicherung geprüft. Alte Sicherungen konnten nicht entfernt werden. Speicherplatz prüfen.'
+        : status.overdue ? 'Überfällige Sicherung wurde nachgeholt und geprüft.' : ''
   } catch {
     backupWarning.value = 'Sicherung überfällig oder ungeprüft. Speicher prüfen.'
   } finally {
@@ -447,11 +448,12 @@ function confirmSale(request: SaleRequest, result: SaleResult, recovered: boolea
   previousId = request.requestId
   reset()
   closeDialog()
+  const tip = request.payments.find(p => p.method === 'cash')?.tipCents
   const change = result.changeCents ? ' · Rückgeld ' + formatEuro(result.changeCents) : ''
   const methods = request.payments.map(p => p.method === 'cash' ? 'Bar' : 'Karte').join(' + ')
   success.value = reversal
     ? 'Verkauf Nr. ' + result.saleId + ' wurde bereits storniert (Nr. ' + reversal + ').'
-    : 'Verkauf Nr. ' + result.saleId + ' · ' + formatEuro(result.totalCents) + ' · ' + methods + change
+    : 'Verkauf Nr. ' + result.saleId + ' · ' + formatEuro(result.totalCents) + ' · ' + methods + change + (tip ? ' · Trinkgeld ' + formatEuro(tip) : '')
   if (reversal && request.payments.some(p => p.method === 'card')) {
     success.value += ' Status der Kartenerstattung im Verlauf prüfen.'
   }
@@ -463,7 +465,7 @@ function pending(request: SaleRequest, message: string) {
   active = request
   draft.value = createOrderDraft(request.lines, request.note, request.discountCents)
   const payments = request.payments.map(p =>
-    (p.method === 'cash' ? 'Bar ' : 'Karte ') + formatEuro(p.amountCents),
+    (p.method === 'cash' ? 'Bar ' : 'Karte ') + formatEuro(p.amountCents) + (p.tipCents ? ' + Trinkgeld ' + formatEuro(p.tipCents) : ''),
   ).join(' + ')
   error.value = message + ' ' + payments + '. Bitte keine erneute Zahlung anfordern.'
   phase.value = 'pending'

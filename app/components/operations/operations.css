@@ -345,3 +345,6 @@ ul.movement-list { list-style: none; padding: 0; display: flex; flex-direction: 
 .cash-summary div:last-child { background: #edf4ff; color: #164eb2; }
 .cash-summary dt { font-size: .88rem; font-weight: 650; }
 .cash-summary dd { margin-top: 4px; font-size: 1.15rem; font-weight: 800; overflow-wrap: anywhere; }
+
+.cash-summary.tipped { grid-template-columns: repeat(5, minmax(0, 1fr)); }
+.movement-recovery { overflow-wrap: anywhere; }

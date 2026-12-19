@@ -38,6 +38,7 @@ function createMemoryStorage(options: { cashSalesCents?: number, cashRefundCents
     const deposit = shift.movements.filter(m => m.kind === 'deposit').reduce((s, m) => s + m.amountCents, 0)
     const withdrawal = shift.movements.filter(m => m.kind === 'withdrawal').reduce((s, m) => s + m.amountCents, 0)
     const totals = {
+      tipCents: 0,
       openingCents: shift.openingCents,
       depositCents: deposit,
       withdrawalCents: withdrawal,
@@ -60,7 +61,8 @@ function createMemoryStorage(options: { cashSalesCents?: number, cashRefundCents
       open = recalc({
         openRequestId: requestId, closeRequestId: null, shiftId: nextShift++, status: 'open', openedAt: '2026-12-19T06:00:00.000Z', openingCents,
         closedAt: null, countedCents: null, expectedCents: null, differenceCents: null,
-        totals: { openingCents, depositCents: 0, withdrawalCents: 0, cashSalesCents: 0, cashRefundCents: 0, expectedCents: 0 },
+        openCardRefundCount: 0, openCardRefundCents: 0,
+        totals: { tipCents: 0, openingCents, depositCents: 0, withdrawalCents: 0, cashSalesCents: 0, cashRefundCents: 0, expectedCents: 0 },
         movements: [],
       })
       seen.set(requestId, open)
@@ -106,6 +108,7 @@ function emptyReport(date = '2026-12-19'): DailyReport {
     generatedAt: '2026-12-19T19:00:00.000Z',
     sales: { count: 0, amountCents: 0 },
     reversals: { count: 0, amountCents: 0 },
+    tipCents: 0, openCardRefundCents: 0, cardRefundsConfirmedCents: 0, confirmedCardRefunds: [],
     revenueCents: 0, depositsCents: 0, withdrawalsCents: 0, cashFlowCents: 0,
     payments: [
       { method: 'cash', salesCents: 0, reversalCents: 0, totalCents: 0 },
@@ -414,4 +417,110 @@ it('behandelt eine andere Schichteröffnung nach einem Fehler nicht als eigene B
   expect(await ops.openShift(10000)).toBe(false)
   expect(changed).not.toHaveBeenCalled()
   expect(ops.error.value).toContain('bereits eine Schicht offen')
+})
+
+it('gleicht eine Einlage nach verlorener Antwort und Statusabfrage beim erneuten Öffnen ab', async () => {
+  const memory = createMemoryStorage()
+  await memory.storage.openShift('open', 10000)
+  const save = memory.storage.cashMovement.getMockImplementation()!
+  const wrapper = await mountDialog(memory.storage, 'movement')
+  memory.storage.cashMovement.mockImplementationOnce(async (...args) => {
+    await save(...args)
+    throw new Error('Antwort verloren')
+  })
+  memory.storage.getShift.mockRejectedValueOnce('Abgleich nicht erreichbar')
+  await wrapper.get('.kind-deposit').trigger('click')
+  await wrapper.get('.movement-amount').setValue('5')
+  await wrapper.get('.movement-reason').setValue('Wechselgeld')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(wrapper.text()).toContain('ungeklärt')
+  await wrapper.get('.ops-actions button').trigger('click')
+  expect(wrapper.emitted('close')).toHaveLength(1)
+  wrapper.unmount()
+  const reopened = await mountDialog(memory.storage, 'movement')
+  expect(reopened.get('.movement-recovery').text()).toContain('Bereits gebucht')
+  expect(reopened.find('.movement-submit').exists()).toBe(false)
+  expect(reopened.find('.retry-movement').exists()).toBe(false)
+  await reopened.get('.acknowledge').trigger('click')
+  await flushPromises()
+  expect(memory.storage.cashMovement).toHaveBeenCalledTimes(1)
+  expect(memory.open?.movements).toHaveLength(1)
+  expect(memory.open?.totals.expectedCents).toBe(10500)
+  expect(reopened.get('.movement-submit').attributes('disabled')).toBeDefined()
+})
+
+it('wiederholt eine ungebuchte Vormerkung nach Dialogwechsel nur mit ursprünglicher ID', async () => {
+  const memory = createMemoryStorage()
+  await memory.storage.openShift('open', 10000)
+  const first = await mountDialog(memory.storage, 'movement')
+  memory.storage.cashMovement.mockRejectedValueOnce('Fehler')
+  memory.storage.getShift.mockRejectedValueOnce('Unklar')
+  await first.get('.movement-amount').setValue('5')
+  await first.get('.movement-reason').setValue('Bank')
+  await first.get('form').trigger('submit')
+  await flushPromises()
+  first.unmount()
+  const next = await mountDialog(memory.storage, 'movement')
+  await next.get('.retry-movement').trigger('click')
+  await flushPromises()
+  expect(memory.storage.cashMovement.mock.calls[0]).toEqual(memory.storage.cashMovement.mock.calls[1])
+  expect(memory.open?.totals.expectedCents).toBe(9500)
+})
+
+it('verwirft den Entnahmeentwurf bei einem Schichtwechsel im selben Dialog', async () => {
+  const memory = createMemoryStorage()
+  await memory.storage.openShift('open', 10000)
+  const dialog = await mountDialog(memory.storage, 'movement')
+  await dialog.get('.movement-amount').setValue('100')
+  await dialog.get('.movement-reason').setValue('Bank')
+  await dialog.get('.ops-tab--shift').trigger('click')
+  await dialog.get('.start-close').trigger('click')
+  await dialog.get('.counted-input').setValue('100')
+  await dialog.get('.confirm-check input').setValue(true)
+  await dialog.get('.close-form').trigger('submit')
+  await flushPromises()
+  await dialog.get('.opening-input').setValue('100')
+  await dialog.get('form').trigger('submit')
+  await flushPromises()
+  await dialog.get('.ops-tab--movement').trigger('click')
+  expect(memory.open?.shiftId).toBe(2)
+  expect((dialog.get('.movement-amount').element as HTMLInputElement).value).toBe('')
+  expect((dialog.get('.movement-reason').element as HTMLTextAreaElement).value).toBe('')
+  expect(dialog.get('.movement-submit').attributes('disabled')).toBeDefined()
+})
+
+it('zeigt unbekannten Schichtstatus und lädt Schicht und Verlauf erneut', async () => {
+  const memory = createMemoryStorage()
+  await memory.storage.openShift('open', 10000)
+  memory.storage.getShift.mockRejectedValueOnce('Fehler Schicht')
+  memory.storage.listShifts.mockRejectedValueOnce('Fehler Verlauf')
+  const dialog = await mountDialog(memory.storage)
+  expect(dialog.get('.shift-state').text()).toContain('unbekannt')
+  expect(dialog.text()).not.toContain('wird geladen')
+  expect(dialog.text()).toContain('Fehler Verlauf')
+  await dialog.get('.retry-shift').trigger('click')
+  await flushPromises()
+  expect(dialog.get('.shift-state').text()).toContain('SCH-1 offen')
+  expect(dialog.find('.retry-history').exists()).toBe(false)
+})
+
+it('zeigt den CSV-Pfad nach einem Belegkopffehler im anderen Tab', async () => {
+  const memory = createMemoryStorage()
+  const dialog = await mountDialog({
+    ...memory.storage,
+    ...{ business: async () => ({ name: 'Stand', address: 'Wien', registerId: '1' }),
+      saveBusiness: async () => { throw new Error('Belegkopffehler') } },
+  })
+  await dialog.get('.ops-tab--business').trigger('click')
+  await flushPromises()
+  await dialog.get('form.profile').trigger('submit')
+  await flushPromises()
+  expect(dialog.text()).toContain('Belegkopffehler')
+  await dialog.get('.ops-tab--report').trigger('click')
+  await flushPromises()
+  await dialog.get('.export-csv').trigger('click')
+  await flushPromises()
+  expect(dialog.text()).not.toContain('Belegkopffehler')
+  expect(dialog.get('.ops-notice').text()).toContain('/home/kasse/Berichte/')
 })

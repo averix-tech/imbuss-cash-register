@@ -25,7 +25,7 @@ import {
 } from '../../domain/register'
 import { trimVisibleText } from '../../domain/visibleText'
 import { formatViennaTime } from './history'
-import type { HistorySearch, ReceiptRequest } from '../receipts/receipt'
+import { normalizeReceiptReference, type HistorySearch, type ReceiptRequest } from '../receipts/receipt'
 import type { SaleHistoryEntry, StornoPayload } from './types'
 
 const props = defineProps<{
@@ -70,10 +70,10 @@ function validDate(value: string): boolean {
 
 function submitSearch(): void {
   if (locked.value) return
-  const number = numberInput.value.trim().replace(/^Nr\.?\s*/i, '')
+  const number = normalizeReceiptReference(numberInput.value)
   const date = dateInput.value.trim()
-  if (number && !/^[1-9]\d{0,15}$/.test(number)) {
-    searchError.value = 'Belegnummer bitte nur als positive Zahl eingeben.'
+  if (number === null) {
+    searchError.value = 'Belegnummer bitte als positive Zahl oder als Referenz wie V-12 oder S-13 eingeben.'
     return
   }
   if (date && !validDate(date)) {
@@ -133,7 +133,7 @@ function paymentShares(payments: readonly Payment[]): { cashCents: number, cardC
   let cashCents = 0
   let cardCents = 0
   for (const payment of payments) {
-    if (payment.method === 'cash') cashCents += payment.amountCents
+    if (payment.method === 'cash') cashCents += payment.amountCents + (payment.tipCents ?? 0)
     else if (payment.method === 'card') cardCents += payment.amountCents
   }
   return { cashCents, cardCents }
@@ -321,10 +321,11 @@ onUnmounted(() => {
             v-model="numberInput"
             class="search-number"
             type="text"
-            inputmode="numeric"
             autocomplete="off"
+            autocapitalize="characters"
+            spellcheck="false"
             maxlength="20"
-            placeholder="z. B. 42"
+            placeholder="z. B. 42 oder V-42"
             :disabled="locked"
           >
         </label>
@@ -418,8 +419,9 @@ onUnmounted(() => {
                   <span v-if="payment.method === 'cash'">
                     Bar: {{ formatEuro(payment.amountCents) }} · gegeben
                     {{ formatEuro(payment.tenderedCents) }}
+                    <template v-if="payment.tipCents"> · Trinkgeld {{ formatEuro(payment.tipCents) }}</template>
                     <template v-if="payment.tenderedCents > payment.amountCents">
-                      · Rückgeld {{ formatEuro(payment.tenderedCents - payment.amountCents) }}
+                      · Rückgeld {{ formatEuro(payment.tenderedCents - payment.amountCents - (payment.tipCents ?? 0)) }}
                     </template>
                   </span>
                   <span v-else>
@@ -464,8 +466,8 @@ onUnmounted(() => {
                 type="button"
                 class="receipt-button receipt-kitchen-button"
                 :disabled="locked"
-                :aria-label="`Küchenbon zu Verkauf Nr. ${sale.saleId} anzeigen`"
-                @click="requestReceipt(sale.saleId, 'kitchen')"
+                :aria-label="`Küchenbon-Nachdruck zu Verkauf Nr. ${sale.saleId} anzeigen`"
+                @click="requestReceipt(sale.saleId, 'kitchen-copy')"
               >
                 <ChefHat :size="17" aria-hidden="true" /> Küchenbon
               </button>
@@ -552,7 +554,7 @@ onUnmounted(() => {
         </p>
         <dl class="storno-shares" aria-label="Zu erstattende Beträge">
           <div class="storno-share storno-share--cash">
-            <dt><Banknote :size="16" aria-hidden="true" /> Bar zurückgeben</dt>
+            <dt><Banknote :size="16" aria-hidden="true" /> Bar zurückgeben<template v-if="pendingSale.payments.some(p => p.tipCents)"> inkl. Trinkgeld</template></dt>
             <dd>{{ formatEuro(pendingShares.cashCents) }}</dd>
           </div>
           <div class="storno-share storno-share--card">
@@ -908,7 +910,7 @@ button.icon-button {
   user-select: text;
   -webkit-user-select: text;
 }
-.search-number { width: 140px; }
+.search-number { width: 170px; }
 .search-date { width: 180px; }
 .search-field input:focus-visible { outline: 3px solid var(--primary, #175cd3); outline-offset: 2px; }
 .search-submit,

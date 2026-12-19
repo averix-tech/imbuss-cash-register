@@ -3,7 +3,8 @@ import { ArrowLeftRight, Building2, ClipboardList, Store, Wallet, X } from '@luc
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import DailyReportPanel from './DailyReportPanel.vue'
 import MovementPanel from './MovementPanel.vue'
-import { ref as reference } from './operations'
+import { formatEuro } from '../../domain/register'
+import { MOVEMENT_LABELS, ref as reference } from './operations'
 import ShiftPanel from './ShiftPanel.vue'
 import type { OperationsStorage, OperationsTab } from './types'
 import { errorText, useOperations } from './useOperations'
@@ -20,7 +21,7 @@ const emit = defineEmits<{
 }>()
 
 const ops = useOperations(props.storage, () => emit('changed'))
-const { shift, busy, error, notice, report } = ops
+const { shift, busy, error, notice, report, shiftLoaded, shiftError, historyError, recovery } = ops
 
 watch([shift, ops.shiftLoaded], ([current, loaded]) => {
   if (loaded) emit('shiftState', !!current)
@@ -72,7 +73,7 @@ const locked = computed(() => busy.value)
 
 function select(next: OperationsTab): void {
   if (locked.value || tab.value === next) return
-  notice.value = ''
+  notice.value = error.value = ''
   tab.value = next
   if (next === 'business') void loadProfile()
 }
@@ -139,7 +140,8 @@ onUnmounted(() => {
             <h2 id="ops-title">Schicht &amp; Tagesabschluss</h2>
           </div>
         </div>
-        <p class="shift-state" :class="shift ? 'shift-state--open' : 'shift-state--closed'" aria-live="polite">
+        <p v-if="!shiftLoaded" class="shift-state shift-state--closed">{{ shiftError ? 'Schichtstatus unbekannt' : 'Schicht wird geprüft …' }}</p>
+        <p v-else class="shift-state" :class="shift ? 'shift-state--open' : 'shift-state--closed'" aria-live="polite">
           {{ shift ? `Schicht ${reference.shift(shift.shiftId)} offen` : 'Keine Schicht offen' }}
         </p>
         <button type="button" class="icon-button" :disabled="locked" aria-label="Dialog schließen" @click="close">
@@ -167,7 +169,7 @@ onUnmounted(() => {
       </nav>
 
       <p v-if="error" class="banner banner--error ops-error" role="alert">{{ error }}</p>
-      <p v-else-if="notice" class="banner banner--info ops-notice" role="status">{{ notice }}</p>
+      <p v-if="notice" class="banner banner--info ops-notice" role="status">{{ notice }}</p>
 
       <div
         :id="`ops-panel-${tab}`"
@@ -175,6 +177,22 @@ onUnmounted(() => {
         role="tabpanel"
         :aria-labelledby="`ops-tab-${tab}`"
       >
+        <div v-if="(tab === 'shift' || tab === 'movement') && shiftError" class="card">
+          <p class="banner banner--error" role="alert">{{ shiftError }}</p>
+          <button type="button" class="secondary-button retry-shift" :disabled="busy" @click="ops.init">Erneut prüfen</button>
+        </div>
+        <div v-else-if="(tab === 'shift' || tab === 'movement') && recovery" class="card movement-recovery">
+          <h3>{{ recovery.booked ? 'Bereits gebucht – nicht wiederholen' : 'Vorgemerkte Bewegung noch nicht gebucht' }}</h3>
+          <p>{{ MOVEMENT_LABELS[recovery.request.kind] }} · {{ formatEuro(recovery.request.amountCents) }} · {{ recovery.request.reason }}</p>
+          <button v-if="!recovery.booked" class="primary-button retry-movement" :disabled="busy" @click="ops.resolveMovement(true)">Mit derselben Buchungs-ID erneut buchen</button>
+          <button class="secondary-button acknowledge" :disabled="busy" @click="ops.resolveMovement(false)">
+            {{ recovery.booked ? 'Buchung zur Kenntnis genommen' : 'Vormerkung verwerfen' }}
+          </button>
+        </div>
+        <div v-if="tab === 'shift' && historyError" class="card">
+          <p role="alert">{{ historyError }}</p>
+          <button class="secondary-button retry-history" :disabled="busy" @click="ops.init">Abschlüsse erneut laden</button>
+        </div>
         <!-- KeepAlive: Eingaben bleiben beim Wechsel der Bereiche erhalten. -->
         <form v-if="tab === 'business'" class="card profile" @submit.prevent="saveProfile">
           <h3>Betriebsdaten für neue Belege</h3>
@@ -184,7 +202,7 @@ onUnmounted(() => {
           <label class="field">Kassennummer<input v-model.trim="profile.registerId" required maxlength="30" :disabled="busy || !loaded"></label>
           <button type="submit" class="primary-button" :disabled="busy || !loaded">Belegkopf speichern</button>
         </form>
-        <KeepAlive>
+        <KeepAlive v-if="!(shiftError || recovery) || tab === 'report' || tab === 'business'">
           <ShiftPanel v-if="tab === 'shift'" :ops="ops" @movement="select('movement')" />
           <MovementPanel v-else-if="tab === 'movement'" :ops="ops" @open-shift="select('shift')" />
           <DailyReportPanel v-else-if="tab === 'report'" :ops="ops" />

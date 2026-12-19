@@ -47,6 +47,7 @@ const totalsInconsistent = computed(() =>
 watch([countedText, expectedCents], () => { confirmClose.value = false })
 watch(() => shift.value?.shiftId, () => {
   confirmClose.value = false
+  countedText.value = ''
   closing.value = false
 })
 
@@ -142,8 +143,10 @@ async function close(): Promise<void> {
           <div><dt>− Entnahmen</dt><dd class="bal-withdrawal">{{ formatEuro(shift.totals.withdrawalCents) }}</dd></div>
           <div><dt>+ Barverkäufe</dt><dd class="bal-sales">{{ formatEuro(shift.totals.cashSalesCents) }}</dd></div>
           <div><dt>− Barerstattungen (Storno)</dt><dd class="bal-refunds">{{ formatEuro(shift.totals.cashRefundCents) }}</dd></div>
+          <div v-if="shift.totals.tipCents"><dt>Bartrinkgeld</dt><dd>{{ formatSignedEuro(shift.totals.tipCents) }}</dd></div>
           <div class="balance-total"><dt>= Sollbestand</dt><dd class="bal-expected">{{ formatEuro(shift.totals.expectedCents) }}</dd></div>
         </dl>
+        <p v-if="shift.openCardRefundCents" class="warning">Kartenerstattungen offen · {{ formatEuro(shift.openCardRefundCents) }}</p>
         <p v-if="totalsInconsistent" class="field-error" role="alert">
           Die gelieferten Teilsalden ergeben nicht den Sollbestand. Bitte Journal prüfen.
         </p>
@@ -221,7 +224,8 @@ async function close(): Promise<void> {
 
     <section class="card history" aria-labelledby="history-title">
       <h3 id="history-title">Frühere Abschlüsse</h3>
-      <p v-if="!historyLoaded" class="muted">Wird geladen …</p>
+      <p v-if="ops.historyError.value" class="muted">Abschlüsse nicht verfügbar.</p>
+      <p v-else-if="!historyLoaded" class="muted">Wird geladen …</p>
       <p v-else-if="history.length === 0" class="muted">Noch keine abgeschlossenen Schichten.</p>
       <ShiftTable v-else :shifts="history" />
     </section>

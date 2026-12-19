@@ -3,7 +3,7 @@ import { ChefHat, Printer, ReceiptText, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { formatEuro } from '../../domain/register'
 import type { SaleRecord } from '../register/types'
-import { buildReceipt, formatVatRate, receiptText, type ReceiptBusiness, type ReceiptMode } from './receipt'
+import { buildReceipt, formatVatRate, isKitchenMode, receiptText, type ReceiptBusiness, type ReceiptMode } from './receipt'
 
 const props = defineProps<{
   sale: SaleRecord
@@ -20,9 +20,12 @@ const dialog = ref<HTMLElement>()
 const printError = ref('')
 
 const receipt = computed(() => buildReceipt(props.sale, props.mode))
-const kitchen = computed(() => props.mode === 'kitchen')
+const kitchen = computed(() => isKitchenMode(props.mode))
+const reprint = computed(() => receipt.value.isCopy)
 const title = computed(() => {
-  if (kitchen.value) return `Küchenbon Nr. ${receipt.value.receiptNumber}`
+  if (kitchen.value) {
+    return `Küchenbon Nr. ${receipt.value.receiptNumber}${reprint.value ? ' – Nachdruck' : ''}`
+  }
   return receipt.value.isReversal
     ? `Stornobeleg Nr. ${receipt.value.receiptNumber}`
     : `Beleg Nr. ${receipt.value.receiptNumber}`
@@ -84,7 +87,7 @@ onUnmounted(() => {
             <component :is="kitchen ? ChefHat : ReceiptText" :size="22" aria-hidden="true" />
             <div>
               <p class="receipt-eyebrow">
-                {{ kitchen ? 'Küche' : mode === 'copy' ? 'Nachdruck' : 'Beleg' }}
+                {{ kitchen ? (reprint ? 'Küche · Nachdruck' : 'Küche') : reprint ? 'Nachdruck' : 'Beleg' }}
               </p>
               <h2 id="receipt-dialog-title">{{ title }}</h2>
             </div>
@@ -106,6 +109,8 @@ onUnmounted(() => {
             <template v-if="kitchen">
               <header class="receipt-block receipt-center">
                 <p class="receipt-kind">KÜCHENBON</p>
+                <p v-if="reprint" class="receipt-copy receipt-kitchen-reprint">NACHDRUCK</p>
+                <p v-if="reprint" class="receipt-small receipt-reprint-hint">Bereits bestellt – keine neue Bestellung</p>
                 <p class="receipt-big-number">Nr. {{ receipt.receiptNumber }}</p>
                 <p v-if="receipt.isReversal" class="receipt-flag">
                   STORNO zu Nr. {{ receipt.reversalOfSaleId ?? '–' }} – NICHT ZUBEREITEN
@@ -128,6 +133,7 @@ onUnmounted(() => {
               <p v-if="receipt.orderNote" class="receipt-block receipt-kitchen-note receipt-order-note">
                 Bestellung: <bdi>{{ receipt.orderNote }}</bdi>
               </p>
+              <p v-if="reprint" class="receipt-copy receipt-kitchen-reprint">NACHDRUCK</p>
               <p class="receipt-small receipt-center">
                 {{ receipt.lines.length }} Position{{ receipt.lines.length === 1 ? '' : 'en' }}
                 · {{ kitchenNotes }} Hinweis{{ kitchenNotes === 1 ? '' : 'e' }}
@@ -202,6 +208,13 @@ onUnmounted(() => {
                   <dt>{{ receipt.isReversal ? 'Bar ausgezahlt' : 'Bar' }}</dt>
                   <dd>{{ formatEuro(receipt.cashCents) }}</dd>
                 </div>
+                <div v-if="receipt.tipCents" class="receipt-tip">
+                  <dt>Bartrinkgeld</dt><dd>{{ formatEuro(receipt.tipCents) }}</dd>
+                </div>
+                <div v-if="receipt.tipCents">
+                  <dt>{{ receipt.isReversal ? 'Bar zurück inkl. Trinkgeld' : 'Bar inkl. Trinkgeld' }}</dt>
+                  <dd>{{ formatEuro(receipt.cashCents + receipt.tipCents) }}</dd>
+                </div>
                 <div v-if="receipt.cardCents !== 0" class="receipt-pay-card">
                   <dt>{{ receipt.isReversal ? 'Karte (Erstattung am Terminal)' : 'Karte/Bankomat' }}</dt>
                   <dd>{{ formatEuro(receipt.cardCents) }}</dd>
@@ -250,7 +263,7 @@ onUnmounted(() => {
           <button type="button" class="receipt-secondary" @click="close">Schließen</button>
           <button type="button" class="receipt-primary receipt-print-button" @click="print">
             <Printer :size="19" aria-hidden="true" />
-            {{ kitchen ? 'Küchenbon drucken' : mode === 'copy' ? 'Kopie drucken' : 'Beleg drucken' }}
+            {{ kitchen ? (reprint ? 'Nachdruck drucken' : 'Küchenbon drucken') : reprint ? 'Kopie drucken' : 'Beleg drucken' }}
           </button>
         </footer>
       </section>
@@ -292,7 +305,7 @@ onUnmounted(() => {
   padding: 16px 20px 12px;
   border-bottom: 1px solid #dde4ed;
 }
-.receipt-head-title { display: flex; align-items: center; gap: 10px; }
+.receipt-head-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
 .receipt-head-title svg { color: #175cd3; }
 .receipt-eyebrow {
   color: #53687f;
@@ -323,6 +336,10 @@ button:focus-visible { outline: 3px solid #175cd3; outline-offset: 2px; }
 }
 .receipt-paper {
   width: min(340px, 100%);
+  min-width: 0;
+  /* Lange Namen ohne Leerzeichen dürfen nie über den Papierrand ragen. */
+  overflow-wrap: anywhere;
+  word-break: normal;
   margin: 0 auto;
   padding: 16px 16px 20px;
   border-radius: 4px;
@@ -357,6 +374,7 @@ button:focus-visible { outline: 3px solid #175cd3; outline-offset: 2px; }
   text-align: center;
 }
 .receipt-business { font-size: 17px; font-weight: 800; }
+.receipt-paper :is(p, dt, dd, span, bdi, strong, li) { min-width: 0; overflow-wrap: anywhere; }
 .receipt-address { white-space: pre-line; }
 .receipt-meta div,
 .receipt-sums div,
@@ -371,7 +389,11 @@ button:focus-visible { outline: 3px solid #175cd3; outline-offset: 2px; }
 .receipt-meta dd,
 .receipt-payments dd,
 .receipt-sums dd,
-.receipt-amount { font-weight: 700; white-space: nowrap; }
+.receipt-amount { flex: none; font-weight: 700; white-space: nowrap; }
+.receipt-meta dt,
+.receipt-payments dt,
+.receipt-sums dt,
+.receipt-row > span:first-child { flex: 1 1 auto; }
 .receipt-reason { flex-direction: column; gap: 0 !important; }
 .receipt-reason dd { font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
 .receipt-flag {
@@ -403,8 +425,11 @@ button:focus-visible { outline: 3px solid #175cd3; outline-offset: 2px; }
 .receipt-big-number { font-size: 30px; font-weight: 800; line-height: 1.1; }
 .receipt-kitchen-lines { font-size: 17px; }
 .receipt-kitchen-item { display: flex; gap: 8px; font-weight: 700; }
-.receipt-qty { min-width: 2.4em; }
+.receipt-kitchen-item bdi { flex: 1 1 auto; }
+.receipt-qty { flex: none; min-width: 2.4em; }
 .receipt-kitchen-extra { padding-left: 2.9em; font-size: 15px; font-weight: 600; }
+.receipt-kitchen-reprint { margin: 6px 0 2px !important; }
+.receipt-reprint-hint { font-weight: 700; }
 .receipt-kitchen-note {
   margin-top: 3px !important;
   padding: 3px 6px;
@@ -477,8 +502,10 @@ button:focus-visible { outline: 3px solid #175cd3; outline-offset: 2px; }
     padding: 3mm 4mm 6mm !important;
     border-radius: 0 !important;
     box-shadow: none !important;
+    max-width: 80mm !important;
     color: black !important;
     font-size: 11pt;
+    overflow-wrap: anywhere !important;
     -webkit-print-color-adjust: exact;
     print-color-adjust: exact;
   }

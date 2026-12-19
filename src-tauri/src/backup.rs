@@ -1,5 +1,6 @@
 //! Ein Satz gilt erst nach einer Probe-Wiederherstellung als Sicherung.
 use crate::checkout::{private_directory, verify_backup, Register};
+use crate::store::{vienna_day_bounds, SalesQuery};
 use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use std::{
@@ -16,6 +17,10 @@ static RUNNING: Mutex<()> = Mutex::new(());
 pub struct Status {
     pub overdue: bool,
     pub failed: bool,
+    /// Die neue Sicherung ist geprüft, aber ältere Stände ließen sich nicht
+    /// entfernen (Speicherplatz beobachten).
+    #[serde(rename = "cleanupFailed")]
+    pub cleanup_failed: bool,
 }
 
 fn io<T>(result: std::io::Result<T>) -> Result<T, String> {
@@ -32,13 +37,84 @@ fn trial_restore(source: &Path, work: &Path) -> Result<(), String> {
     restored.recover(work)?;
     restored.get_catalog(work)?;
     restored.list_parked_orders(work)?;
+    restored.business(work)?;
+    // Jeder Original- und Stornobeleg muss sich wie beim Nachdruck öffnen
+    // lassen; eine Stornonummer findet ihr Original.
+    let mut originals = 0usize;
     let mut before = None;
     loop {
         let page = restored.list_sales(work, before)?;
+        for sale in &page.sales {
+            originals += 1;
+            restored.get_receipt(work, sale.sale_id)?;
+            if let Some(reversal_id) = sale.reversed_by_sale_id {
+                let reversal = restored.get_receipt(work, reversal_id)?;
+                let found = restored.search_sales(
+                    work,
+                    SalesQuery {
+                        number: Some(reversal_id.to_string()),
+                        ..SalesQuery::default()
+                    },
+                )?;
+                if reversal.reversal_of_sale_id != Some(sale.sale_id)
+                    || found.sales.iter().map(|s| s.sale_id).ne([sale.sale_id])
+                {
+                    return Err(FAILED.into());
+                }
+            }
+        }
         if !page.has_more {
             break;
         }
         before = Some(page.sales.last().ok_or(FAILED)?.sale_id);
+    }
+    // Offene und alle abgeschlossenen Schichten mit Bewegungen und Abgleich.
+    restored.get_shift(work)?;
+    let mut before = None;
+    loop {
+        let page = restored.list_shifts(work, before)?;
+        if !page.has_more {
+            break;
+        }
+        before = Some(page.shifts.last().ok_or(FAILED)?.shift_id);
+    }
+    // Tagesbericht und Datumssuche für jeden Buchungstag. Zusammen müssen die
+    // Berichte jede Journalzeile und jeden Beleg genau einmal enthalten.
+    let mut entries = 0usize;
+    let mut receipts = 0usize;
+    for day in restored.booking_days(work)? {
+        let (from, to) = vienna_day_bounds(&day)?;
+        let report = restored.daily_report(work, &from, &to)?;
+        entries += report.journal.len();
+        receipts += report.receipts.len();
+        let mut query = SalesQuery {
+            date: Some(day),
+            ..SalesQuery::default()
+        };
+        loop {
+            let page = restored.search_sales(work, query.clone())?;
+            if !page.has_more {
+                break;
+            }
+            query.before_id = Some(page.sales.last().ok_or(FAILED)?.sale_id);
+        }
+    }
+    drop(restored);
+    let ledger =
+        Connection::open_with_flags(work.join("demo.sqlite3"), OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .map_err(|_| FAILED)?;
+    let count = |query: &str| -> Result<usize, String> {
+        ledger
+            .query_row(query, [], |r| r.get::<_, i64>(0))
+            .ok()
+            .and_then(|n| usize::try_from(n).ok())
+            .ok_or_else(|| FAILED.to_owned())
+    };
+    if entries != count("SELECT COUNT(*) FROM journal_entries")?
+        || receipts != count("SELECT COUNT(*) FROM sales")?
+        || originals != count("SELECT COUNT(*) FROM sales WHERE is_reversal = 0")?
+    {
+        return Err(FAILED.into());
     }
     Ok(())
 }
@@ -94,15 +170,24 @@ fn maintain_at(register: &Register, dir: &Path, now: SystemTime) -> Result<Statu
         .map_err(|_| FAILED)?
         .as_nanos();
     let mut sets = Vec::new();
+    let mut cleanup_failed = false;
     for entry in io(fs::read_dir(&root))? {
         let entry = io(entry)?;
+        // Symbolische Links werden nie verfolgt oder entfernt.
         if !io(entry.file_type())?.is_dir() {
             continue;
         }
-        if let Some(ts) = entry
-            .file_name()
-            .to_str()
-            .and_then(|s| s.strip_prefix("stand-")?.parse::<u128>().ok())
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        if name.starts_with(".neu-") {
+            // Verwaister Zwischenstand eines abgebrochenen Laufs. Unter RUNNING
+            // und der exklusiven Kassensperre schreibt niemand mehr hinein.
+            cleanup_failed |= fs::remove_dir_all(entry.path()).is_err();
+            continue;
+        }
+        if let Some(ts) = name
+            .strip_prefix("stand-")
+            .and_then(|s| s.parse::<u128>().ok())
         {
             sets.push((ts, entry.path()));
         }
@@ -137,6 +222,7 @@ fn maintain_at(register: &Register, dir: &Path, now: SystemTime) -> Result<Statu
             return Ok(Status {
                 overdue: false,
                 failed: false,
+                cleanup_failed,
             });
         }
         break;
@@ -145,20 +231,24 @@ fn maintain_at(register: &Register, dir: &Path, now: SystemTime) -> Result<Statu
         return Ok(Status {
             overdue,
             failed: true,
+            cleanup_failed,
         });
     }
-    // Erst nach erfolgreicher Veröffentlichung die zwei jüngsten Vorgänger behalten.
+    // Erst nach erfolgreicher Veröffentlichung die zwei jüngsten Vorgänger
+    // behalten. Ein Fehler beim Entfernen ändert nichts an der neuen,
+    // geprüften Sicherung und wird getrennt gemeldet.
     for (ts, path) in sets.iter().skip(2) {
         if let Ok(saved) = verify_backup(path) {
             if fs::read_to_string(path.join("geprueft")).ok() != Some(format!("{ts} {saved}")) {
                 continue;
             }
-            io(fs::remove_dir_all(path))?;
+            cleanup_failed |= fs::remove_dir_all(path).is_err();
         }
     }
     Ok(Status {
         overdue: overdue && !sets.is_empty(),
         failed: false,
+        cleanup_failed,
     })
 }
 
@@ -198,6 +288,117 @@ mod tests {
         fs::remove_file(blocker).unwrap();
         let status = maintain_at(&reg, &dir, due).unwrap();
         assert!(!status.failed && status.overdue);
+        drop(reg);
+        fs::remove_dir_all(dir).unwrap();
+    }
+    fn temp_dir(name: &str) -> std::path::PathBuf {
+        std::env::temp_dir().join(format!(
+            "imbuss-backup-{name}-{}-{}",
+            std::process::id(),
+            SystemTime::now()
+                .duration_since(UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ))
+    }
+
+    fn rename_business(reg: &Register, dir: &Path, name: &str) {
+        let mut business = reg.business(dir).unwrap();
+        business.name = name.into();
+        reg.save_business(dir, business).unwrap();
+    }
+
+    /// Befund f-mxuvlds1srka: Ein abgebrochener Lauf hinterlässt eine
+    /// vollständige Kopie unter `.neu-*`. Der nächste Lauf entfernt sie unter
+    /// der Sperre; Links und fremde Einträge bleiben unberührt.
+    #[test]
+    fn interrupted_staging_directories_are_removed() {
+        let now = SystemTime::now();
+        let dir = temp_dir("staging");
+        let reg = Register::default();
+        reg.recover(&dir).unwrap();
+        let root = dir.join("sicherungen");
+        private_directory(&root).unwrap();
+        // Zustand nach Abbruch während publish: Kopie samt Probe-Verzeichnis.
+        let stale = root.join(".neu-17");
+        reg.backup(&dir, &stale).unwrap();
+        trial_restore(&stale, &stale.join("probe")).unwrap();
+        let outside = dir.join("fremd");
+        fs::create_dir(&outside).unwrap();
+        fs::write(outside.join("bleibt"), "x").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&outside, root.join(".neu-link")).unwrap();
+        fs::create_dir(root.join("anderes")).unwrap();
+        let status = maintain_at(&reg, &dir, now).unwrap();
+        assert!(!status.failed && !status.cleanup_failed);
+        assert!(!stale.exists());
+        assert!(outside.join("bleibt").is_file());
+        assert!(root.join("anderes").is_dir());
+        let names: Vec<_> = fs::read_dir(&root)
+            .unwrap()
+            .map(|e| e.unwrap().file_name().into_string().unwrap())
+            .filter(|n| n.starts_with(".neu-") && n != ".neu-link")
+            .collect();
+        assert!(names.is_empty(), "{names:?}");
+        drop(reg);
+        fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// Befund f-mxuvlds198ju: Ein Fehler beim Entfernen alter Stände ändert
+    /// nichts am Erfolg der neuen, geprüften Sicherung.
+    #[cfg(unix)]
+    #[test]
+    fn retention_failure_keeps_new_backup_successful() {
+        use std::os::unix::fs::PermissionsExt;
+        let start = SystemTime::now();
+        let dir = temp_dir("retention");
+        let reg = Register::default();
+        reg.recover(&dir).unwrap();
+        let root = dir.join("sicherungen");
+        let stamp = |t: SystemTime| t.duration_since(UNIX_EPOCH).unwrap().as_nanos();
+        let mut times = Vec::new();
+        for i in 0..3u64 {
+            let at = start + Duration::from_secs(i);
+            rename_business(&reg, &dir, &format!("Stand {i}"));
+            let status = maintain_at(&reg, &dir, at).unwrap();
+            assert!(!status.failed && !status.cleanup_failed);
+            times.push(at);
+        }
+        let oldest = root.join(format!("stand-{}", stamp(times[0])));
+        // Ohne Schreibrecht lässt sich der älteste Stand nicht entfernen.
+        fs::set_permissions(&oldest, fs::Permissions::from_mode(0o500)).unwrap();
+        let enforced = fs::write(oldest.join("test"), "x").is_err();
+        rename_business(&reg, &dir, "Stand 3");
+        let at = start + Duration::from_secs(3);
+        let status = maintain_at(&reg, &dir, at).unwrap();
+        assert!(!status.failed && !status.overdue);
+        assert_eq!(status.cleanup_failed, enforced);
+        let newest = root.join(format!("stand-{}", stamp(at)));
+        assert!(verify_backup(&newest).is_ok());
+        assert!(newest.join("geprueft").is_file());
+        assert_eq!(oldest.exists(), enforced);
+        // Derselbe Stand gilt weiterhin als aktuell und geprüft.
+        let status = maintain_at(&reg, &dir, at + Duration::from_secs(1)).unwrap();
+        assert!(!status.failed && !status.overdue);
+        if enforced {
+            fs::set_permissions(&oldest, fs::Permissions::from_mode(0o700)).unwrap();
+        }
+        // Gelingt das Entfernen, bleibt es beim neuesten und zwei Vorgängern.
+        rename_business(&reg, &dir, "Stand 4");
+        let status = maintain_at(&reg, &dir, start + Duration::from_secs(5)).unwrap();
+        assert!(!status.failed && !status.overdue && !status.cleanup_failed);
+        let sets = fs::read_dir(&root)
+            .unwrap()
+            .filter(|e| {
+                e.as_ref()
+                    .unwrap()
+                    .file_name()
+                    .to_str()
+                    .unwrap()
+                    .starts_with("stand-")
+            })
+            .count();
+        assert_eq!(sets, 3);
         drop(reg);
         fs::remove_dir_all(dir).unwrap();
     }

@@ -2,7 +2,9 @@
 import { enableAutoUnmount, mount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import ReceiptDialog from '../app/components/receipts/ReceiptDialog.vue'
-import { buildReceipt, formatReceiptTime, formatVatRate, type StoredSaleLine } from '../app/components/receipts/receipt'
+import {
+  buildReceipt, formatReceiptTime, formatVatRate, normalizeReceiptReference, type ReceiptMode, type StoredSaleLine,
+} from '../app/components/receipts/receipt'
 import type { SaleRecord } from '../app/components/register/types'
 
 enableAutoUnmount(afterEach)
@@ -88,7 +90,7 @@ function reversalSale(): SaleRecord {
   })
 }
 
-function mountReceipt(props: { sale: SaleRecord, mode: 'original' | 'copy' | 'kitchen' }) {
+function mountReceipt(props: { sale: SaleRecord, mode: ReceiptMode }) {
   return mount(ReceiptDialog, {
     props: { business, ...props },
     global: { stubs: { teleport: true } },
@@ -205,7 +207,10 @@ it('druckt Küchenbons mit Mengen, Extras und allen Hinweisen, aber ohne Preise 
   expect(text).toContain('Hinweis: ohne Zwiebel')
   expect(text).toContain('Bestellung: Abholung 12:45')
   expect(text).toContain('3 Positionen · 2 Hinweise')
-  expect(text).not.toMatch(/€|Bar|Karte|USt|GESAMT|Rückgeld|KOPIE/)
+  expect(text).not.toMatch(/€|Bar|Karte|USt|GESAMT|Rückgeld|KOPIE|NACHDRUCK/)
+  expect(wrapper.find('.receipt-kitchen-reprint').exists()).toBe(false)
+  expect(wrapper.get('.receipt-eyebrow').text()).toBe('Küche')
+  expect(wrapper.get('.receipt-print-button').text()).toBe('Küchenbon drucken')
 
   const storno = mountReceipt({ sale: reversalSale(), mode: 'kitchen' })
   expect(normalize(storno.get('.receipt-paper').text())).toContain('STORNO zu Nr. 41 – NICHT ZUBEREITEN')
@@ -259,4 +264,93 @@ it('entfernt Bidi-Steuerzeichen aus gespeicherten Texten', () => {
   const text = wrapper.get('.receipt-paper').text()
   expect(text).toContain('Kornspitz')
   expect(text).not.toMatch(/‮/)
+})
+
+it('kennzeichnet Küchenbon-Nachdrucke aus dem Verlauf oben und unten deutlich', () => {
+  const wrapper = mountReceipt({ sale: sale(), mode: 'kitchen-copy' })
+  const paper = wrapper.get('.receipt-paper')
+  const text = normalize(paper.text())
+
+  expect(wrapper.get('#receipt-dialog-title').text()).toBe('Küchenbon Nr. 41 – Nachdruck')
+  expect(wrapper.get('.receipt-eyebrow').text()).toBe('Küche · Nachdruck')
+  expect(paper.findAll('.receipt-kitchen-reprint').map(flag => flag.text())).toEqual(['NACHDRUCK', 'NACHDRUCK'])
+  expect(text).toContain('Bereits bestellt – keine neue Bestellung')
+  expect(paper.attributes('data-mode')).toBe('kitchen-copy')
+  expect(wrapper.get('.receipt-print-button').text()).toBe('Nachdruck drucken')
+  // Inhalt bleibt ein Küchenbon ohne Preise.
+  expect(paper.findAll('.receipt-kitchen-item')).toHaveLength(3)
+  expect(text).not.toMatch(/€|USt|GESAMT|KOPIE/)
+})
+
+it('behält beim Küchenbon-Nachdruck die Warnungen für stornierte Verkäufe und Stornobelege', () => {
+  const reversed = mountReceipt({ sale: sale({ isReversed: true, reversedBySaleId: 44 }), mode: 'kitchen-copy' })
+  const reversedText = normalize(reversed.get('.receipt-paper').text())
+  expect(reversedText).toContain('STORNIERT – NICHT ZUBEREITEN')
+  expect(reversedText).toContain('NACHDRUCK')
+
+  const storno = mountReceipt({ sale: reversalSale(), mode: 'kitchen-copy' })
+  const stornoText = normalize(storno.get('.receipt-paper').text())
+  expect(stornoText).toContain('STORNO zu Nr. 41 – NICHT ZUBEREITEN')
+  expect(stornoText).toContain('NACHDRUCK')
+
+  const first = mountReceipt({ sale: sale({ isReversed: true, reversedBySaleId: 44 }), mode: 'kitchen' })
+  expect(normalize(first.get('.receipt-paper').text())).toContain('STORNIERT – NICHT ZUBEREITEN')
+  expect(first.find('.receipt-kitchen-reprint').exists()).toBe(false)
+})
+
+it('meldet beim Küchenbon-Nachdruck kein gedrucktes Original', async () => {
+  vi.spyOn(window, 'print').mockImplementation(() => {})
+  for (const mode of ['kitchen', 'kitchen-copy', 'copy'] as const) {
+    const wrapper = mountReceipt({ sale: sale(), mode })
+    await wrapper.get('.receipt-print-button').trigger('click')
+    expect(wrapper.emitted('printed')).toBeUndefined()
+  }
+  const original = mountReceipt({ sale: sale(), mode: 'original' })
+  await original.get('.receipt-print-button').trigger('click')
+  expect(original.emitted('printed')).toHaveLength(1)
+})
+
+it('zeigt lange Betriebsdaten, Kassennummern und Küchentexte vollständig und umbruchfähig', () => {
+  const longName = 'WienerWuerstelstandSpezialitaetenManufakturAmHauptplatz'
+  const longAddress = 'Hauptplatzpromenadenunterführungsdurchgang 123456789/Stiege7/Tür12, 1010 Wien'
+  const longRegister = 'KASSE-HAUPTPLATZ-NORDEINGANG-1'
+  const longItem = 'KäsekrainermitDoppeltSenfundKetchupohneZwiebelGroßportion'
+  const wrapper = mount(ReceiptDialog, {
+    props: {
+      business: { name: longName, address: longAddress, registerId: longRegister },
+      sale: sale({ lines: [{ ...storedLines[1]!, name: longItem, note: 'BitteGanzBesondersKnusprigUndExtraScharfZubereiten',
+        extras: [{ id: 'x', name: 'ExtraportionHausgemachteKnoblauchmayonnaise', priceCents: 100 }] }] }),
+      mode: 'original',
+    },
+    global: { stubs: { teleport: true } },
+  })
+  const text = normalize(wrapper.get('.receipt-paper').text())
+  for (const value of [longName, longAddress, `Kasse: ${longRegister}`, longItem]) expect(text).toContain(value)
+
+  const kitchen = mount(ReceiptDialog, {
+    props: { business: { name: longName, address: longAddress, registerId: longRegister },
+      sale: sale({ lines: [{ ...storedLines[1]!, name: longItem }] }), mode: 'kitchen-copy' },
+    global: { stubs: { teleport: true } },
+  })
+  expect(normalize(kitchen.get('.receipt-paper').text())).toContain(`Kasse ${longRegister}`)
+  expect(normalize(kitchen.get('.receipt-kitchen-item').text())).toBe(`1×${longItem}`)
+})
+
+it('normalisiert Belegreferenzen aus Bericht und CSV auf die Nummer', () => {
+  expect(normalizeReceiptReference('V-1')).toBe('1')
+  expect(normalizeReceiptReference('s-4')).toBe('4')
+  expect(normalizeReceiptReference(' Nr. 12 ')).toBe('12')
+  expect(normalizeReceiptReference('')).toBe('')
+  for (const value of ['V-', 'X-1', '0', 'V-01', '1,5', 'V-1-2']) expect(normalizeReceiptReference(value)).toBeNull()
+})
+
+it('weist das Bartrinkgeld auch im Nachdruck getrennt aus', () => {
+  const record = sale({
+    payments: [{ method: 'cash', amountCents: 1350, tenderedCents: 1400, tipCents: 50, confirmed: true }],
+    changeCents: 0,
+  })
+  const paper = mountReceipt({ sale: record, mode: 'copy' }).get('.receipt-paper')
+  expect(normalize(paper.get('.receipt-tip').text())).toContain('€ 0,50')
+  expect(normalize(paper.get('.receipt-total').text())).toContain('€ 13,50')
+  expect(normalize(paper.text())).toContain('Bar inkl. Trinkgeld€ 14,00')
 })

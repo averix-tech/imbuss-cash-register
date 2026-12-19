@@ -3,6 +3,7 @@ import type { DailyReport, OperationsStorage, Shift } from './types'
 
 type StoredShift = Omit<Shift, 'status' | 'totals'> & {
   isOpen: boolean
+  tipCents: number
   expectedCents: number
   depositsCents: number
   withdrawalsCents: number
@@ -15,6 +16,7 @@ function shift(row: StoredShift): Shift {
     ...row,
     status: row.isOpen ? 'open' : 'closed',
     totals: {
+      tipCents: row.tipCents,
       openingCents: row.openingCents,
       depositCents: row.depositsCents,
       withdrawalCents: row.withdrawalsCents,
@@ -27,7 +29,7 @@ function shift(row: StoredShift): Shift {
 
 type Gross = { count: number, grossCents: number }
 type StoredReport = Pick<DailyReport,
-  'journal' | 'receipts' | 'vat' | 'openCardRefundCents' | 'depositsCents' | 'withdrawalsCents' | 'cashFlowCents'> & {
+  'cardRefundsConfirmedCents' | 'confirmedCardRefunds' | 'tipCents' | 'journal' | 'receipts' | 'vat' | 'openCardRefundCents' | 'depositsCents' | 'withdrawalsCents' | 'cashFlowCents'> & {
   sales: Gross
   reversals: Gross
   total: Gross
@@ -41,6 +43,11 @@ function book(command: string, request: object) {
 }
 
 export const operations: OperationsStorage = {
+  movementJournal: {
+    read: () => invoke('pending_movement'),
+    prepare: request => invoke('prepare_movement', { request }),
+    acknowledge: (requestId, booked) => invoke('acknowledge_movement', { requestId, booked }),
+  },
   async getShift() {
     const current = await invoke<StoredShift | null>('get_shift')
     return current && shift(current)

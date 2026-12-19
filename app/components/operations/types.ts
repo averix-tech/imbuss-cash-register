@@ -1,3 +1,4 @@
+import type { MovementJournal } from './movementJournal'
 import type { ReceiptBusiness } from '../receipts/receipt'
 import type { PaymentMethod, VatRate } from '../../domain/register'
 
@@ -21,12 +22,13 @@ export type CashMovement = {
 }
 
 /**
- * Bargeldsalden einer Schicht in ganzen Cent. Alle Teilbeträge sind
+ * Bargeldsalden einer Schicht in ganzen Cent. Alle Teilbeträge außer dem Trinkgeldsaldo sind
  * nichtnegativ; das Vorzeichen ergibt sich aus der Bezeichnung.
  * expectedCents = openingCents + depositCents − withdrawalCents
- *                 + cashSalesCents − cashRefundCents
+ *                 + cashSalesCents − cashRefundCents + tipCents
  */
 export type ShiftTotals = {
+  tipCents: number
   openingCents: number
   depositCents: number
   withdrawalCents: number
@@ -41,6 +43,8 @@ export type ShiftStatus = 'open' | 'closed'
 
 /** Schicht mit Kassensturzdaten. Bei offener Schicht sind die Abschlussfelder null. */
 export type Shift = {
+  openCardRefundCents: number
+  openCardRefundCount: number
   openRequestId: string
   closeRequestId: string | null
   shiftId: number
@@ -89,6 +93,9 @@ export type VatTotal = {
 
 /** Ein Beleg des Tages (Verkauf oder Storno) mit gespeicherten Zahlungsanteilen. */
 export type ReportReceipt = {
+  tipCents: number
+  shiftId: number | null
+  cardRefundConfirmedAt: string | null
   saleId: number
   createdAt: string
   isReversal: boolean
@@ -112,6 +119,7 @@ export type JournalKind =
  * des Vorgangs, cashCents die tatsächliche Bargeldbewegung in der Lade.
  */
 export type JournalEntry = {
+  tipCents: number
   entryId: number
   createdAt: string
   kind: JournalKind
@@ -124,7 +132,10 @@ export type JournalEntry = {
 
 /** Tagesbericht für einen Kalendertag in Europe/Vienna. */
 export type DailyReport = {
-  openCardRefundCents?: number
+  openCardRefundCents: number
+  cardRefundsConfirmedCents: number
+  confirmedCardRefunds: { saleId: number, confirmedAt: string, amountCents: number }[]
+  tipCents: number
   /** YYYY-MM-DD in Europe/Vienna. */
   date: string
   /** ISO-Zeitpunkt der Erstellung. */
@@ -152,6 +163,7 @@ export type DailyReport = {
  * doppelt buchen und liefern das bereits gespeicherte Ergebnis.
  */
 export type OperationsStorage = {
+  movementJournal?: MovementJournal
   business?: () => Promise<ReceiptBusiness>
   saveBusiness?: (business: ReceiptBusiness) => Promise<void>
   /** Aktuell offene Schicht oder null. */
