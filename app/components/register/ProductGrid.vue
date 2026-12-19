@@ -77,7 +77,7 @@ const gridRows = computed(() =>
     >
       <h2 :id="category.domId">
         <component :is="category.icon" :size="21" aria-hidden="true" />
-        <span class="category-label">{{ category.label }}</span>
+        <span class="category-label" :title="category.label">{{ category.label }}</span>
       </h2>
       <div class="product-buttons">
         <button
@@ -102,6 +102,9 @@ const gridRows = computed(() =>
 <style scoped>
 .product-grid {
   display: grid;
+  /* Die Spalte nie breiter als der verfügbare Platz, auch bei langen Gruppennamen. */
+  grid-template-columns: minmax(0, 1fr);
+  min-width: 0;
   gap: clamp(12px, 2.3vh, 30px);
   min-height: 0;
   overflow-y: auto;
@@ -115,10 +118,11 @@ const gridRows = computed(() =>
   display: flex;
   flex-direction: column;
   gap: clamp(7px, 1.2vh, 16px);
+  min-width: 0;
 }
 h2 { display: flex; align-items: center; gap: 9px; min-width: 0; }
 h2 svg { flex: none; color: var(--accent); }
-.category-label { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.category-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .product-buttons {
   flex: 1;
   display: grid;
@@ -128,6 +132,7 @@ h2 svg { flex: none; color: var(--accent); }
 }
 button.product-button {
   position: relative;
+  min-width: 0;
   display: flex;
   flex-direction: column;
   justify-content: center;

@@ -19,8 +19,42 @@ const MIGRATION_0001: &str = include_str!("../migrations/0001_init.sql");
 const MIGRATION_0002: &str = include_str!("../migrations/0002_orders_payments.sql");
 const MIGRATION_0003: &str = include_str!("../migrations/0003_integrity.sql");
 const MIGRATION_0005: &str = include_str!("../migrations/0005_catalog.sql");
+const MIGRATION_0006: &str = include_str!("../migrations/0006_integrity.sql");
 /// Aktuelle Schemaversion (`PRAGMA user_version`).
-const SCHEMA_VERSION: i64 = 5;
+pub const SCHEMA_VERSION: i64 = 6;
+
+/// Meldung für Datenbanken einer neueren Programmversion. Solche Dateien
+/// werden weder migriert noch beschrieben, damit unbekannte Daten erhalten bleiben.
+pub const NEWER_SCHEMA: &str = "Die Verkaufsdaten stammen von einer neueren Programmversion. \
+Bitte die neuere Version der Kasse verwenden; die Daten bleiben unverändert.";
+
+/// Lehnt unbekannte höhere Schemaversionen vor jedem Schreibzugriff ab.
+pub(crate) fn ensure_known_schema(conn: &Connection) -> Result<i64, String> {
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |row| row.get(0))
+        .map_err(|e| format!("Schemaversion konnte nicht gelesen werden: {e}"))?;
+    if version > SCHEMA_VERSION
+        || (version == SCHEMA_VERSION
+            && !table_has_column(conn, "ledger_generation", "generation")?)
+    {
+        return Err(NEWER_SCHEMA.into());
+    }
+    Ok(version)
+}
+
+/// Erhöht den Generationszähler innerhalb der laufenden Schreibtransaktion.
+fn bump_generation(tx: &Connection) -> Result<(), String> {
+    let updated = tx
+        .execute(
+            "UPDATE ledger_generation SET generation = generation + 1 WHERE slot = 1",
+            [],
+        )
+        .map_err(|e| format!("Datenstand konnte nicht fortgeschrieben werden: {e}"))?;
+    if updated != 1 {
+        return Err("Datenstand der Verkaufsdatei fehlt.".into());
+    }
+    Ok(())
+}
 
 const MAX_REQUEST_ID_LEN: usize = 200;
 const MAX_ID_LEN: usize = 200;
@@ -309,6 +343,8 @@ impl Store {
         let mut conn = open_database(path)?;
         conn.busy_timeout(std::time::Duration::from_millis(5000))
             .map_err(|e| format!("busy_timeout konnte nicht gesetzt werden: {e}"))?;
+        // Vor jedem schreibenden Schritt (WAL, Schema, Migration) prüfen.
+        ensure_known_schema(&conn)?;
 
         // SQLite synchronisiert den WAL bei jedem Commit.
         let _journal_mode: String = conn
@@ -472,7 +508,28 @@ impl Store {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("Transaktion konnte nicht gestartet werden: {e}"))?;
+        // Eine inzwischen neuere Schemaversion darf nicht ersetzt werden.
+        if ensure_known_schema(&tx)? != SCHEMA_VERSION {
+            return Err(NEWER_SCHEMA.into());
+        }
+        // Der Katalog wird komplett ersetzt. Auch bei einer gleich nummerierten
+        // Schema-Erweiterung dürfen keine unbekannten Spalten verloren gehen.
+        for (table, count) in [
+            ("catalog_products", 11),
+            ("catalog_categories", 3),
+            ("catalog_extras", 5),
+        ] {
+            let columns: i64 = tx
+                .query_row("SELECT count(*) FROM pragma_table_info(?1)", [table], |r| {
+                    r.get(0)
+                })
+                .map_err(|_| NEWER_SCHEMA)?;
+            if columns != count {
+                return Err(NEWER_SCHEMA.into());
+            }
+        }
         let saved = catalog::replace(&tx, catalog)?;
+        bump_generation(&tx)?;
         tx.commit()
             .map_err(|e| format!("Transaktion konnte nicht abgeschlossen werden: {e}"))?;
         Ok(saved)
@@ -650,6 +707,7 @@ impl Store {
             }
         }
 
+        bump_generation(&tx)?;
         tx.commit()
             .map_err(|e| format!("Transaktion konnte nicht abgeschlossen werden: {e}"))?;
 
@@ -733,6 +791,7 @@ impl Store {
             }
         }
 
+        bump_generation(&tx)?;
         tx.commit()
             .map_err(|e| format!("Transaktion konnte nicht abgeschlossen werden: {e}"))?;
         Ok(order.clone())
@@ -991,6 +1050,7 @@ impl Store {
             }
         }
 
+        bump_generation(&tx)?;
         tx.commit()
             .map_err(|e| format!("Transaktion konnte nicht abgeschlossen werden: {e}"))?;
         Ok(SaleResult {
@@ -1046,6 +1106,7 @@ impl Store {
             return Err("Kartenerstattung konnte nicht bestätigt werden.".into());
         }
         verify_reversal_sale(&tx, &header)?;
+        bump_generation(&tx)?;
         tx.commit()
             .map_err(|e| format!("Transaktion konnte nicht abgeschlossen werden: {e}"))?;
         Ok(())
@@ -1069,6 +1130,7 @@ impl Store {
         .map_err(|e| format!("Parkbestellung konnte nicht verworfen werden: {e}"))?;
         tx.execute("DELETE FROM parked_orders WHERE id = ?1", params![id])
             .map_err(|e| format!("Parkbestellung konnte nicht verworfen werden: {e}"))?;
+        bump_generation(&tx)?;
         tx.commit()
             .map_err(|e| format!("Transaktion konnte nicht abgeschlossen werden: {e}"))?;
         Ok(())
@@ -1897,6 +1959,8 @@ fn migrate_database(conn: &mut Connection) -> Result<(), String> {
             .map_err(|e| format!("Artikelkatalog konnte nicht angelegt werden: {e}"))?;
         // Einmalige Erstbefüllung; ein vorhandener Katalog bleibt unverändert.
         catalog::seed_once(&tx)?;
+        tx.execute_batch(MIGRATION_0006)
+            .map_err(|e| format!("Datenstand konnte nicht angelegt werden: {e}"))?;
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
             .map_err(|e| format!("Schemaversion konnte nicht gespeichert werden: {e}"))?;
         tx.commit()

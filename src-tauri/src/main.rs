@@ -1,5 +1,6 @@
 #![cfg_attr(not(debug_assertions), windows_subsystem = "windows")]
 
+mod backup;
 mod catalog;
 mod checkout;
 mod store;
@@ -40,6 +41,14 @@ fn park_order(
     order: ParkedOrder,
 ) -> Result<ParkedOrder, String> {
     register.park_order(&data_dir(&app)?, order)
+}
+
+#[tauri::command(async)]
+fn maintain_backup(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+) -> Result<backup::Status, String> {
+    backup::maintain(&register, &data_dir(&app)?)
 }
 
 #[tauri::command(async)]
@@ -221,6 +230,7 @@ fn main() {
             discard_parked_order,
             confirm_card_refund,
             reverse_sale,
+            maintain_backup,
             get_catalog,
             save_catalog
         ])

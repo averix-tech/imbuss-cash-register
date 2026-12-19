@@ -535,12 +535,9 @@ it('überschreibt bei einem Katalogfehler keinen Entwurf mit der letzten Verkauf
   await screen.get('.checkout-button').trigger('click')
   await screen.get('.product-button').trigger('click')
   await screen.get('.catalog').trigger('click')
-  await screen.get('#cm-price').setValue('7')
-  await screen.get('.save-button').trigger('click')
-  await flushPromises()
-  expect(screen.get('[role="alert"]').text()).toContain('zuerst parken')
+  expect(screen.get('.blocked-notice').text()).toContain('parken oder kassieren')
+  expect(screen.get('#cm-price').attributes('disabled')).toBeDefined()
   expect(storage.saveCatalog).not.toHaveBeenCalled()
-  await screen.get('#cm-price').setValue('4,50')
   await screen.get('#cm-button-label').setValue('Käse')
   await screen.get('.save-button').trigger('click')
   await flushPromises()
@@ -562,4 +559,103 @@ it('fasst eine umbenannte Parkposition nicht mit neuen Artikeln zum gleichen Pre
   await screen.get('.resume-button').trigger('click')
   await screen.get('[aria-label^="Neue Bosna hinzufügen"]').trigger('click')
   expect(screen.findAll('.line-title strong').map(node => node.text())).toEqual(['Bosna', 'Neue Bosna'])
+})
+
+it('behält bei ausbleibender Katalogantwort und Lesefehler den Entwurf bis zur Wiederholung', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const before = createDefaultCatalog()
+    const hanging = new Promise<Catalog>(() => {})
+    const storage = {
+      ...ledger(),
+      getCatalog: vi.fn().mockResolvedValueOnce(before).mockReturnValueOnce(hanging).mockResolvedValue(before),
+      saveCatalog: vi.fn().mockReturnValueOnce(hanging).mockImplementation(async (c: Catalog) => ({ ...c, revision: 1 })),
+    }
+    const screen = mount(RegisterScreen, { props: { storage, saveSale: vi.fn() } })
+    await flushPromises()
+    await screen.get('.catalog').trigger('click')
+    await screen.get('#cm-name').setValue('Tagesangebot')
+    await screen.get('.save-button').trigger('click')
+    await vi.advanceTimersByTimeAsync(11000)
+    expect(screen.get('.retry').attributes('disabled')).toBeUndefined()
+    await screen.get('.retry').trigger('click')
+    await flushPromises()
+    expect((screen.get('#cm-name').element as HTMLInputElement).value).toBe('Tagesangebot')
+    expect(screen.get('.save-button').attributes('disabled')).toBeUndefined()
+    await screen.get('.save-button').trigger('click')
+    await flushPromises()
+    expect(screen.get('.product-button').text()).toContain('Tagesangebot')
+    expect(storage.saveCatalog).toHaveBeenCalledTimes(2)
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('erhält Park-ID, Notiz und Rabatt beim vollständigen Positionsaustausch bis zur Zahlung', async () => {
+  const catalog = createDefaultCatalog()
+  catalog.products.find(p => p.productId === 'bosna')!.unitPriceCents = 590
+  const order = { id: 'alt', name: 'Otto', lines: bosna.lines, note: 'Abholung', discountCents: 55 }
+  const storage = { ...ledger(), getCatalog: async () => catalog }
+  storage.listParked.mockResolvedValue([order])
+  storage.park.mockImplementation(async (updated: ParkedOrder) => updated)
+  const saveSale = vi.fn(async (request: SaleRequest) => createSaleResult(request, 5))
+  const screen = mount(RegisterScreen, { props: { storage, saveSale } })
+  await flushPromises()
+  await screen.get('.park').trigger('click')
+  await flushPromises()
+  await screen.get('.resume-button').trigger('click')
+  await screen.get('.remove-button').trigger('click')
+  expect(screen.get('#order-heading').text()).toBe('Otto')
+  expect(screen.get('.checkout-button').attributes('disabled')).toBeDefined()
+  await screen.get('[aria-label^="Bosna hinzufügen"]').trigger('click')
+  await screen.get('.checkout-button').trigger('click')
+  await flushPromises()
+  await screen.get('.quick-button').trigger('click')
+  await screen.get('.confirm-button').trigger('click')
+  await flushPromises()
+  await screen.get('.settle').trigger('click')
+  await flushPromises()
+  expect(storage.park.mock.calls[0]![0]).toMatchObject({ id: 'alt', discountCents: 55, note: 'Abholung' })
+  expect(saveSale.mock.calls[0]![0]).toMatchObject({
+    parkedOrderId: 'alt', discountCents: 55, note: 'Abholung', payments: [{ amountCents: 535 }],
+    lines: [{ name: 'Bosna', unitPriceCents: 590 }],
+  })
+})
+
+it('erlaubt die Korrektur eines abgewiesenen Stornogrunds und sperrt Änderungen bei unklarer Antwort', async () => {
+  const storage = ledger()
+  storage.listSales.mockResolvedValue({ sales: [{ ...bosna, ...createSaleResult(bosna, 1), createdAt: '2026-04-04T10:00:00Z' }], hasMore: false })
+  storage.reverse.mockRejectedValueOnce('Stornogrund enthält ungültige Zeichen').mockRejectedValue('Verbindung unterbrochen')
+  const screen = mount(RegisterScreen, { props: { storage, saveSale: vi.fn() } })
+  await screen.get('.history').trigger('click')
+  await flushPromises()
+  await screen.get('.storno-button').trigger('click')
+  const submit = async (reason: string) => {
+    await screen.get('#storno-reason').setValue(reason)
+    await screen.get('.confirm-storno').trigger('click')
+    await flushPromises()
+  }
+  await submit('Test\u007f')
+  expect(screen.get('.confirm-storno').attributes('disabled')).toBeDefined()
+  expect(storage.reverse).not.toHaveBeenCalled()
+  await submit('Erster Versuch')
+  expect(storage.reverse).toHaveBeenCalledTimes(1)
+  await submit('Korrigiert')
+  expect(storage.reverse).toHaveBeenCalledTimes(3)
+  expect(storage.reverse.mock.calls[1]![0]).toBe(storage.reverse.mock.calls[2]![0])
+  await submit('Anderer Grund')
+  expect(storage.reverse).toHaveBeenCalledTimes(3)
+  expect(screen.text()).toContain('ursprünglichen Stornogrund')
+})
+
+it('warnt bei überfälliger Sicherung und prüft auf Wunsch erneut', async () => {
+  const storage = { ...ledger(), maintainBackup: vi.fn()
+    .mockResolvedValueOnce({ failed: true, overdue: true })
+    .mockResolvedValueOnce({ failed: false, overdue: false }) }
+  const screen = mount(RegisterScreen, { props: { storage, saveSale: vi.fn() } })
+  await flushPromises()
+  expect(screen.get('.backup-warning').text()).toContain('überfällig')
+  await screen.get('.backup-warning button').trigger('click')
+  await flushPromises()
+  expect(screen.find('.backup-warning').exists()).toBe(false)
 })

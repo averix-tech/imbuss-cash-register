@@ -125,6 +125,47 @@ SELECT sale_id, name, quantity, unit_price_cents, line_total_cents
 FROM sale_lines ORDER BY sale_id DESC, line_index;
 ```
 
+## Automatische lokale Sicherung
+
+Beim Start, nach einer Sortimentsänderung und alle fünf Minuten bei laufender
+Desktop-App prüft die Kasse die Sicherung. Sie erstellt bei geändertem Stand
+oder spätestens nach 24 Stunden eine neue Kopie in
+`sicherungen/stand-<Zeitstempel>` neben den lokalen Datenbanken. Die Zahl
+im Ordnernamen ist der Startzeitpunkt der Sicherung in Nanosekunden seit
+1970 UTC. Für die Kopie beider Dateien hält die Kasse die Schreibsperre.
+Beim ersten Start und bei großen Beständen kann das Speichern kurz warten.
+
+Die Kasse prüft beide SQLite-Dateien, die gemeinsame Kennung, den Zähler
+und die letzte bestätigte Buchung. Auf einer weiteren temporären Kopie
+probt sie den Neustart und liest das Sortiment, alle Parkbestellungen und
+alle Seiten des Verkaufsverlaufs. Erst danach erhält der Satz die Datei
+`geprueft` und seinen endgültigen Ordnernamen. Im Normalbetrieb bleiben
+die drei letzten geprüften Sätze erhalten. Bei einem Fehler erscheint ein
+Hinweis mit „Sicherung prüfen“. Fehlt eine aktuelle geprüfte Sicherung,
+weist die Kasse auf die Überfälligkeit hin. Freien Platz und Schreibrechte
+prüfen und die Kontrolle erneut starten.
+
+Die Kopien liegen auf demselben Gerät. Für den Ausfall des Datenträgers
+regelmäßig einen vollständigen geprüften Ordner auf ein getrenntes,
+geschütztes Medium kopieren. Änderungen seit der letzten Sicherung und
+ungeparkte Entwürfe sind darin nicht enthalten.
+
+### Wiederherstellung auf einem Ersatzgerät
+
+1. App schließen. Den bisherigen Datenordner vollständig und getrennt
+   aufbewahren, einschließlich eventuell vorhandener WAL-Dateien.
+2. Im leeren Datenverzeichnis der Kasse die beiden Dateien `demo.sqlite3`
+   und `checkout.sqlite3` aus demselben geprüften Ordner bereitstellen.
+   Keine einzelnen Dateien mit einem anderen Stand mischen. Ordner mit
+   dem Präfix `.neu-` sind unvollständig.
+3. Kasse starten. Bei unklarer Zuordnung oder einem neueren Datenformat
+   bleibt die Kasse gesperrt. Die passende Sicherung und App-Version
+   verwenden. Uneindeutige Altbestände vor jeder weiteren Buchung mit
+   dem bisherigen Verlauf und gegebenenfalls dem Terminal abgleichen.
+4. Vor dem Weiterverkauf die letzte Verkaufsnummer, Zahlungsbeträge,
+   Parkbestellungen und das Sortiment mit den Aufzeichnungen vergleichen.
+   Neuere Vorgänge zuerst klären, damit keine Zahlung doppelt erfolgt.
+
 ## Wiederaufnahme eines Verkaufs
 
 Vor der Verkaufsbuchung schreibt die Kasse die Bestellung samt Buchungs-ID

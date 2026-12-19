@@ -237,6 +237,13 @@ describe('Darstellung', () => {
     expect(resolveArtKey('artikel-4', 'Vegi Dürüm')).toBe('falafel-duerum')
     expect(resolveArtKey('artikel-5', 'Zuckerl')).toBe('monogram')
     expect(monogramOf(' Ötscher')).toBe('Ö')
+    // Umbenannte Demoartikel verlieren ihre ursprüngliche Zeichnung.
+    expect(resolveArtKey('kaesekrainer', 'Käsekrainer')).toBe('kaesekrainer')
+    expect(resolveArtKey('kaesekrainer', ' käsekrainer ')).toBe('kaesekrainer')
+    expect(resolveArtKey('kaesekrainer', 'Melange')).toBe('kaffee')
+    expect(resolveArtKey('kaesekrainer', 'Tagesteller')).toBe('monogram')
+    expect(resolveArtKey('cola', 'Eistee Pfirsich')).toBe('cola')
+    expect(resolveArtKey('artikel-abc', 'Zuckerl')).toBe('monogram')
     expect(monogramOf('')).toBe('?')
   })
 
@@ -245,4 +252,16 @@ describe('Darstellung', () => {
     expect(resolveTone('auto', 1)).toBe('blue')
     expect(resolveTone('violet', 1)).toBe('violet')
   })
+})
+
+it('weist gemischten Text mit Richtungszeichen in allen bearbeitbaren Feldern zurück', () => {
+  for (const mark of ['\u061c', '\u200e', '\u200f', '\u202a', '\u202b', '\u202c', '\u202d', '\u202e', '\u2066', '\u2067', '\u2068', '\u2069']) {
+    const catalog = createDefaultCatalog()
+    const product = catalog.products[0]!
+    const invalid = 'Käse' + mark
+    product.buttonLabel = product.name = product.extras[0]!.name = catalog.categories[0]!.label = invalid
+    expect(validateCatalog(catalog).filter(i => i.message.includes('Steuerzeichen'))).toHaveLength(4)
+    expect(() => normalizeCatalog(catalog)).toThrow()
+    expect(normalizeCatalog(catalog, true).products[0]!.name).toBe(invalid)
+  }
 })

@@ -112,3 +112,13 @@ it('zeigt einen Hinweis, wenn keine Extras verfügbar sind', () => {
   expect(wrapper.text()).toContain('keine Extras hinterlegt')
   expect(wrapper.findAll('.extra-option')).toHaveLength(0)
 })
+
+it('trennt lange Extranamen und Aufpreis in eigene Bereiche derselben Taste', () => {
+  const longExtra: ProductExtra = { id: 'knoblauchmayo', name: 'Knoblauchmayonnaise', priceCents: 100 }
+  const wrapper = mount(LineEditor, { props: { line: makeLine(), availableExtras: [longExtra, extraScharf] } })
+  const options = wrapper.findAll('.extra-option')
+  expect(options).toHaveLength(2)
+  expect(options[0]!.get('.extra-name').text()).toBe('Knoblauchmayonnaise')
+  expect(normalize(options[0]!.get('.extra-price').text())).toBe('+ € 1,00')
+  expect(options[1]!.text()).not.toContain('Knoblauchmayonnaise')
+})

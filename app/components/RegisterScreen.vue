@@ -32,16 +32,48 @@ const clock = new Intl.DateTimeFormat('de-AT', {
 })
 const time = ref(clock.format())
 let timer: ReturnType<typeof setInterval>
+let backupTimer: ReturnType<typeof setInterval>
+const backupWarning = ref('')
+const checkingBackup = ref(false)
+
+async function bounded<T>(action: Promise<T>, delay = 5000): Promise<T> {
+  let timeout: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([action, new Promise<never>((_, reject) => {
+      timeout = setTimeout(() => reject(new Error('Keine Antwort vom lokalen Speicher. Bitte erneut versuchen.')), delay)
+    })])
+  } finally {
+    clearTimeout(timeout)
+  }
+}
+
+async function checkBackup() {
+  if (!props.storage?.maintainBackup || checkingBackup.value) return
+  checkingBackup.value = true
+  try {
+    const status = await bounded(props.storage.maintainBackup(), 60000)
+    backupWarning.value = status.failed
+      ? (status.overdue ? 'Geprüfte Sicherung überfällig. Speicher prüfen.' : 'Sicherung fehlgeschlagen. Speicher prüfen.')
+      : status.overdue ? 'Überfällige Sicherung wurde nachgeholt und geprüft.' : ''
+  } catch {
+    backupWarning.value = 'Sicherung überfällig oder ungeprüft. Speicher prüfen.'
+  } finally {
+    checkingBackup.value = false
+  }
+}
 onMounted(() => {
   timer = setInterval(() => { time.value = clock.format() }, 1000)
   void recover()
+  backupTimer = setInterval(() => { void checkBackup() }, 300000)
 })
-onUnmounted(() => clearInterval(timer))
+onUnmounted(() => { clearInterval(timer); clearInterval(backupTimer) })
 
 const catalog = shallowRef(createDefaultCatalog())
 const productsById = computed(() => new Map(catalog.value.products.map(p => [p.productId, p])))
 const draft = ref<OrderDraft>(createOrderDraft([]))
-const summary = computed(() => calculateOrderSummary(draft.value))
+// Beim Ersetzen der letzten Parkposition bleiben Notiz und Rabatt gebunden.
+// Ein leerer Zwischenstand darf weder geparkt noch kassiert werden.
+const summary = computed(() => calculateOrderSummary(draft.value.lines.length ? draft.value : createOrderDraft([])))
 const parked = ref<ParkedOrder>()
 const orders = ref<ParkedOrder[]>([])
 const sales = ref<SaleHistoryEntry[]>([])
@@ -100,6 +132,7 @@ function reset() {
 }
 
 function closeDialog() {
+  if (modal.value && tapGuard.value !== 'sale') guardTransition()
   modal.value = null
   error.value = ''
 }
@@ -108,9 +141,11 @@ function edit(change: () => SaleLine[], options: OrderOptionsValue = draft.value
   if (phase.value !== 'editing' || busy.value || reservation.value || tapGuard.value === 'sale') return
   try {
     const lines = change()
-    if (!lines.length) reset()
+    if (!lines.length && parked.value) {
+      draft.value = { lines: [], note: options.note, discountCents: options.discountCents }
+    } else if (!lines.length) reset()
     else draft.value = createOrderDraft(lines, options.note, options.discountCents)
-    changedSincePark.value = true
+    changedSincePark.value = !!lines.length || !!parked.value
     active = undefined
     success.value = ''
     closeDialog()
@@ -129,6 +164,46 @@ function matchesParkedLine(line: SaleLine, original: SaleLine) {
     })
 }
 
+const blockedProductIds = computed(() => draft.value.lines.filter(line => {
+  const original = parked.value?.lines.find(item => item.lineId === line.lineId)
+  return !original || !matchesParkedLine(line, original)
+}).map(line => line.productId))
+
+const uncertainCatalog = shallowRef<Catalog>()
+function acceptCatalog(saved: Catalog, expected: Catalog) {
+  catalog.value = saved
+  closeDialog()
+  if (JSON.stringify(saved) !== JSON.stringify(expected)) {
+    throw new Error('Sortiment wurde zwischenzeitlich geändert. Gespeicherten Stand geladen. Bitte prüfen.')
+  }
+  success.value = 'Sortiment und Kassentasten gespeichert.'
+  void checkBackup()
+}
+
+// Der Editor bleibt bis zum erfolgreichen Rücklesen mit seinem Entwurf geöffnet.
+async function reconcileCatalog(read: () => Promise<Catalog>, expected: Catalog, problem?: unknown) {
+  uncertainCatalog.value = expected
+  let stored: Catalog
+  try {
+    stored = normalizeCatalog(await bounded(read()), true)
+  } catch {
+    throw new Error('Speicherstatus ungeklärt. Entwurf bleibt erhalten. Bitte Speicher prüfen.')
+  }
+  uncertainCatalog.value = undefined
+  if (stored.revision === expected.revision - 1) {
+    throw problem ?? new Error('Änderungen nicht gespeichert. Bitte erneut speichern.')
+  }
+  acceptCatalog(stored, expected)
+}
+
+function retryCatalog() {
+  const expected = uncertainCatalog.value
+  if (!expected) return
+  void run(async store => {
+    if (store.getCatalog) await reconcileCatalog(store.getCatalog, expected)
+  })
+}
+
 function saveCatalog(next: Catalog) {
   void run(async store => {
     if (!store.saveCatalog || !store.getCatalog) throw new Error('Sortiment kann nicht gespeichert werden.')
@@ -143,25 +218,11 @@ function saveCatalog(next: Catalog) {
     const expected = normalizeCatalog({ ...next, revision: next.revision + 1 })
     let saved: Catalog
     try {
-      saved = normalizeCatalog(await store.saveCatalog(next))
+      saved = normalizeCatalog(await bounded(store.saveCatalog(next)))
     } catch (problem) {
-      // Eine verlorene IPC-Antwort darf den Bildschirm nicht auf alten Preisen lassen.
-      try {
-        saved = normalizeCatalog(await store.getCatalog())
-      } catch {
-        closeDialog()
-        phase.value = 'blocked'
-        throw new Error('Sortiment konnte nicht geprüft werden. Bitte Speicher prüfen.')
-      }
-      if (saved.revision === next.revision) throw problem
+      return reconcileCatalog(store.getCatalog, expected, problem)
     }
-    catalog.value = saved
-    closeDialog()
-    guardTransition()
-    if (JSON.stringify(saved) !== JSON.stringify(expected)) {
-      throw new Error('Sortiment wurde zwischenzeitlich geändert. Gespeicherten Stand geladen. Bitte prüfen.')
-    }
-    success.value = 'Sortiment und Kassentasten gespeichert.'
+    acceptCatalog(saved, expected)
   })
 }
 
@@ -225,7 +286,6 @@ function park(name: string) {
     await persistDraft(store, name)
     reset()
     closeDialog()
-    guardTransition()
     success.value = '„' + name + '“ wurde geparkt.'
   })
 }
@@ -237,7 +297,6 @@ function resume(order: ParkedOrder) {
   parkId = order.id
   active = undefined
   closeDialog()
-  guardTransition()
 }
 
 function sameOrder(saved: ParkedOrder, expected: ParkedOrder) {
@@ -301,12 +360,12 @@ function refund(id: number) {
   })
 }
 
-const reversals = new Map<number, { id: string, reason: string }>()
+const reversals = new Map<number, { id: string, reason: string, uncertain: boolean }>()
 function reverse(payload: StornoPayload) {
   void run(async store => {
     const original = sales.value.find(sale => sale.saleId === payload.saleId)
     if (!original || original.reversed) throw new Error('Verkauf nicht verfügbar.')
-    const attempt = reversals.get(payload.saleId) ?? { id: createRequestId(), reason: payload.reason }
+    const attempt = reversals.get(payload.saleId) ?? { id: createRequestId(), reason: payload.reason, uncertain: false }
     if (attempt.reason !== payload.reason) throw new Error('Bitte prüfen Sie zuerst den Verlauf und den ursprünglichen Stornogrund.')
     reversals.set(payload.saleId, attempt)
     const book = async () => {
@@ -318,10 +377,18 @@ function reverse(payload: StornoPayload) {
       return result
     }
     // Bei verlorener Antwort denselben idempotenten Auftrag abgleichen.
-    const result = await book().catch(book)
+    const rejectedReason = (problem: unknown) => /^Stornogrund (enthält ungültige Zeichen|muss sichtbaren Text enthalten|darf höchstens )/.test(detail(problem))
+    const result = await book().catch(problem => {
+      // Nur eine eindeutige fachliche Ablehnung des ersten Versuchs gibt die ID frei.
+      if (rejectedReason(problem) && !attempt.uncertain) {
+        reversals.delete(payload.saleId)
+        throw problem
+      }
+      attempt.uncertain = true
+      return book()
+    })
     reversals.delete(payload.saleId)
     closeDialog()
-    guardTransition()
     success.value = 'Verkauf Nr. ' + payload.saleId + ' storniert · Gegenbuchung Nr. ' + result.saleId
     if (original.payments.some(p => p.method === 'card')) {
       success.value += ' · Kartenerstattung offen. Bitte im Verlauf bestätigen.'
@@ -365,7 +432,8 @@ async function recover() {
   error.value = ''
   try {
     const current = props.recoverCheckout ? await props.recoverCheckout() : null
-    if (props.storage?.getCatalog) catalog.value = normalizeCatalog(await props.storage.getCatalog())
+    if (props.storage?.getCatalog) catalog.value = normalizeCatalog(await bounded(props.storage.getCatalog()), true)
+    void checkBackup()
     if (unresolvedPark) {
       await reconcilePark()
       return
@@ -561,6 +629,10 @@ function checkout() {
       <time><Clock3 :size="18" /> {{ time }}</time>
     </header>
 
+    <div v-if="backupWarning" class="backup-warning" role="alert" :inert="!!modal">
+      {{ backupWarning }}
+      <button :disabled="checkingBackup" @click="checkBackup">{{ checkingBackup ? 'Prüfung läuft …' : 'Sicherung prüfen' }}</button>
+    </div>
     <div v-if="phase === 'checking'" class="storage-screen" role="status">Buchungsstatus wird geprüft …</div>
     <div v-else-if="phase === 'blocked'" class="storage-screen">
       <section role="alertdialog" aria-modal="true" aria-labelledby="problem" aria-describedby="hint">
@@ -577,7 +649,7 @@ function checkout() {
           <ReceiptText :size="23" />
           <h2 id="order-heading">{{ parked?.name ?? 'Bestellung' }}</h2>
           <span class="count" :aria-label="summary.itemCount + ' Artikel'">{{ summary.itemCount }}</span>
-          <button type="button" class="clear-button" :disabled="locked || !summary.itemCount" @click="reset">
+          <button type="button" class="clear-button" :disabled="locked || (!summary.itemCount && !parked)" @click="reset">
             <Trash2 :size="17" /> Leeren
           </button>
         </header>
@@ -593,6 +665,10 @@ function checkout() {
         />
 
         <footer class="checkout">
+          <p v-if="parked && !summary.itemCount" class="notice notice--success">
+            Ersatzartikel wählen. Notiz und Rabatt ({{ formatEuro(draft.discountCents) }}) bleiben erhalten.
+            „Leeren“ verlässt die Parkbestellung.
+          </p>
           <p v-if="success" class="notice notice--success" role="status">{{ success }}</p>
           <p v-if="error && !modal" class="notice notice--error" role="alert">{{ error }}</p>
           <button v-if="summary.itemCount" class="options" :disabled="locked" @click="error = ''; modal = 'options'">
@@ -626,7 +702,14 @@ function checkout() {
         @select="product => edit(() => addProduct(draft.lines, product))"
       />
     </main>
-    <CatalogManager v-if="modal === 'catalog'" :catalog="catalog" :busy="busy" :error="error"
+    <div v-if="uncertainCatalog" class="catalog-recovery">
+      <section role="alertdialog" aria-modal="true" aria-label="Sortiment prüfen">
+        <p>{{ error || 'Gespeichertes Sortiment wird geprüft …' }}</p>
+        <button class="checkout-button retry" :disabled="busy" @click="retryCatalog">Erneut prüfen</button>
+      </section>
+    </div>
+    <CatalogManager v-if="modal === 'catalog'" :catalog="catalog" :busy="busy || !!uncertainCatalog"
+      :inert="!!uncertainCatalog" :blocked-product-ids="blockedProductIds" :error="error"
       @save="saveCatalog" @cancel="closeDialog" />
     <LineEditor v-if="modal === 'line' && selectedLine" :line="selectedLine" :available-extras="selectedProduct?.extras"
       :historical="!selectedProduct" :product="selectedProduct"
@@ -686,6 +769,11 @@ body { margin: 0; }
 </style>
 
 <style scoped>
+.catalog-recovery { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; background: #12284087; }
+.catalog-recovery section { padding: 24px; max-width: 430px; background: white; border-radius: 16px; }
+.catalog-recovery p { margin-bottom: 16px; }
+.backup-warning { display: flex; gap: 12px; align-items: center; justify-content: center; background: #fff1d6; color: #784309; }
+.backup-warning button { min-height: 44px; font-weight: 700; background: none; text-decoration: underline; border: 0; }
 .tap-shield { position: fixed; inset: 0; z-index: 99; touch-action: none; }
 .storage-screen {
   display: grid;

@@ -1,14 +1,34 @@
 //! Ein unabhängiges Journal übersteht auch eine Schreibsperre der Verkaufsdatenbank.
 //! Erst die nächste Bestellung ersetzt einen bestätigten Vorgang. Ein verlorener
 //! IPC-Rückgabewert lässt sich deshalb auch nach einem Prozessabbruch abgleichen.
+//!
+//! # Zuordnung von Verkaufsdatei und Journal
+//!
+//! `demo.sqlite3` (Verkaufsdatei) und `checkout.sqlite3` (Journal) tragen
+//! dieselbe feste Paarkennung und einen gemeinsamen, streng steigenden
+//! Generationszähler. Jede dauerhafte Änderung an einer der beiden Dateien
+//! (Reservierung, Kartenbestätigung, Freigabe, Verkauf, Storno, Erstattung,
+//! Parken, Verwerfen, Sortiment) erhöht ihn um genau eins:
+//!
+//! 1. Das Journal merkt `pending = known + 1` vor (zusammen mit einer
+//!    eventuellen Journaländerung, eine Datei, atomar).
+//! 2. Die Verkaufsdatei erhöht `generation` in derselben Transaktion wie die
+//!    Datenänderung oder nachträglich allein (eine Datei, atomar).
+//! 3. Das Journal übernimmt `known = pending` (eine Datei, atomar).
+//!
+//! Da keine Transaktion beide Dateien gleichzeitig schreibt, ist jeder Abbruch
+//! zwischen zwei Schritten eindeutig erkennbar. Eine ältere Verkaufsdatei hat
+//! einen kleineren Zähler als `known` und wird nie durch eine Vormerkung
+//! legitimiert. Zusätzlich hält das Journal die zuletzt bestätigte Buchung
+//! (`confirmed_sale`) dauerhaft fest; sie muss in der Verkaufsdatei vorhanden sein.
 #[cfg(test)]
 use crate::catalog;
 use crate::catalog::Catalog;
 use crate::store::{
-    open_database, parse_journal_request, ParkedOrder, PaymentMethod, ReverseSaleRequest,
-    SaleRequest, SaleResult, SalesPage, Store,
+    ensure_known_schema, open_database, parse_journal_request, ParkedOrder, PaymentMethod,
+    ReverseSaleRequest, SaleRequest, SaleResult, SalesPage, Store, NEWER_SCHEMA, SCHEMA_VERSION,
 };
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
 use std::{
     fs::{self, File},
@@ -21,6 +41,18 @@ pub const UNAVAILABLE: &str =
 const UNKNOWN: &str =
     "Buchungsstatus ungeklärt. Prüfen Sie den Speicher und gleichen Sie den Verkauf erneut ab.";
 const LOCKED: &str = "Die Datenbank ist gesperrt. Schließen Sie andere Zugriffe und prüfen Sie den Buchungsstatus erneut.";
+const PAIR: &str = "Verkaufsdaten und Zahlungsjournal fehlen oder gehören nicht zusammen. Bitte beide Dateien aus derselben Sicherung wiederherstellen.";
+const LEGACY: &str = "Der vorhandene Altbestand ist nicht eindeutig: Das Zahlungsjournal passt nicht zur letzten Buchung der Verkaufsdatei. Bitte beide Dateien aus derselben Sicherung wiederherstellen oder den Bestand vor der Weiterarbeit abgleichen lassen. Es wurde nichts gebucht.";
+
+/// Tabellen des Journals. Zeilen entstehen erst durch die jeweiligen Abläufe.
+const JOURNAL_SCHEMA: &str = "
+CREATE TABLE IF NOT EXISTS main.checkout(slot INTEGER PRIMARY KEY CHECK(slot=1), request TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS main.reservation(slot INTEGER PRIMARY KEY CHECK(slot=1), request TEXT NOT NULL, card_confirmed INTEGER NOT NULL DEFAULT 0 CHECK(card_confirmed IN (0,1)));
+CREATE TABLE IF NOT EXISTS main.released(request_id TEXT PRIMARY KEY, request TEXT NOT NULL, card_confirmed INTEGER NOT NULL, cleared_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS main.checkout_anchor(slot INTEGER PRIMARY KEY CHECK(slot=1), request_id TEXT NOT NULL, sale_id INTEGER);
+CREATE TABLE IF NOT EXISTS main.confirmed_sale(slot INTEGER PRIMARY KEY CHECK(slot=1), request_id TEXT NOT NULL, sale_id INTEGER NOT NULL CHECK(sale_id > 0));
+CREATE TABLE IF NOT EXISTS main.register_generation(slot INTEGER PRIMARY KEY CHECK(slot=1), known INTEGER NOT NULL CHECK(known >= 0), pending INTEGER);
+";
 
 #[derive(Debug, Serialize)]
 pub struct Checkout {
@@ -57,6 +89,16 @@ impl Register {
         state.blocked = true;
         let session = Session::open(dir, &mut state.lock)?;
         let current = session.current()?;
+        // Ein bereits gespeicherter Verkauf wird vor jeder Erfolgsanzeige
+        // dauerhaft verankert und erneut geprüft.
+        if let Some(Checkout {
+            request,
+            result: Some(result),
+            ..
+        }) = &current
+        {
+            session.anchor_recovered(&request.request_id, result)?;
+        }
         state.session = Some(session);
         state.blocked = false;
         Ok(current)
@@ -97,10 +139,13 @@ impl Register {
         let outcome = session
             .prepare(&request)
             .and_then(|()| session.store.save_demo_sale(request).map_err(storage_error));
+        // Generationswechsel auch nach einem Fehler abschließen; schlägt das
+        // fehl, holt der nächste Abgleich ihn nach.
+        let settled = session.settle_generation();
         match outcome {
             Ok(result) => {
-                // Vor Rückmeldung die Verkaufsnummer im unabhängigen Journal verankern.
-                if session.acknowledge(&result).is_err() {
+                // Erfolg erst nach dauerhaft verankerter und geprüfter Verkaufsnummer.
+                if settled.is_err() || session.anchor(&result).is_err() {
                     state.blocked = true;
                     return Err(UNKNOWN.into());
                 }
@@ -112,6 +157,27 @@ impl Register {
                 Err(error)
             }
         }
+    }
+
+    /// Interne Schnittstelle für die automatische Sicherung.
+    ///
+    /// Schreibt eine konsistente Kopie beider Dateien als `demo.sqlite3` und
+    /// `checkout.sqlite3` in das leere oder neue Verzeichnis `target`. Beide
+    /// Kopien entstehen unter der Kassensperre ohne dazwischenliegende
+    /// Änderung (`VACUUM INTO`, unabhängig vom WAL). Anschließend wird die
+    /// Kopie mit [`verify_backup`] geprüft. Liefert die gesicherte Generation.
+    pub fn backup(&self, dir: &Path, target: &Path) -> Result<i64, String> {
+        self.with_session(dir, false, |session| session.backup(target))
+    }
+
+    pub fn backup_identity(&self, dir: &Path) -> Result<(String, i64), String> {
+        self.with_session(dir, false, |session| {
+            session.check_pair()?;
+            Ok((
+                pair_token(&session.journal, "main")?.ok_or(PAIR)?,
+                session.generation()?.0,
+            ))
+        })
     }
 
     fn with_session<T>(
@@ -137,12 +203,13 @@ impl Register {
 
     pub fn park_order(&self, dir: &Path, order: ParkedOrder) -> Result<ParkedOrder, String> {
         self.with_session(dir, true, |session| {
-            session.store.park_order(&order).map_err(financial_error)
+            session.ledger_change(|store| store.park_order(&order).map_err(financial_error))
         })
     }
 
     pub fn get_catalog(&self, dir: &Path) -> Result<Catalog, String> {
         self.with_session(dir, false, |session| {
+            session.check_pair()?;
             session.store.get_catalog().map_err(financial_error)
         })
     }
@@ -150,7 +217,7 @@ impl Register {
     /// Katalogänderungen sind nur ohne offene oder ungeklärte Zahlung erlaubt.
     pub fn save_catalog(&self, dir: &Path, catalog: Catalog) -> Result<Catalog, String> {
         self.with_session(dir, true, |session| {
-            session.store.save_catalog(catalog).map_err(financial_error)
+            session.ledger_change(|store| store.save_catalog(catalog).map_err(financial_error))
         })
     }
 
@@ -177,19 +244,13 @@ impl Register {
 
     pub fn discard(&self, dir: &Path, id: &str) -> Result<(), String> {
         self.with_session(dir, true, |session| {
-            session
-                .store
-                .discard_parked_order(id)
-                .map_err(financial_error)
+            session.ledger_change(|store| store.discard_parked_order(id).map_err(financial_error))
         })
     }
 
     pub fn refund(&self, dir: &Path, id: i64) -> Result<(), String> {
         self.with_session(dir, true, |session| {
-            session
-                .store
-                .confirm_card_refund(id)
-                .map_err(financial_error)
+            session.ledger_change(|store| store.confirm_card_refund(id).map_err(financial_error))
         })
     }
 
@@ -199,10 +260,7 @@ impl Register {
         request: ReverseSaleRequest,
     ) -> Result<SaleResult, String> {
         self.with_session(dir, true, |session| {
-            session
-                .store
-                .reverse_sale(&request)
-                .map_err(financial_error)
+            session.ledger_change(|store| store.reverse_sale(&request).map_err(financial_error))
         })
     }
 }
@@ -225,7 +283,11 @@ fn financial_error(message: String) -> String {
     }
 }
 
-fn private_directory(dir: &Path) -> std::io::Result<()> {
+fn sql_error(error: rusqlite::Error) -> String {
+    storage_error(error.to_string())
+}
+
+pub(crate) fn private_directory(dir: &Path) -> std::io::Result<()> {
     let mut builder = fs::DirBuilder::new();
     builder.recursive(true);
     #[cfg(unix)]
@@ -243,6 +305,204 @@ fn private_directory(dir: &Path) -> std::io::Result<()> {
         fs::set_permissions(dir, fs::Permissions::from_mode(0o700))?;
     }
     Ok(())
+}
+
+/// Paarkennung in `main` (Journal) oder `ledger` (Verkaufsdatei), falls vorhanden.
+fn pair_token(journal: &Connection, schema: &str) -> Result<Option<String>, String> {
+    let exists: bool = journal
+        .query_row(
+            &format!(
+                "SELECT EXISTS(SELECT 1 FROM {schema}.sqlite_master WHERE type='table' AND name='register_pair')"
+            ),
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|_| PAIR)?;
+    if !exists {
+        return Ok(None);
+    }
+    journal
+        .query_row(
+            &format!("SELECT token FROM {schema}.register_pair WHERE slot=1"),
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| PAIR.into())
+}
+
+fn table_exists(journal: &Connection, table: &str) -> Result<bool, String> {
+    journal
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=?1)",
+            [table],
+            |r| r.get(0),
+        )
+        .map_err(|_| PAIR.into())
+}
+
+/// Wiederaufnehmbare erstmalige Paarbildung in zwei Einzelschritten:
+/// zuerst das Journal, danach die Verkaufsdatei. Ein Abbruch dazwischen
+/// hinterlässt einen einseitigen Teilstand, den der nächste Start mit
+/// derselben Kennung fortsetzt.
+fn form_pair(journal: &Connection, token: Option<String>) -> Result<(), String> {
+    let token = match token {
+        Some(token) => token,
+        None => journal
+            .query_row("SELECT hex(randomblob(16))", [], |r| r.get(0))
+            .map_err(|_| UNAVAILABLE)?,
+    };
+    let tx = journal.unchecked_transaction().map_err(|_| UNAVAILABLE)?;
+    tx.execute_batch(
+        "DROP TABLE IF EXISTS main.register_pending;
+         CREATE TABLE IF NOT EXISTS main.register_pair(slot INTEGER PRIMARY KEY CHECK(slot=1), token TEXT NOT NULL);",
+    )
+    .map_err(|_| UNAVAILABLE)?;
+    tx.execute(
+        "INSERT OR REPLACE INTO main.register_pair(slot,token) VALUES(1,?1)",
+        [&token],
+    )
+    .map_err(|_| UNAVAILABLE)?;
+    tx.execute(
+        "INSERT OR REPLACE INTO main.register_generation(slot,known,pending) \
+         SELECT 1, generation, NULL FROM ledger.ledger_generation WHERE slot=1",
+        [],
+    )
+    .map_err(|_| UNAVAILABLE)?;
+    tx.commit().map_err(|_| UNAVAILABLE)?;
+    let tx = journal.unchecked_transaction().map_err(|_| UNAVAILABLE)?;
+    tx.execute_batch(
+        "CREATE TABLE IF NOT EXISTS ledger.register_pair(slot INTEGER PRIMARY KEY CHECK(slot=1), token TEXT NOT NULL);",
+    )
+    .map_err(|_| UNAVAILABLE)?;
+    tx.execute(
+        "INSERT OR REPLACE INTO ledger.register_pair(slot,token) VALUES(1,?1)",
+        [&token],
+    )
+    .map_err(|_| UNAVAILABLE)?;
+    tx.commit().map_err(|_| UNAVAILABLE.into())
+}
+
+/// Prüft vor der Übernahme eines ungepaarten Altbestands, dass das Journal
+/// eindeutig zur Verkaufsdatei gehört: Bei vorhandenen Verkäufen muss sein
+/// letzter Vorgang genau der neueste Originalverkauf sein.
+fn verify_legacy(journal: &Connection, store: &Store) -> Result<(), String> {
+    for table in ["reservation", "released"] {
+        let rows: bool = journal
+            .query_row(
+                &format!("SELECT EXISTS(SELECT 1 FROM main.{table})"),
+                [],
+                |r| r.get(0),
+            )
+            .map_err(|_| PAIR)?;
+        if rows {
+            return Err(LEGACY.into());
+        }
+    }
+    let newest: Option<String> = journal
+        .query_row(
+            "SELECT request_id FROM ledger.sales WHERE is_reversal=0 ORDER BY id DESC LIMIT 1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| PAIR)?;
+    let checkout: Option<String> = journal
+        .query_row("SELECT request FROM main.checkout WHERE slot=1", [], |r| {
+            r.get(0)
+        })
+        .optional()
+        .map_err(|_| PAIR)?;
+    match (newest, checkout) {
+        // Ohne Verkäufe kann höchstens ein offener Erstverkauf vorliegen.
+        (None, _) => Ok(()),
+        (Some(_), None) => Err(LEGACY.into()),
+        (Some(newest), Some(json)) => {
+            let request = parse_journal_request(&json).map_err(|_| LEGACY)?;
+            if request.request_id != newest {
+                return Err(LEGACY.into());
+            }
+            match store.status(&request) {
+                Ok(Some(_)) => Ok(()),
+                _ => Err(LEGACY.into()),
+            }
+        }
+    }
+}
+
+/// Prüft eine mit [`Register::backup`] erstellte Kopie ausschließlich lesend:
+/// Integrität beider Dateien, bekannte Schemaversion, gleiche Paarkennung,
+/// abgeschlossener gleicher Generationsstand und vorhandene zuletzt
+/// bestätigte Buchung. Liefert die Generation der Sicherung.
+pub fn verify_backup(dir: &Path) -> Result<i64, String> {
+    const INVALID: &str = "Die Sicherung ist unvollständig oder beschädigt.";
+    let open = |name: &str| {
+        Connection::open_with_flags(
+            dir.join(name),
+            OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+        )
+        .map_err(|_| INVALID.to_string())
+    };
+    let ledger = open("demo.sqlite3")?;
+    let journal = open("checkout.sqlite3")?;
+    for conn in [&ledger, &journal] {
+        let check: String = conn
+            .query_row("PRAGMA integrity_check", [], |r| r.get(0))
+            .map_err(|_| INVALID)?;
+        if check != "ok" {
+            return Err(INVALID.into());
+        }
+    }
+    if ensure_known_schema(&ledger)? != SCHEMA_VERSION {
+        return Err(INVALID.into());
+    }
+    let token = |conn: &Connection| -> Result<String, String> {
+        conn.query_row("SELECT token FROM register_pair WHERE slot=1", [], |r| {
+            r.get(0)
+        })
+        .map_err(|_| INVALID.into())
+    };
+    if token(&ledger)? != token(&journal)? {
+        return Err(PAIR.into());
+    }
+    let (known, pending): (i64, Option<i64>) = journal
+        .query_row(
+            "SELECT known, pending FROM register_generation WHERE slot=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(|_| INVALID)?;
+    let generation: i64 = ledger
+        .query_row(
+            "SELECT generation FROM ledger_generation WHERE slot=1",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|_| INVALID)?;
+    if pending.is_some() || generation != known {
+        return Err(PAIR.into());
+    }
+    let confirmed: Option<(String, i64)> = journal
+        .query_row(
+            "SELECT request_id, sale_id FROM confirmed_sale WHERE slot=1",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|_| INVALID)?;
+    if let Some((request_id, sale_id)) = confirmed {
+        let present: bool = ledger
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM sales WHERE id=?1 AND request_id=?2 AND is_reversal=0)",
+                rusqlite::params![sale_id, request_id],
+                |r| r.get(0),
+            )
+            .map_err(|_| INVALID)?;
+        if !present {
+            return Err(PAIR.into());
+        }
+    }
+    Ok(known)
 }
 
 impl Session {
@@ -278,7 +538,14 @@ impl Session {
         if journal_exists && !empty(&journal_path) && (!sales_exists || empty(&sales_path)) {
             return Err(PAIR.into());
         }
-        let store = Store::open(&sales_path).map_err(|_| UNAVAILABLE)?;
+        // Store::open prüft die Schemaversion vor jedem Schreibzugriff.
+        let store = Store::open(&sales_path).map_err(|e| {
+            if e == NEWER_SCHEMA {
+                e
+            } else {
+                UNAVAILABLE.to_string()
+            }
+        })?;
         let ledger_data = store.has_records().map_err(|_| UNAVAILABLE)?;
         // Buchungen ohne zugehöriges Journal: kein leeres Journal anlegen.
         if ledger_data && (!journal_exists || empty(&journal_path)) {
@@ -297,53 +564,40 @@ impl Session {
         journal
             .execute_batch("PRAGMA main.synchronous=EXTRA; PRAGMA ledger.synchronous=FULL;")
             .map_err(|_| UNAVAILABLE)?;
-        let (in_journal, in_ledger):(bool,bool)=journal.query_row("SELECT EXISTS(SELECT 1 FROM main.sqlite_master WHERE name='register_pair'), EXISTS(SELECT 1 FROM ledger.sqlite_master WHERE name='register_pair')",[],|row|Ok((row.get(0)?,row.get(1)?))).map_err(|_|PAIR)?;
-        let data = ledger_data || has_journal_data(&journal)?;
-        // Erststart oder nie abgeschlossene Einrichtung ohne Daten, oder
-        // Übernahme einer Altinstallation, deren Verkaufsdatei noch keine
-        // Paarkennung trägt. Ein bestehendes Paar wird nie neu angelegt.
-        if !initialized && (!data || (!in_ledger && !in_journal)) {
-            if data {
-                // Vorhandene Buchungen nur mit dem zugehörigen Journal übernehmen.
-                let known:bool=journal.query_row("SELECT EXISTS(SELECT 1 FROM main.checkout) OR NOT EXISTS(SELECT 1 FROM ledger.sales)",[],|r|r.get(0)).map_err(|_|PAIR)?;
-                if !known {
+        journal
+            .execute_batch(JOURNAL_SCHEMA)
+            .map_err(|_| UNAVAILABLE)?;
+        let journal_token = pair_token(&journal, "main")?;
+        let ledger_token = pair_token(&journal, "ledger")?;
+        let paired = matches!((&journal_token, &ledger_token), (Some(a), Some(b)) if a == b);
+        if !initialized && !paired {
+            let data = ledger_data || has_journal_data(&journal)?;
+            if !data {
+                // Erststart oder abgebrochene Einrichtung ohne Daten.
+                form_pair(&journal, None)?;
+            } else {
+                // Zwei verschiedene bestehende Paare werden nie vereinigt.
+                if journal_token.is_some() && ledger_token.is_some() {
                     return Err(PAIR.into());
                 }
+                // Altbestand oder einseitiger Teilstand einer unterbrochenen
+                // Übernahme: nur bei eindeutig passendem Journal fortsetzen.
+                verify_legacy(&journal, &store)?;
+                form_pair(&journal, journal_token.or(ledger_token))?;
             }
-            // Eine dateiübergreifende Transaktion ist bei WAL nicht atomar.
-            // Teilweise angelegte Paarkennungen einer nie abgeschlossenen
-            // Einrichtung werden deshalb vollständig neu erzeugt.
-            let tx = journal.unchecked_transaction().map_err(|_| UNAVAILABLE)?;
-            tx.execute_batch("
-             CREATE TABLE IF NOT EXISTS main.checkout(slot INTEGER PRIMARY KEY CHECK(slot=1), request TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS main.reservation(slot INTEGER PRIMARY KEY CHECK(slot=1),request TEXT NOT NULL, card_confirmed INTEGER NOT NULL DEFAULT 0 CHECK(card_confirmed IN (0,1)));
-             CREATE TABLE IF NOT EXISTS main.released(request_id TEXT PRIMARY KEY,request TEXT NOT NULL,card_confirmed INTEGER NOT NULL,cleared_at TEXT NOT NULL);
-             CREATE TABLE IF NOT EXISTS main.register_pending(slot INTEGER PRIMARY KEY CHECK(slot=1),token TEXT NOT NULL);
-             DROP TABLE IF EXISTS main.register_pair;
-             DROP TABLE IF EXISTS ledger.register_pair;
-             DELETE FROM main.register_pending;
-             CREATE TABLE main.register_pair(slot INTEGER PRIMARY KEY CHECK(slot=1),token TEXT NOT NULL);
-             CREATE TABLE ledger.register_pair(slot INTEGER PRIMARY KEY CHECK(slot=1),token TEXT NOT NULL);
-             INSERT INTO main.register_pair VALUES(1,hex(randomblob(16)));
-             INSERT INTO ledger.register_pair SELECT * FROM main.register_pair;
-            ").map_err(|_|UNAVAILABLE)?;
-            tx.commit().map_err(|_| UNAVAILABLE)?;
-        } else if !(in_journal && in_ledger) {
-            return Err(PAIR.into());
+        } else if !paired {
+            // Im Vorgängerformat kann die Verkaufsdatei den vorgemerkten
+            // Token schon übernommen haben. Nur upgrade_generation kennt ihn.
+            if journal_token.is_none()
+                || ledger_token.is_none()
+                || !table_exists(&journal, "register_pending")?
+            {
+                return Err(PAIR.into());
+            }
         }
-        journal
-            .execute_batch("CREATE TABLE IF NOT EXISTS main.register_pending(slot INTEGER PRIMARY KEY CHECK(slot=1),token TEXT NOT NULL);")
-            .map_err(|_| UNAVAILABLE)?;
+        upgrade_generation(&journal)?;
         let session = Self { store, journal };
         session.check_pair()?;
-        session
-            .journal
-            .execute_batch(
-                "CREATE TABLE IF NOT EXISTS checkout_anchor (
-             slot INTEGER PRIMARY KEY CHECK(slot=1), request_id TEXT NOT NULL, sale_id INTEGER
-             );",
-            )
-            .map_err(|_| UNKNOWN)?;
         if !marker.exists() {
             File::create_new(marker)
                 .and_then(|f| f.sync_all())
@@ -352,59 +606,183 @@ impl Session {
         Ok(session)
     }
 
-    /// Prüft die gemeinsame Generation beider Dateien und schließt eine durch
-    /// Absturz unterbrochene Weiterschaltung ab. Jede Teilweiterschaltung
-    /// schreibt nur eine Datei; ein veraltetes oder fremdes Gegenstück passt
-    /// weder zur aktuellen noch zur vorgemerkten Generation.
+    /// Prüft Paarkennung, Generationsstand und die zuletzt bestätigte
+    /// Buchung. Schließt einen unterbrochenen Generationswechsel ab, sofern
+    /// er eindeutig ist; sonst bleibt die Kasse gesperrt.
     fn check_pair(&self) -> Result<(), String> {
-        type Tokens = (String, String, Option<String>);
-        let (journal, ledger, pending): Tokens = self
+        let journal = pair_token(&self.journal, "main")?;
+        let ledger = pair_token(&self.journal, "ledger")?;
+        if journal.is_none() || journal != ledger {
+            return Err(PAIR.into());
+        }
+        self.verify_confirmed()?;
+        self.settle_generation()
+    }
+
+    fn generation(&self) -> Result<(i64, Option<i64>, i64), String> {
+        let (known, pending): (i64, Option<i64>) = self
             .journal
             .query_row(
-                "SELECT j.token, s.token, (SELECT token FROM main.register_pending WHERE slot=1) \
-                 FROM main.register_pair j, ledger.register_pair s WHERE j.slot=1 AND s.slot=1",
+                "SELECT known, pending FROM main.register_generation WHERE slot=1",
                 [],
-                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?)),
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
             .optional()
-            .map_err(|_| PAIR)?
+            .map_err(sql_error)?
             .ok_or(PAIR)?;
+        let ledger: i64 = self
+            .journal
+            .query_row(
+                "SELECT generation FROM ledger.ledger_generation WHERE slot=1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(sql_error)?
+            .ok_or(PAIR)?;
+        Ok((known, pending, ledger))
+    }
+
+    /// Schritte 2 und 3 des Generationswechsels. Eine Vormerkung wird nur
+    /// abgeschlossen, wenn die Verkaufsdatei genau auf dem bekannten oder dem
+    /// vorgemerkten Stand ist. Eine ältere oder neuere Datei wird gesperrt.
+    fn settle_generation(&self) -> Result<(), String> {
+        let (known, pending, ledger) = self.generation()?;
         match pending {
-            None if journal == ledger => Ok(()),
-            Some(next) if ledger == next || ledger == journal => self.finish_rotation(),
+            None if ledger == known => Ok(()),
+            Some(next) if next == known + 1 && (ledger == known || ledger == next) => {
+                if ledger == known {
+                    // Die Änderung der Verkaufsdatei ist nicht erfolgt (oder es
+                    // gab keine); nur den Zähler nachziehen.
+                    let updated = self
+                        .journal
+                        .execute(
+                            "UPDATE ledger.ledger_generation SET generation=?1 WHERE slot=1 AND generation=?2",
+                            rusqlite::params![next, known],
+                        )
+                        .map_err(sql_error)?;
+                    if updated != 1 {
+                        return Err(UNKNOWN.into());
+                    }
+                }
+                let updated = self
+                    .journal
+                    .execute(
+                        "UPDATE main.register_generation SET known=?1, pending=NULL \
+                         WHERE slot=1 AND known=?2 AND pending=?1",
+                        rusqlite::params![next, known],
+                    )
+                    .map_err(sql_error)?;
+                if updated != 1 {
+                    return Err(UNKNOWN.into());
+                }
+                Ok(())
+            }
             _ => Err(PAIR.into()),
         }
     }
 
-    /// Zweiter und dritter Schritt der Weiterschaltung: erst die
-    /// Verkaufsdatei, dann das Journal übernimmt die vorgemerkte Generation.
-    /// Beide Schritte betreffen jeweils nur eine Datei und sind einzeln atomar.
-    fn finish_rotation(&self) -> Result<(), String> {
-        self.journal
-            .execute(
-                "UPDATE ledger.register_pair SET token=(SELECT token FROM main.register_pending WHERE slot=1) \
-                 WHERE slot=1 AND EXISTS(SELECT 1 FROM main.register_pending WHERE slot=1)",
+    /// Die zuletzt bestätigte Buchung muss mit Buchungs-ID und Verkaufsnummer
+    /// in der Verkaufsdatei vorhanden sein.
+    fn verify_confirmed(&self) -> Result<(), String> {
+        let confirmed: Option<(String, i64)> = self
+            .journal
+            .query_row(
+                "SELECT request_id, sale_id FROM main.confirmed_sale WHERE slot=1",
                 [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
             )
-            .map_err(|_| UNKNOWN)?;
-        let tx = self.journal.unchecked_transaction().map_err(|_| UNKNOWN)?;
-        tx.execute_batch(
-            "UPDATE main.register_pair SET token=(SELECT token FROM main.register_pending WHERE slot=1) \
-             WHERE slot=1 AND EXISTS(SELECT 1 FROM main.register_pending WHERE slot=1);
-             DELETE FROM main.register_pending;",
-        )
-        .map_err(|_| UNKNOWN)?;
-        tx.commit().map_err(|_| UNKNOWN.into())
+            .optional()
+            .map_err(sql_error)?;
+        if let Some((request_id, sale_id)) = confirmed {
+            let present: bool = self
+                .journal
+                .query_row(
+                    "SELECT EXISTS(SELECT 1 FROM ledger.sales WHERE id=?1 AND request_id=?2 AND is_reversal=0)",
+                    rusqlite::params![sale_id, request_id],
+                    |r| r.get(0),
+                )
+                .map_err(sql_error)?;
+            if !present {
+                return Err(PAIR.into());
+            }
+        }
+        Ok(())
     }
 
-    fn acknowledge(&self, result: &SaleResult) -> Result<(), String> {
-        self.journal
-            .execute(
-                "INSERT OR REPLACE INTO checkout_anchor(slot,request_id,sale_id) VALUES(1,?1,?2)",
-                rusqlite::params![result.request_id, result.sale_id],
+    /// Verankert eine bestätigte Buchung dauerhaft und liest sie zur Prüfung zurück.
+    fn anchor(&self, result: &SaleResult) -> Result<(), String> {
+        let tx = self.journal.unchecked_transaction().map_err(|_| UNKNOWN)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO checkout_anchor(slot,request_id,sale_id) VALUES(1,?1,?2)",
+            rusqlite::params![result.request_id, result.sale_id],
+        )
+        .map_err(|_| UNKNOWN)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO confirmed_sale(slot,request_id,sale_id) VALUES(1,?1,?2)",
+            rusqlite::params![result.request_id, result.sale_id],
+        )
+        .map_err(|_| UNKNOWN)?;
+        tx.commit().map_err(|_| UNKNOWN)?;
+        let stored: (String, Option<i64>, String, i64) = self
+            .journal
+            .query_row(
+                "SELECT a.request_id, a.sale_id, c.request_id, c.sale_id \
+                 FROM checkout_anchor a, confirmed_sale c WHERE a.slot=1 AND c.slot=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?, r.get(2)?, r.get(3)?)),
             )
             .map_err(|_| UNKNOWN)?;
-        Ok(())
+        if stored
+            != (
+                result.request_id.clone(),
+                Some(result.sale_id),
+                result.request_id.clone(),
+                result.sale_id,
+            )
+        {
+            return Err(UNKNOWN.into());
+        }
+        self.verify_confirmed()
+    }
+
+    /// Trägt beim Wiederanlauf eine fehlende Verankerung eines bereits
+    /// gespeicherten Verkaufs nach. Eine neuere bestätigte Buchung als der
+    /// Journalvorgang deutet auf ein veraltetes Journal und sperrt.
+    fn anchor_recovered(&self, request_id: &str, result: &SaleResult) -> Result<(), String> {
+        if result.request_id != request_id {
+            return Err(UNKNOWN.into());
+        }
+        let confirmed: Option<(String, i64)> = self
+            .journal
+            .query_row(
+                "SELECT request_id, sale_id FROM confirmed_sale WHERE slot=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| UNKNOWN)?;
+        let anchored: Option<(String, Option<i64>)> = self
+            .journal
+            .query_row(
+                "SELECT request_id, sale_id FROM checkout_anchor WHERE slot=1",
+                [],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|_| UNKNOWN)?;
+        let expected = (result.request_id.clone(), result.sale_id);
+        if let Some((_, sale_id)) = &confirmed {
+            if *sale_id > result.sale_id {
+                return Err(PAIR.into());
+            }
+        }
+        if confirmed.as_ref() == Some(&expected)
+            && anchored == Some((expected.0.clone(), Some(expected.1)))
+        {
+            return Ok(());
+        }
+        self.anchor(result)
     }
 
     fn current(&self) -> Result<Option<Checkout>, String> {
@@ -499,18 +877,69 @@ impl Session {
         Ok(())
     }
 
-    // Beide Dateien tragen dieselbe Generation. Bei auseinanderlaufenden
-    // Sicherungen bleibt die Kasse gesperrt. Eine Transaktion über beide
-    // Dateien wäre mit WAL nicht atomar; deshalb merkt das Journal die neue
-    // Generation zusammen mit der Journaländerung vor, und
-    // [`Session::finish_rotation`] überträgt sie danach schrittweise.
+    /// Schritt 1 des Generationswechsels innerhalb einer Journaltransaktion.
     fn rotate(tx: &rusqlite::Transaction<'_>) -> Result<(), String> {
-        tx.execute(
-            "INSERT OR REPLACE INTO main.register_pending(slot,token) VALUES(1,hex(randomblob(16)))",
-            [],
-        )
-        .map(|_| ())
-        .map_err(|_| UNKNOWN.into())
+        let updated = tx
+            .execute(
+                "UPDATE main.register_generation SET pending=known+1 WHERE slot=1 AND pending IS NULL",
+                [],
+            )
+            .map_err(|_| UNKNOWN)?;
+        if updated != 1 {
+            return Err(UNKNOWN.into());
+        }
+        Ok(())
+    }
+
+    /// Führt eine Änderung der Verkaufsdatei mit vollständigem
+    /// Generationswechsel aus.
+    fn ledger_change<T>(
+        &self,
+        action: impl FnOnce(&Store) -> Result<T, String>,
+    ) -> Result<T, String> {
+        if self
+            .journal
+            .query_row("PRAGMA ledger.user_version", [], |row| row.get::<_, i64>(0))
+            .map_err(sql_error)?
+            != SCHEMA_VERSION
+        {
+            return Err(NEWER_SCHEMA.into());
+        }
+        let tx = self.journal.unchecked_transaction().map_err(|_| UNKNOWN)?;
+        Self::rotate(&tx)?;
+        tx.commit().map_err(|_| UNKNOWN)?;
+        let outcome = action(&self.store);
+        let settled = self.settle_generation();
+        let value = outcome?;
+        settled?;
+        Ok(value)
+    }
+
+    fn backup(&self, target: &Path) -> Result<i64, String> {
+        self.check_pair()?;
+        private_directory(target).map_err(|_| UNAVAILABLE)?;
+        let ledger = target.join("demo.sqlite3");
+        let journal = target.join("checkout.sqlite3");
+        for path in [&ledger, &journal] {
+            if path.try_exists().map_err(|_| UNAVAILABLE)? {
+                return Err("Das Sicherungsziel enthält bereits Kassendaten.".into());
+            }
+        }
+        for (schema, path) in [("ledger", &ledger), ("main", &journal)] {
+            self.journal
+                .execute(
+                    &format!("VACUUM {schema} INTO ?1"),
+                    [path.to_str().ok_or(UNAVAILABLE)?],
+                )
+                .map_err(sql_error)?;
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                fs::set_permissions(path, fs::Permissions::from_mode(0o600))
+                    .map_err(|_| UNAVAILABLE)?;
+            }
+        }
+        verify_backup(target)
     }
 
     fn reserve(&self, request: SaleRequest, previous_id: Option<&str>) -> Result<String, String> {
@@ -533,6 +962,7 @@ impl Session {
         if inserted != 1 {
             return Err(UNKNOWN.into());
         }
+        // Die zuletzt bestätigte Buchung bleibt in confirmed_sale erhalten.
         tx.execute(
             "INSERT OR REPLACE INTO checkout_anchor(slot,request_id) VALUES(1,?1)",
             [&request.request_id],
@@ -540,7 +970,7 @@ impl Session {
         .map_err(|_| UNKNOWN)?;
         Self::rotate(&tx)?;
         tx.commit().map_err(|_| UNKNOWN)?;
-        self.finish_rotation()?;
+        self.settle_generation()?;
         Ok(request.request_id)
     }
 
@@ -557,7 +987,7 @@ impl Session {
         .map_err(|_| UNKNOWN)?;
         Self::rotate(&tx)?;
         tx.commit().map_err(|_| UNKNOWN)?;
-        self.finish_rotation()
+        self.settle_generation()
     }
 
     fn release(&self, id: &str) -> Result<Option<String>, String> {
@@ -581,18 +1011,21 @@ impl Session {
         }
         Self::rotate(&tx)?;
         tx.commit().map_err(|_| UNKNOWN)?;
-        self.finish_rotation()?;
+        self.settle_generation()?;
         Ok(previous.map(|r| r.request_id))
     }
 
+    /// Schreibt den Vorgang ins Journal und merkt im selben Schritt den
+    /// Generationswechsel für die anschließende Buchung vor.
     fn prepare(&self, request: &SaleRequest) -> Result<(), String> {
         let current = self.current()?.ok_or(UNKNOWN)?;
         if !current.reserved {
-            return if current.request == *request {
-                Ok(())
-            } else {
-                Err(UNKNOWN.into())
-            };
+            if current.request != *request {
+                return Err(UNKNOWN.into());
+            }
+            let tx = self.journal.unchecked_transaction().map_err(|_| UNKNOWN)?;
+            Self::rotate(&tx)?;
+            return tx.commit().map_err(|_| UNKNOWN.into());
         }
         if planned(&current.request) != *request || (has_card(request) && !current.card_confirmed) {
             return Err(UNKNOWN.into());
@@ -608,37 +1041,145 @@ impl Session {
         .map_err(|_| UNKNOWN)?;
         tx.execute("DELETE FROM main.reservation", [])
             .map_err(|_| UNKNOWN)?;
+        Self::rotate(&tx)?;
         tx.commit().map_err(|_| UNKNOWN.into())
     }
 }
 
+/// Übernimmt ein Journal des Stands 09362b6 (wechselnde Paarkennung mit
+/// `register_pending`) in den Generationszähler. Die bisher zuletzt
+/// bestätigte Buchung wird dabei bestimmt und muss in der Verkaufsdatei
+/// vorhanden sein; eine ältere Verkaufsdatei bleibt so gesperrt.
+fn upgrade_generation(journal: &Connection) -> Result<(), String> {
+    let present: bool = journal
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.register_generation WHERE slot=1)",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|_| PAIR)?;
+    if present {
+        return Ok(());
+    }
+    // Nur ein frisch migrierter Bestand darf ein Journal ohne Zähler übernehmen.
+    let generation: i64 = journal
+        .query_row(
+            "SELECT generation FROM ledger.ledger_generation WHERE slot=1",
+            [],
+            |r| r.get(0),
+        )
+        .map_err(|_| PAIR)?;
+    if generation != 0 {
+        return Err(PAIR.into());
+    }
+    let (Some(journal_token), Some(ledger_token)) =
+        (pair_token(journal, "main")?, pair_token(journal, "ledger")?)
+    else {
+        return Err(PAIR.into());
+    };
+    let pending: Option<String> = if table_exists(journal, "register_pending")? {
+        journal
+            .query_row(
+                "SELECT token FROM main.register_pending WHERE slot=1",
+                [],
+                |r| r.get(0),
+            )
+            .optional()
+            .map_err(|_| PAIR)?
+    } else {
+        None
+    };
+    if ledger_token != journal_token && Some(&ledger_token) != pending.as_ref() {
+        return Err(PAIR.into());
+    }
+    let anchored: Option<(String, i64)> = journal
+        .query_row(
+            "SELECT request_id, sale_id FROM main.checkout_anchor WHERE slot=1 AND sale_id IS NOT NULL",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .optional()
+        .map_err(|_| PAIR)?;
+    let confirmed = match anchored {
+        Some(anchored) => Some(anchored),
+        None => {
+            // Eine Reservierung setzt eine bestätigte vorherige Buchung des
+            // Journalvorgangs voraus, deren Anker der alte Stand überschrieb.
+            let reserved: bool = journal
+                .query_row("SELECT EXISTS(SELECT 1 FROM main.reservation)", [], |r| {
+                    r.get(0)
+                })
+                .map_err(|_| PAIR)?;
+            let checkout: Option<String> = journal
+                .query_row("SELECT request FROM main.checkout WHERE slot=1", [], |r| {
+                    r.get(0)
+                })
+                .optional()
+                .map_err(|_| PAIR)?;
+            match (reserved, checkout) {
+                (true, Some(json)) => {
+                    let request = parse_journal_request(&json).map_err(|_| UNKNOWN)?;
+                    let sale_id: i64 = journal
+                        .query_row(
+                            "SELECT id FROM ledger.sales WHERE request_id=?1 AND is_reversal=0",
+                            [&request.request_id],
+                            |r| r.get(0),
+                        )
+                        .optional()
+                        .map_err(|_| PAIR)?
+                        .ok_or(PAIR)?;
+                    Some((request.request_id, sale_id))
+                }
+                _ => None,
+            }
+        }
+    };
+    let tx = journal.unchecked_transaction().map_err(|_| UNAVAILABLE)?;
+    tx.execute(
+        "UPDATE main.register_pair SET token=?1 WHERE slot=1",
+        [&ledger_token],
+    )
+    .map_err(|_| UNAVAILABLE)?;
+    tx.execute_batch("DROP TABLE IF EXISTS main.register_pending;")
+        .map_err(|_| UNAVAILABLE)?;
+    tx.execute(
+        "INSERT INTO main.register_generation(slot,known,pending) \
+         SELECT 1, generation, NULL FROM ledger.ledger_generation WHERE slot=1",
+        [],
+    )
+    .map_err(|_| UNAVAILABLE)?;
+    if let Some((request_id, sale_id)) = confirmed {
+        tx.execute(
+            "INSERT OR REPLACE INTO main.confirmed_sale(slot,request_id,sale_id) VALUES(1,?1,?2)",
+            rusqlite::params![request_id, sale_id],
+        )
+        .map_err(|_| UNAVAILABLE)?;
+    }
+    tx.commit().map_err(|_| UNAVAILABLE.into())
+}
+
 /// Gibt an, ob das Journal bereits Kassendaten enthält.
 fn has_journal_data(journal: &Connection) -> Result<bool, String> {
-    for table in ["checkout", "reservation", "released", "checkout_anchor"] {
-        let exists: bool = journal
+    for table in [
+        "checkout",
+        "reservation",
+        "released",
+        "checkout_anchor",
+        "confirmed_sale",
+    ] {
+        let rows: bool = journal
             .query_row(
-                "SELECT EXISTS(SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=?1)",
-                [table],
+                &format!("SELECT EXISTS(SELECT 1 FROM main.{table})"),
+                [],
                 |r| r.get(0),
             )
             .map_err(|_| PAIR)?;
-        if exists {
-            let rows: bool = journal
-                .query_row(
-                    &format!("SELECT EXISTS(SELECT 1 FROM main.{table})"),
-                    [],
-                    |r| r.get(0),
-                )
-                .map_err(|_| PAIR)?;
-            if rows {
-                return Ok(true);
-            }
+        if rows {
+            return Ok(true);
         }
     }
     Ok(false)
 }
-
-const PAIR:&str="Verkaufsdaten und Zahlungsjournal fehlen oder gehören nicht zusammen. Bitte beide Dateien aus derselben Sicherung wiederherstellen.";
 
 fn has_card(request: &SaleRequest) -> bool {
     request
@@ -661,7 +1202,6 @@ fn planned(request: &SaleRequest) -> SaleRequest {
 mod tests {
     use super::*;
     use crate::store::{Payment, PaymentMethod, SaleLine};
-    use rusqlite::OptionalExtension;
     use std::path::PathBuf;
 
     struct Directory(PathBuf);
@@ -1048,21 +1588,83 @@ mod tests {
         assert_eq!(Register::default().recover(&dir.0).unwrap_err(), PAIR);
     }
 
-    fn tokens(dir: &Path) -> (String, String, Option<String>) {
+    /// (known, pending) aus dem Journal und generation der Verkaufsdatei.
+    fn generations(dir: &Path) -> (i64, Option<i64>, i64) {
         let journal = Connection::open(dir.join("checkout.sqlite3")).unwrap();
         let ledger = Connection::open(dir.join("demo.sqlite3")).unwrap();
-        (
-            journal
-                .query_row("SELECT token FROM register_pair", [], |r| r.get(0))
-                .unwrap(),
-            ledger
-                .query_row("SELECT token FROM register_pair", [], |r| r.get(0))
-                .unwrap(),
-            journal
-                .query_row("SELECT token FROM register_pending", [], |r| r.get(0))
-                .optional()
-                .unwrap(),
-        )
+        let (known, pending) = journal
+            .query_row("SELECT known, pending FROM register_generation", [], |r| {
+                Ok((r.get(0)?, r.get(1)?))
+            })
+            .unwrap();
+        let generation = ledger
+            .query_row("SELECT generation FROM ledger_generation", [], |r| r.get(0))
+            .unwrap();
+        (known, pending, generation)
+    }
+
+    fn sql(path: &Path, statement: &str) {
+        Connection::open(path)
+            .unwrap()
+            .execute_batch(statement)
+            .unwrap();
+    }
+
+    fn count(path: &Path, query: &str) -> i64 {
+        Connection::open(path)
+            .unwrap()
+            .query_row(query, [], |r| r.get(0))
+            .unwrap()
+    }
+
+    /// Ersetzt Verkaufsdatei und Journal durch die angegebenen Kopien.
+    fn restore(dir: &Path, ledger: &Path, journal: &Path) {
+        for name in [
+            "demo.sqlite3",
+            "demo.sqlite3-wal",
+            "demo.sqlite3-shm",
+            "checkout.sqlite3",
+            "checkout.sqlite3-journal",
+        ] {
+            let _ = fs::remove_file(dir.join(name));
+        }
+        fs::copy(ledger, dir.join("demo.sqlite3")).unwrap();
+        fs::copy(journal, dir.join("checkout.sqlite3")).unwrap();
+    }
+
+    fn card_request(id: &str) -> SaleRequest {
+        let mut req = bosna(id);
+        req.payments[0].method = PaymentMethod::Card;
+        req.payments[0].confirmed = false;
+        req
+    }
+
+    /// Phase-1-Bestand ohne Paarkennung: ein Verkauf und ein Journal.
+    fn legacy_phase_one(dir: &Path, journal_request_id: &str) {
+        fs::create_dir_all(dir).unwrap();
+        sql(
+            &dir.join("demo.sqlite3"),
+            &(include_str!("../migrations/0001_init.sql").to_string()
+                + "INSERT INTO sales (request_id, created_at, is_demo_bar_sale, total_cents) \
+                   VALUES ('old-req', '2026-01-01T00:00:00.000Z', 1, 490); \
+                   INSERT INTO sale_lines \
+                   (sale_id, line_index, product_id, name, unit_price_cents, quantity, line_total_cents) \
+                   VALUES (1, 0, 'bosna', 'Bosna', 490, 1, 490);"),
+        );
+        let journal = Connection::open(dir.join("checkout.sqlite3")).unwrap();
+        journal
+            .execute_batch(
+                "CREATE TABLE checkout (slot INTEGER PRIMARY KEY CHECK(slot=1), request TEXT NOT NULL);",
+            )
+            .unwrap();
+        journal
+            .execute(
+                "INSERT INTO checkout(slot, request) VALUES(1, ?1)",
+                [format!(
+                    r#"{{"requestId":"{journal_request_id}","lines":[{{"productId":"bosna","name":"Bosna","unitPriceCents":490,"quantity":1}}]}}"#
+                )],
+            )
+            .unwrap();
     }
 
     #[test]
@@ -1184,51 +1786,560 @@ mod tests {
     #[test]
     fn interrupted_generation_switch_is_completed_but_stale_files_stay_blocked() {
         let dir = Directory::new();
+        let journal = dir.0.join("checkout.sqlite3");
+        let ledger = dir.0.join("demo.sqlite3");
         let register = Register::default();
         register.recover(&dir.0).unwrap();
         drop(register);
-        let (start, _, _) = tokens(&dir.0);
-        let journal = Connection::open(dir.0.join("checkout.sqlite3")).unwrap();
-        let ledger = Connection::open(dir.0.join("demo.sqlite3")).unwrap();
+        let (start, pending, generation) = generations(&dir.0);
+        assert_eq!((pending, generation), (None, start));
 
-        // Absturz nach dem Journal-Commit, vor der Verkaufsdatei.
-        journal
-            .execute("INSERT INTO register_pending VALUES(1,'neu1')", [])
-            .unwrap();
+        // Absturz nach Schritt 1 (Journal), vor der Verkaufsdatei.
+        sql(
+            &journal,
+            "UPDATE register_generation SET pending = known + 1",
+        );
         Register::default().recover(&dir.0).unwrap();
-        assert_eq!(tokens(&dir.0), ("neu1".into(), "neu1".into(), None));
+        assert_eq!(generations(&dir.0), (start + 1, None, start + 1));
 
-        // Absturz nach der Verkaufsdatei, vor dem Abschluss im Journal.
-        journal
-            .execute("INSERT INTO register_pending VALUES(1,'neu2')", [])
-            .unwrap();
-        ledger
-            .execute("UPDATE register_pair SET token='neu2'", [])
-            .unwrap();
+        // Absturz nach Schritt 2 (Verkaufsdatei), vor dem Abschluss im Journal.
+        sql(
+            &journal,
+            "UPDATE register_generation SET pending = known + 1",
+        );
+        sql(
+            &ledger,
+            "UPDATE ledger_generation SET generation = generation + 1",
+        );
         Register::default().recover(&dir.0).unwrap();
-        assert_eq!(tokens(&dir.0), ("neu2".into(), "neu2".into(), None));
+        assert_eq!(generations(&dir.0), (start + 2, None, start + 2));
 
-        // Veraltete Verkaufsdatei passt weder zur aktuellen noch zur vorgemerkten Generation.
-        journal
-            .execute("INSERT INTO register_pending VALUES(1,'neu3')", [])
-            .unwrap();
-        ledger
-            .execute("UPDATE register_pair SET token=?1", [&start])
-            .unwrap();
+        // Ältere Verkaufsdatei: auch eine Vormerkung legitimiert sie nicht.
+        sql(
+            &ledger,
+            "UPDATE ledger_generation SET generation = generation - 1",
+        );
+        sql(
+            &journal,
+            "UPDATE register_generation SET pending = known + 1",
+        );
         assert_eq!(Register::default().recover(&dir.0).unwrap_err(), PAIR);
-        journal.execute("DELETE FROM register_pending", []).unwrap();
+        sql(&journal, "UPDATE register_generation SET pending = NULL");
         assert_eq!(Register::default().recover(&dir.0).unwrap_err(), PAIR);
+        // Neuere Verkaufsdatei (älteres Journal) ebenso.
+        sql(
+            &ledger,
+            "UPDATE ledger_generation SET generation = generation + 2",
+        );
+        assert_eq!(Register::default().recover(&dir.0).unwrap_err(), PAIR);
+        assert_eq!(generations(&dir.0), (start + 2, None, start + 3));
 
-        // Reguläre Weiterschaltung hinterlässt keine Vormerkung.
-        ledger
-            .execute("UPDATE register_pair SET token='neu2'", [])
-            .unwrap();
+        // Regulärer Wechsel hinterlässt keine Vormerkung.
+        sql(
+            &ledger,
+            "UPDATE ledger_generation SET generation = generation - 1",
+        );
         let register = Register::default();
         register.recover(&dir.0).unwrap();
         reserve_cash(&register, &dir.0, "x", None);
-        let (a, b, pending) = tokens(&dir.0);
-        assert_eq!((a == b, pending), (true, None));
-        assert_ne!(a, "neu2");
+        assert_eq!(generations(&dir.0), (start + 3, None, start + 3));
+    }
+
+    /// Befunde f-mxu9y01ckayz und f-mxuq19mnv6n9: Abbruch direkt nach dem
+    /// Journal-Commit der nächsten Reservierung, danach ältere Verkaufsdatei.
+    #[test]
+    fn abort_after_journal_commit_never_accepts_older_ledger() {
+        let dir = Directory::new();
+        let ledger = dir.0.join("demo.sqlite3");
+        let register = Register::default();
+        register.recover(&dir.0).unwrap();
+        reserve_cash(&register, &dir.0, "eins", None);
+        // Sicherung der Verkaufsdatei unmittelbar vor Verkauf 1.
+        register.backup(&dir.0, &dir.0.join("vorher")).unwrap();
+        let first = register.save(bosna("eins"), None).unwrap();
+        assert_eq!((first.sale_id, first.total_cents), (1, 490));
+
+        // Nächste Reservierung bei gesperrter Verkaufsdatei: Journal-Commit
+        // gelingt, die Fortschreibung der Verkaufsdatei nicht.
+        let lock = Connection::open(&ledger).unwrap();
+        lock.execute_batch("BEGIN IMMEDIATE").unwrap();
+        let mut second = card_request("zwei");
+        second.lines[0].quantity = 2;
+        second.payments[0].amount_cents = 980;
+        second.payments[0].tendered_cents = 980;
+        assert!(register
+            .reserve(&dir.0, second.clone(), Some("eins".into()))
+            .is_err());
+        drop(lock);
+        drop(register);
+        let (known, pending, generation) = generations(&dir.0);
+        assert_eq!((pending, generation), (Some(known + 1), known));
+        let current = dir.0.join("aktuell.sqlite3");
+        fs::copy(&ledger, &current).unwrap();
+
+        // Neues Journal mit älterer Verkaufsdatei: gesperrt, nichts verändert.
+        let journal = dir.0.join("checkout.sqlite3");
+        let journal_copy = dir.0.join("journal.sqlite3");
+        fs::copy(&journal, &journal_copy).unwrap();
+        restore(&dir.0, &dir.0.join("vorher/demo.sqlite3"), &journal_copy);
+        assert_eq!(Register::default().recover(&dir.0).unwrap_err(), PAIR);
+        assert_eq!(count(&ledger, "SELECT COUNT(*) FROM sales"), 0);
+        assert_eq!(generations(&dir.0), (known, Some(known + 1), known - 1));
+
+        // Mit der richtigen Verkaufsdatei wird der Wechsel abgeschlossen;
+        // Verkauf 1 bleibt erhalten und die nächste Nummer ist 2.
+        restore(&dir.0, &current, &journal_copy);
+        let register = Register::default();
+        let open = register.recover(&dir.0).unwrap().unwrap();
+        assert!(open.reserved && open.request == second);
+        assert_eq!(generations(&dir.0), (known + 1, None, known + 1));
+        register.confirm_card(&dir.0, "zwei").unwrap();
+        let next = register.save(planned(&second), None).unwrap();
+        assert_eq!((next.sale_id, next.total_cents), (2, 980));
+        let sales = register.list_sales(&dir.0, None).unwrap().sales;
+        assert_eq!(
+            sales
+                .iter()
+                .map(|s| (s.sale_id, s.request_id.as_str(), s.total_cents))
+                .collect::<Vec<_>>(),
+            vec![(2, "zwei", 980), (1, "eins", 490)]
+        );
+    }
+
+    /// Befund f-mxu9y01c65hw: Jede Änderungsart bindet Sicherungsstände.
+    #[test]
+    fn every_change_kind_binds_ledger_and_journal_backups() {
+        type Change = fn(&Register, &Path);
+        let kinds: Vec<(&str, Change, Change)> = vec![
+            (
+                "sortiment",
+                |_, _| {},
+                |r, d| {
+                    let mut catalog = r.get_catalog(d).unwrap();
+                    catalog
+                        .products
+                        .iter_mut()
+                        .find(|p| p.product_id == "bosna")
+                        .unwrap()
+                        .archived = true;
+                    r.save_catalog(d, catalog).unwrap();
+                },
+            ),
+            (
+                "parken",
+                |_, _| {},
+                |r, d| {
+                    r.park_order(
+                        d,
+                        ParkedOrder {
+                            id: "otto".into(),
+                            name: "Otto".into(),
+                            lines: bosna("p").lines,
+                            note: String::new(),
+                            discount_cents: 0,
+                        },
+                    )
+                    .unwrap();
+                },
+            ),
+            (
+                "verwerfen",
+                |r, d| {
+                    r.park_order(
+                        d,
+                        ParkedOrder {
+                            id: "otto".into(),
+                            name: "Otto".into(),
+                            lines: bosna("p").lines,
+                            note: String::new(),
+                            discount_cents: 0,
+                        },
+                    )
+                    .unwrap();
+                },
+                |r, d| r.discard(d, "otto").unwrap(),
+            ),
+            (
+                "reservieren",
+                |_, _| {},
+                |r, d| reserve_cash(r, d, "neu", None),
+            ),
+            (
+                "kartenbestaetigung",
+                |r, d| {
+                    r.reserve(d, card_request("karte"), None).unwrap();
+                },
+                |r, d| r.confirm_card(d, "karte").unwrap(),
+            ),
+            (
+                "freigabe",
+                |r, d| reserve_cash(r, d, "frei", None),
+                |r, d| {
+                    r.release(d, "frei").unwrap();
+                },
+            ),
+            (
+                "verkauf",
+                |r, d| reserve_cash(r, d, "verkauf", None),
+                |r, _| {
+                    r.save(bosna("verkauf"), None).unwrap();
+                },
+            ),
+            (
+                "storno",
+                |r, d| {
+                    reserve_cash(r, d, "s", None);
+                    r.save(bosna("s"), None).unwrap();
+                },
+                |r, d| {
+                    r.reverse_sale(
+                        d,
+                        ReverseSaleRequest {
+                            request_id: "s-rev".into(),
+                            sale_id: 1,
+                            reason: "Retour".into(),
+                        },
+                    )
+                    .unwrap();
+                },
+            ),
+            (
+                "erstattung",
+                |r, d| {
+                    r.reserve(d, card_request("k"), None).unwrap();
+                    r.confirm_card(d, "k").unwrap();
+                    r.save(planned(&card_request("k")), None).unwrap();
+                    r.reverse_sale(
+                        d,
+                        ReverseSaleRequest {
+                            request_id: "k-rev".into(),
+                            sale_id: 1,
+                            reason: "Retour".into(),
+                        },
+                    )
+                    .unwrap();
+                },
+                |r, d| r.refund(d, 2).unwrap(),
+            ),
+        ];
+        let base = Directory::new();
+        for (name, setup, change) in kinds {
+            let dir = base.0.join(name);
+            let register = Register::default();
+            register.recover(&dir).unwrap();
+            setup(&register, &dir);
+            let old = dir.join("alt");
+            let new = dir.join("neu");
+            let before = register.backup(&dir, &old).unwrap();
+            change(&register, &dir);
+            let after = register.backup(&dir, &new).unwrap();
+            assert_eq!(after, before + 1, "{name}");
+            assert!(register.backup(&dir, &new).is_err(), "{name}");
+            drop(register);
+            for (ledger, journal, accepted) in [
+                (&old, &new, false),
+                (&new, &old, false),
+                (&old, &old, true),
+                (&new, &new, true),
+            ] {
+                restore(
+                    &dir,
+                    &ledger.join("demo.sqlite3"),
+                    &journal.join("checkout.sqlite3"),
+                );
+                let outcome = Register::default().recover(&dir);
+                assert_eq!(outcome.is_ok(), accepted, "{name}: {outcome:?}");
+                if !accepted {
+                    assert_eq!(outcome.unwrap_err(), PAIR, "{name}");
+                }
+            }
+            assert_eq!(verify_backup(&new).unwrap(), after);
+            // Gemischte Sicherung wird bereits bei der Prüfung abgelehnt.
+            fs::copy(old.join("demo.sqlite3"), new.join("demo.sqlite3")).unwrap();
+            assert!(verify_backup(&new).is_err(), "{name}");
+        }
+    }
+
+    /// Befund f-mxu9y01c0v6u: Fehlgeschlagene Verankerung wird beim
+    /// Wiederanlauf vor der Erfolgsanzeige nachgeholt und geprüft.
+    #[test]
+    fn missing_anchor_is_written_before_recovery_reports_success() {
+        let dir = Directory::new();
+        let journal = dir.0.join("checkout.sqlite3");
+        let register = Register::default();
+        register.recover(&dir.0).unwrap();
+        reserve_cash(&register, &dir.0, "anker", None);
+        register.backup(&dir.0, &dir.0.join("vorher")).unwrap();
+        sql(
+            &journal,
+            "CREATE TRIGGER no_anchor BEFORE INSERT ON checkout_anchor WHEN NEW.sale_id IS NOT NULL \
+             BEGIN SELECT RAISE(ABORT, 'simulierter Schreibfehler'); END;",
+        );
+        assert_eq!(register.save(bosna("anker"), None).unwrap_err(), UNKNOWN);
+        drop(register);
+        assert_eq!(
+            count(&dir.0.join("demo.sqlite3"), "SELECT COUNT(*) FROM sales"),
+            1
+        );
+        assert_eq!(
+            count(
+                &journal,
+                "SELECT COUNT(*) FROM checkout_anchor WHERE sale_id IS NOT NULL"
+            ),
+            0
+        );
+        assert_eq!(count(&journal, "SELECT COUNT(*) FROM confirmed_sale"), 0);
+
+        // Solange die Verankerung scheitert, meldet der Wiederanlauf keinen Erfolg.
+        assert_eq!(Register::default().recover(&dir.0).unwrap_err(), UNKNOWN);
+
+        sql(&journal, "DROP TRIGGER no_anchor;");
+        let register = Register::default();
+        let open = register.recover(&dir.0).unwrap().unwrap();
+        assert_eq!(open.result.as_ref().unwrap().sale_id, 1);
+        assert_eq!(count(&journal, "SELECT sale_id FROM checkout_anchor"), 1);
+        assert_eq!(
+            count(
+                &journal,
+                "SELECT COUNT(*) FROM confirmed_sale WHERE request_id='anker' AND sale_id=1"
+            ),
+            1
+        );
+        drop(register);
+
+        // Ältere Verkaufsdatei: der verankerte Verkauf erscheint nicht wieder offen.
+        let journal_copy = dir.0.join("journal.sqlite3");
+        fs::copy(&journal, &journal_copy).unwrap();
+        restore(&dir.0, &dir.0.join("vorher/demo.sqlite3"), &journal_copy);
+        assert_eq!(Register::default().recover(&dir.0).unwrap_err(), PAIR);
+        // Selbst mit angepasstem Zähler fehlt die bestätigte Buchung.
+        let (known, _, _) = generations(&dir.0);
+        sql(
+            &dir.0.join("demo.sqlite3"),
+            &format!("UPDATE ledger_generation SET generation = {known}"),
+        );
+        assert_eq!(Register::default().recover(&dir.0).unwrap_err(), PAIR);
+    }
+
+    #[test]
+    fn automatic_backup_restores_sales_and_parked_orders() {
+        let dir = Directory::new();
+        let reg = Register::default();
+        reg.recover(&dir.0).unwrap();
+        reserve_cash(&reg, &dir.0, "bar", None);
+        let sale = reg.save(bosna("bar"), None).unwrap();
+        let order = ParkedOrder {
+            id: "p".into(),
+            name: "Otto".into(),
+            lines: bosna("ot").lines,
+            note: "Abholung".into(),
+            discount_cents: 55,
+        };
+        reg.park_order(&dir.0, order.clone()).unwrap();
+        let mut catalog = reg.get_catalog(&dir.0).unwrap();
+        catalog
+            .products
+            .iter_mut()
+            .find(|p| p.product_id == "bosna")
+            .unwrap()
+            .unit_price_cents = 590;
+        let saved = reg.save_catalog(&dir.0, catalog).unwrap();
+        assert!(!crate::backup::maintain(&reg, &dir.0).unwrap().failed);
+        let set = fs::read_dir(dir.0.join("sicherungen"))
+            .unwrap()
+            .next()
+            .unwrap()
+            .unwrap()
+            .path();
+        assert!(set.join("geprueft").is_file());
+        let copy = dir.0.join("wiederhergestellt");
+        fs::create_dir(&copy).unwrap();
+        for name in ["demo.sqlite3", "checkout.sqlite3"] {
+            fs::copy(set.join(name), copy.join(name)).unwrap();
+        }
+        let restored = Register::default();
+        assert_eq!(restored.recover(&copy).unwrap().unwrap().result, Some(sale));
+        assert_eq!(restored.list_parked_orders(&copy).unwrap(), vec![order]);
+        assert_eq!(
+            restored.list_sales(&copy, None).unwrap(),
+            reg.list_sales(&dir.0, None).unwrap()
+        );
+        assert_eq!(restored.get_catalog(&copy).unwrap(), saved);
+
+        // Die einzige alte Position durch eine aktuelle ersetzen und bezahlen.
+        let mut parked = restored.get_parked_order(&copy, "p").unwrap().unwrap();
+        let mut replacement = bosna("ersatz");
+        replacement.lines[0].unit_price_cents = 590;
+        parked.lines.clone_from(&replacement.lines);
+        restored.park_order(&copy, parked.clone()).unwrap();
+        replacement.note = parked.note.clone();
+        replacement.discount_cents = parked.discount_cents;
+        replacement.parked_order_id = Some(parked.id.clone());
+        replacement.payments[0].amount_cents = 535;
+        replacement.payments[0].tendered_cents = 535;
+        replacement.payments[0].confirmed = false;
+        restored
+            .reserve(&copy, replacement.clone(), Some("bar".into()))
+            .unwrap();
+        let paid = restored
+            .save(planned(&replacement), Some("bar".into()))
+            .unwrap();
+        assert_eq!((paid.sale_id, paid.total_cents), (2, 535));
+        assert!(restored.list_parked_orders(&copy).unwrap().is_empty());
+        assert!(restored.park_order(&copy, parked).is_err());
+    }
+
+    #[test]
+    fn newer_schema_is_reported_without_writing() {
+        let dir = Directory::new();
+        let register = Register::default();
+        register.recover(&dir.0).unwrap();
+        drop(register);
+        let ledger = dir.0.join("demo.sqlite3");
+        sql(
+            &ledger,
+            &format!("PRAGMA user_version = {};", SCHEMA_VERSION + 1),
+        );
+        let before = fs::read(&ledger).unwrap();
+        assert_eq!(
+            Register::default().recover(&dir.0).unwrap_err(),
+            NEWER_SCHEMA
+        );
+        assert_eq!(fs::read(&ledger).unwrap(), before);
+    }
+
+    /// Befund f-mxu9y01ctm7q: beide einseitigen Teilstände einer
+    /// unterbrochenen Altübernahme werden fortgesetzt.
+    #[test]
+    fn interrupted_legacy_pairing_resumes_from_either_side() {
+        let base = Directory::new();
+        for side in ["checkout.sqlite3", "demo.sqlite3"] {
+            let dir = base.0.join(side.replace('.', "-"));
+            legacy_phase_one(&dir, "old-req");
+            sql(
+                &dir.join(side),
+                "CREATE TABLE register_pair(slot INTEGER PRIMARY KEY CHECK(slot=1), token TEXT NOT NULL); \
+                 INSERT INTO register_pair VALUES(1, 'teilstand');",
+            );
+            let register = Register::default();
+            let open = register.recover(&dir).unwrap().unwrap();
+            assert_eq!(open.result.as_ref().unwrap().sale_id, 1, "{side}");
+            for file in ["checkout.sqlite3", "demo.sqlite3"] {
+                assert_eq!(
+                    Connection::open(dir.join(file))
+                        .unwrap()
+                        .query_row("SELECT token FROM register_pair", [], |r| r
+                            .get::<_, String>(0))
+                        .unwrap(),
+                    "teilstand"
+                );
+            }
+            assert_eq!(
+                count(
+                    &dir.join("checkout.sqlite3"),
+                    "SELECT sale_id FROM confirmed_sale"
+                ),
+                1
+            );
+            reserve_cash(&register, &dir, "danach", Some("old-req".into()));
+            assert_eq!(register.save(bosna("danach"), None).unwrap().sale_id, 2);
+            drop(register);
+            assert!(Register::default().recover(&dir).is_ok());
+        }
+    }
+
+    /// Befund f-mxu9y01c1gml: ein fremdes oder unvollständiges Altjournal
+    /// wird nicht übernommen und erzeugt keinen weiteren Verkauf.
+    #[test]
+    fn foreign_or_ambiguous_legacy_journal_is_blocked() {
+        let base = Directory::new();
+        let dir = base.0.join("fremd");
+        legacy_phase_one(&dir, "fremd-req");
+        let register = Register::default();
+        assert_eq!(register.recover(&dir).unwrap_err(), LEGACY);
+        assert!(register.save(bosna("fremd-req"), None).is_err());
+        assert!(register.reserve(&dir, card_request("x"), None).is_err());
+        drop(register);
+        assert_eq!(
+            count(&dir.join("demo.sqlite3"), "SELECT COUNT(*) FROM sales"),
+            1
+        );
+        assert!(!dir.join("register.initialized").exists());
+        assert_eq!(Register::default().recover(&dir).unwrap_err(), LEGACY);
+
+        // Ohne Journalvorgang ist der Altbestand ebenfalls uneindeutig.
+        let dir = base.0.join("leer");
+        legacy_phase_one(&dir, "old-req");
+        sql(&dir.join("checkout.sqlite3"), "DELETE FROM checkout;");
+        assert_eq!(Register::default().recover(&dir).unwrap_err(), LEGACY);
+
+        // Journal eines älteren Verkaufs als des neuesten: uneindeutig.
+        let dir = base.0.join("aelter");
+        legacy_phase_one(&dir, "old-req");
+        sql(
+            &dir.join("demo.sqlite3"),
+            "INSERT INTO sales (request_id, created_at, is_demo_bar_sale, total_cents) \
+             VALUES ('later', '2026-01-02T00:00:00.000Z', 1, 490); \
+             INSERT INTO sale_lines \
+             (sale_id, line_index, product_id, name, unit_price_cents, quantity, line_total_cents) \
+             VALUES (2, 0, 'bosna', 'Bosna', 490, 1, 490);",
+        );
+        assert_eq!(Register::default().recover(&dir).unwrap_err(), LEGACY);
+        assert_eq!(
+            count(&dir.join("demo.sqlite3"), "SELECT COUNT(*) FROM sales"),
+            2
+        );
+    }
+
+    /// Übernahme eines Journals im Format 09362b6 (wechselnde Kennung):
+    /// die zuletzt bestätigte Buchung wird bestimmt und eine ältere
+    /// Verkaufsdatei bleibt trotz Vormerkung gesperrt.
+    #[test]
+    fn previous_rotation_format_is_upgraded_without_accepting_older_ledger() {
+        let base = Directory::new();
+        for older in [false, true] {
+            let dir = base.0.join(if older { "alt" } else { "passend" });
+            let register = Register::default();
+            register.recover(&dir).unwrap();
+            reserve_cash(&register, &dir, "eins", None);
+            register.backup(&dir, &dir.join("vorher")).unwrap();
+            register.save(bosna("eins"), None).unwrap();
+            reserve_cash(&register, &dir, "zwei", Some("eins".into()));
+            drop(register);
+            if older {
+                let journal_copy = dir.join("journal.sqlite3");
+                fs::copy(dir.join("checkout.sqlite3"), &journal_copy).unwrap();
+                restore(&dir, &dir.join("vorher/demo.sqlite3"), &journal_copy);
+            }
+            sql(
+                &dir.join("checkout.sqlite3"),
+                "DROP TABLE confirmed_sale; DROP TABLE register_generation; \
+                 CREATE TABLE register_pending(slot INTEGER PRIMARY KEY CHECK(slot=1), token TEXT NOT NULL); \
+                 INSERT INTO register_pending VALUES(1, 'vorgemerkt');",
+            );
+            sql(
+                &dir.join("demo.sqlite3"),
+                "DROP TABLE ledger_generation; PRAGMA user_version = 5;",
+            );
+            let outcome = Register::default().recover(&dir);
+            if older {
+                assert_eq!(outcome.unwrap_err(), PAIR);
+                assert_eq!(
+                    count(&dir.join("demo.sqlite3"), "SELECT COUNT(*) FROM sales"),
+                    0
+                );
+            } else {
+                let open = outcome.unwrap().unwrap();
+                assert!(open.reserved && open.request.request_id == "zwei");
+                assert_eq!(
+                    count(
+                        &dir.join("checkout.sqlite3"),
+                        "SELECT COUNT(*) FROM confirmed_sale WHERE request_id='eins' AND sale_id=1"
+                    ),
+                    1
+                );
+            }
+        }
     }
 
     #[test]
@@ -1245,8 +2356,16 @@ mod tests {
             .unwrap()
             .save_demo_sale(planned(&req))
             .unwrap();
-        assert_eq!(register.recover(&dir.0).unwrap_err(), UNKNOWN);
+        // Die fremde Schreibung erhöht den Zähler ohne Journalvormerkung.
+        assert_eq!(register.recover(&dir.0).unwrap_err(), PAIR);
         assert!(register.save(planned(&req), None).is_err());
         assert!(register.confirm_card(&dir.0, "fremd").is_err());
+        // Auch mit nachgestelltem Zähler wird sie nicht als Bestätigung übernommen.
+        sql(
+            &dir.0.join("demo.sqlite3"),
+            "UPDATE ledger_generation SET generation = generation - 1",
+        );
+        assert_eq!(register.recover(&dir.0).unwrap_err(), UNKNOWN);
+        assert!(register.save(planned(&req), None).is_err());
     }
 }

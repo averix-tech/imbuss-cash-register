@@ -269,7 +269,7 @@ h3 { font-size: 1rem; }
 .muted { color: var(--muted, #53687f); font-size: .92rem; }
 .extra-list {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(210px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(210px, 100%), 1fr));
   gap: 8px;
 }
 button {
@@ -297,6 +297,8 @@ button.icon-button {
   display: flex;
   align-items: center;
   gap: 9px;
+  min-width: 0;
+  overflow: hidden;
   min-height: 52px;
   padding: 8px 12px;
   text-align: left;
@@ -325,8 +327,16 @@ button.icon-button {
   border-color: #175cd3;
   color: white;
 }
-.extra-name { font-weight: 700; }
+.extra-name {
+  flex: 1 1 auto;
+  min-width: 0;
+  font-weight: 700;
+  line-height: 1.2;
+  overflow-wrap: anywhere;
+  hyphens: auto;
+}
 .extra-price {
+  flex: none;
   margin-left: auto;
   color: var(--muted, #53687f);
   font-size: .9rem;

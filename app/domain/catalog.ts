@@ -209,8 +209,7 @@ export const issueKey = {
   extra: (productId: string, extraId: string, field: 'name' | 'price' | 'id') => `product:${productId}:extra:${extraId}:${field}`,
 }
 
-// eslint-disable-next-line no-control-regex
-const CONTROL = /[\u0000-\u001f\u007f-\u009f]/
+const CONTROL = /[\p{Cc}\p{Bidi_Control}]/u
 
 function checkId(value: unknown, label: string): string | null {
   if (typeof value !== 'string' || value.trim() === '') return `${label} fehlt.`
@@ -220,9 +219,9 @@ function checkId(value: unknown, label: string): string | null {
   return null
 }
 
-function checkName(value: unknown, label: string): string | null {
+function checkName(value: unknown, label: string, controls: RegExp): string | null {
   if (typeof value !== 'string' || trimVisibleText(value) === null) return `${label} darf nicht leer sein.`
-  if (CONTROL.test(value)) return `${label} darf keine Steuerzeichen enthalten.`
+  if (controls.test(value)) return `${label} darf keine Steuerzeichen enthalten.`
   if (utf8ByteLength(value.trim()) > MAX_NAME_BYTES) return `${label} ist zu lang (höchstens ${MAX_NAME_BYTES} Byte).`
   return null
 }
@@ -238,7 +237,8 @@ function checkPrice(value: unknown, minimum: 0 | 1, label: string): string | nul
  * Prüft einen Katalog vollständig und liefert alle Feldfehler in deutscher
  * Sprache. Ein leeres Ergebnis bedeutet: speicher- und verkaufsfähig.
  */
-export function validateCatalog(catalog: Catalog): CatalogIssue[] {
+export function validateCatalog(catalog: Catalog, readingLegacy = false): CatalogIssue[] {
+  const controls = readingLegacy ? /\p{Cc}/u : CONTROL
   const issues: CatalogIssue[] = []
   const add = (key: string, message: string | null) => {
     if (message) issues.push({ key, message })
@@ -263,7 +263,7 @@ export function validateCatalog(catalog: Catalog): CatalogIssue[] {
       if (categoryIds.has(category.id)) add(issueKey.category(category.id, 'id'), 'Warengruppen-ID ist doppelt vergeben.')
       categoryIds.add(category.id)
     }
-    const labelError = checkName(category.label, 'Name der Warengruppe')
+    const labelError = checkName(category.label, 'Name der Warengruppe', controls)
     add(issueKey.category(String(category.id), 'label'), labelError)
     if (!labelError) {
       const normalized = category.label.trim().toLocaleLowerCase('de-AT')
@@ -283,7 +283,7 @@ export function validateCatalog(catalog: Catalog): CatalogIssue[] {
       if (productIds.has(pid)) add(issueKey.product(pid, 'id'), 'Artikel-ID ist doppelt vergeben.')
       productIds.add(pid)
     }
-    add(issueKey.product(pid, 'name'), checkName(product.name, 'Artikelname'))
+    add(issueKey.product(pid, 'name'), checkName(product.name, 'Artikelname', controls))
     add(issueKey.product(pid, 'price'), checkPrice(product.unitPriceCents, 1, 'Preis'))
     if (!categoryIds.has(product.categoryId)) add(issueKey.product(pid, 'category'), 'Bitte eine Warengruppe wählen.')
     if (!isVatRate(product.vatRate)) add(issueKey.product(pid, 'vat'), 'Steuersatz muss 4,9 %, 10 % oder 20 % sein.')
@@ -292,7 +292,7 @@ export function validateCatalog(catalog: Catalog): CatalogIssue[] {
     }
     if (typeof product.buttonLabel !== 'string') {
       add(issueKey.product(pid, 'buttonLabel'), 'Tastenbeschriftung ist ungültig.')
-    } else if (CONTROL.test(product.buttonLabel)) {
+    } else if (controls.test(product.buttonLabel)) {
       add(issueKey.product(pid, 'buttonLabel'), 'Tastenbeschriftung darf keine Steuerzeichen enthalten.')
     } else if (utf8ByteLength(product.buttonLabel.trim()) > MAX_NAME_BYTES) {
       add(issueKey.product(pid, 'buttonLabel'), `Tastenbeschriftung ist zu lang (höchstens ${MAX_NAME_BYTES} Byte).`)
@@ -319,7 +319,7 @@ export function validateCatalog(catalog: Catalog): CatalogIssue[] {
         if (extraIds.has(eid)) add(issueKey.extra(pid, eid, 'id'), 'Extra-ID ist doppelt vergeben.')
         extraIds.add(eid)
       }
-      const nameError = checkName(extra.name, 'Name des Extras')
+      const nameError = checkName(extra.name, 'Name des Extras', controls)
       add(issueKey.extra(pid, eid, 'name'), nameError)
       if (!nameError) {
         const normalized = extra.name.trim().toLocaleLowerCase('de-AT')
@@ -336,8 +336,10 @@ export function validateCatalog(catalog: Catalog): CatalogIssue[] {
  * Liefert eine bereinigte Kopie (Namen und Beschriftungen ohne äußere
  * Leerzeichen) oder wirft CatalogValidationError mit allen Feldfehlern.
  */
-export function normalizeCatalog(catalog: Catalog): Catalog {
-  const issues = validateCatalog(catalog)
+export function normalizeCatalog(catalog: Catalog, readingLegacy = false): Catalog {
+  // Vorhandene Artikel mit alten Richtungszeichen müssen zur Korrektur
+  // erreichbar bleiben. Originalwerte werden für geparkte Positionen benötigt.
+  const issues = validateCatalog(catalog, readingLegacy)
   if (issues.length) throw new CatalogValidationError(issues)
   const copy = cloneCatalog(catalog)
   for (const category of copy.categories) category.label = category.label.trim()

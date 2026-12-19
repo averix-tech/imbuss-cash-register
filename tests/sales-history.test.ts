@@ -396,3 +396,12 @@ it('blendet Gegenbuchungsdatensätze aus und nutzt sie ersatzweise ohne eingebet
     cardRefundConfirmed: false,
   })
 })
+
+it('isoliert historische Extranamen und stellt den Aufpreis getrennt von links nach rechts dar', () => {
+  const item = { ...lines[0]!, name: 'Spezial\u202e', extras: [{ id: 'eid', name: 'Soße\u202e', priceCents: 123 }] }
+  const screen = mount(SalesHistory, { props: { sales: [makeSale({ lines: [item] })] } })
+  expect(screen.get('.sale-line-row bdi').text()).toBe('Spezial')
+  expect(screen.get('.sale-line-detail bdi').text()).toBe('Soße')
+  expect(normalize(screen.get('.sale-line-detail bdi[dir="ltr"]').text())).toBe('(€ 1,23)')
+  expect(item.extras[0]!.name).toBe('Soße\u202e')
+})

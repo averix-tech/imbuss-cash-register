@@ -5,6 +5,7 @@ import RegisterScreen from './components/RegisterScreen.vue'
 import type { RegisterStorage } from './components/register/types'
 
 const storage: RegisterStorage | undefined = isTauri() ? {
+  maintainBackup: () => invoke('maintain_backup'),
   getCatalog: () => invoke('get_catalog'),
   saveCatalog: catalog => invoke('save_catalog', { catalog }),
   park: order => invoke('park_order', { order }),

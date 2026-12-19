@@ -35,7 +35,16 @@ const props = defineProps<{
   catalog: Catalog
   busy?: boolean
   error?: string
+  /** Artikel, die in der offenen Bestellung stehen und deren Konditionen erst nach Parken oder Kassieren geändert werden dürfen. */
+  blockedProductIds?: readonly string[]
 }>()
+
+/**
+ * Nach einer destruktiven Aktion rückt ein anderer Artikel, ein anderes Extra
+ * oder eine andere Warengruppe an dieselbe Stelle. Ein zweiter, versetzter Tipp
+ * darf dort nichts löschen oder archivieren.
+ */
+const DESTRUCTIVE_LOCK_MS = 700
 
 const emit = defineEmits<{
   save: [catalog: Catalog]
@@ -55,6 +64,22 @@ const submitted = ref(false)
 const newProductIds = ref(new Set<string>())
 const confirmDiscard = ref(false)
 const notice = ref<{ text: string, undoProductId?: string } | null>(null)
+
+const destructiveLocked = ref(false)
+let destructiveTimer: ReturnType<typeof setTimeout> | undefined
+
+/** Führt eine destruktive Aktion nur aus, wenn kein Folgetipp-Schutz aktiv ist. */
+function guarded(action: () => void): void {
+  if (destructiveLocked.value || props.busy) return
+  action()
+  destructiveLocked.value = true
+  clearTimeout(destructiveTimer)
+  destructiveTimer = setTimeout(() => { destructiveLocked.value = false }, DESTRUCTIVE_LOCK_MS)
+}
+
+const blockedIds = computed(() => new Set(props.blockedProductIds ?? []))
+/** Verkaufskonditionen des gewählten Artikels sind wegen der offenen Bestellung gesperrt. */
+const conditionsLocked = computed(() => !!selectedProductId.value && blockedIds.value.has(selectedProductId.value))
 
 const selectedCategoryId = ref<string>(draft.value.categories[0]?.id ?? ARCHIVE)
 const selectedProductId = ref<string | null>(null)
@@ -422,7 +447,10 @@ onMounted(() => {
   nextTick(() => dialog.value?.focus())
 })
 
-onUnmounted(() => window.removeEventListener('keydown', onKeydown))
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKeydown)
+  clearTimeout(destructiveTimer)
+})
 </script>
 
 <template>
@@ -543,8 +571,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
               class="icon-button danger"
               aria-label="Leere Warengruppe löschen"
               :title="categoryInUse ? 'Nur leere Warengruppen können gelöscht werden' : 'Warengruppe löschen'"
-              :disabled="categoryInUse"
-              @click="removeCategory"
+              :disabled="categoryInUse || destructiveLocked"
+              @click="guarded(removeCategory)"
             >
               <Trash2 :size="20" />
             </button>
@@ -593,6 +621,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
                   {{ entry.unitPriceCents > 0 ? formatEuro(entry.unitPriceCents) : 'Preis fehlt' }}
                   <template v-if="selectedCategoryId === ARCHIVE"> · {{ categoryLabel(entry.categoryId) }}</template>
                   <template v-else-if="!entry.visible"> · ausgeblendet</template>
+                  <template v-if="blockedIds.has(entry.productId)"> · in offener Bestellung</template>
                 </span>
               </span>
             </button>
@@ -634,17 +663,46 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
       <section v-if="product" :key="product.productId" class="column editor" aria-labelledby="cm-editor-title">
         <div class="column-head">
           <h3 id="cm-editor-title">{{ newProductIds.has(product.productId) ? 'Neuer Artikel' : 'Artikel bearbeiten' }}</h3>
-          <button v-if="newProductIds.has(product.productId)" type="button" class="ghost-button danger" @click="discardNewProduct">
+          <button
+            v-if="newProductIds.has(product.productId)"
+            type="button"
+            class="ghost-button danger discard-draft-button"
+            :disabled="destructiveLocked"
+            @click="guarded(discardNewProduct)"
+          >
             <Trash2 :size="18" aria-hidden="true" /> Entwurf löschen
           </button>
-          <button v-else-if="product.archived" type="button" class="ghost-button restore-button" @click="setArchived(false)">
+          <button
+            v-else-if="product.archived"
+            type="button"
+            class="ghost-button restore-button"
+            :disabled="destructiveLocked"
+            @click="guarded(() => setArchived(false))"
+          >
             <ArchiveRestore :size="18" aria-hidden="true" /> Wiederherstellen
           </button>
-          <button v-else type="button" class="ghost-button archive-button" @click="setArchived(true)">
+          <button
+            v-else
+            type="button"
+            class="ghost-button archive-button"
+            :disabled="destructiveLocked || conditionsLocked"
+            @click="guarded(() => setArchived(true))"
+          >
             <Archive :size="18" aria-hidden="true" /> Archivieren
           </button>
         </div>
-        <p v-if="product.archived" class="banner banner--muted">Archiviert – erscheint nicht in der Kasse.</p>
+        <p v-if="blockedIds.has(product.productId)" class="banner banner--warning blocked-notice" role="note">
+          <TriangleAlert :size="18" aria-hidden="true" />
+          <span>
+            <strong>Steht in der offenen Bestellung.</strong>
+            Name, Preis, Steuersätze, Extras und Archivieren sind gesperrt, bis Sie die Bestellung parken oder kassieren.
+            Schließen Sie dazu die Sortimentsverwaltung. Tastenfarbe, Beschriftung, Position und Sichtbarkeit bleiben änderbar.
+          </span>
+        </p>
+        <p v-if="product.archived" class="banner banner--muted archived-notice">
+          Archiviert – erscheint nicht in der Kasse. Nach dem Wiederherstellen ist der Artikel
+          {{ product.visible ? 'wieder sichtbar' : 'weiterhin ausgeblendet' }}.
+        </p>
 
         <div class="preview-wrap">
           <div class="preview-tile" :style="toneFor(product)" aria-hidden="true">
@@ -653,6 +711,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             <ProductArt class="preview-art" :product-id="product.productId" :name="product.name" />
           </div>
           <button
+            v-if="!product.archived"
             type="button"
             class="toggle"
             :class="{ on: product.visible }"
@@ -671,6 +730,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             id="cm-name"
             ref="nameInput"
             :value="product.name"
+            :disabled="conditionsLocked"
             :aria-invalid="!!fieldError(issueKey.product(product.productId, 'name'))"
             aria-describedby="cm-name-error"
             autocomplete="off"
@@ -690,6 +750,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
               <span aria-hidden="true">€</span>
               <input
                 id="cm-price"
+                :disabled="conditionsLocked"
                 :value="priceText(issueKey.product(product.productId, 'price'), product.unitPriceCents)"
                 :aria-invalid="!!fieldError(issueKey.product(product.productId, 'price'))"
                 aria-describedby="cm-price-error"
@@ -751,6 +812,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
                 type="button"
                 role="radio"
                 :aria-checked="product.vatRate === rate"
+                :disabled="conditionsLocked"
                 @click="setVatRate(rate)"
               >
                 {{ formatVatRate(rate) }}
@@ -766,6 +828,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
                 type="button"
                 role="radio"
                 :aria-checked="product.vatRateWithExtras === rate"
+                :disabled="conditionsLocked"
                 @click="product.vatRateWithExtras = rate"
               >
                 {{ formatVatRate(rate) }}
@@ -802,7 +865,7 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
             <button
               type="button"
               class="ghost-button add-extra"
-              :disabled="product.extras.length >= MAX_EXTRAS_PER_PRODUCT"
+              :disabled="conditionsLocked || product.extras.length >= MAX_EXTRAS_PER_PRODUCT"
               @click="addExtra"
             >
               <Plus :size="18" aria-hidden="true" /> Extra
@@ -811,7 +874,8 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
           <p v-if="product.extras.length === 0" class="hint">Keine Extras. Beispiele: Extra Käse + 1,00 €, Scharf kostenlos.</p>
           <ol v-else class="extra-list" aria-labelledby="cm-extras">
             <li v-for="(extra, index) in product.extras" :key="extra.id" class="extra-row">
-              <div class="extra-fields">
+              <fieldset class="extra-fields" :disabled="conditionsLocked">
+                <legend class="sr-only">Extra {{ index + 1 }}</legend>
                 <input
                   class="extra-name-input"
                   :value="extra.name"
@@ -847,10 +911,10 @@ onUnmounted(() => window.removeEventListener('keydown', onKeydown))
                 >
                   <ArrowDown :size="18" />
                 </button>
-                <button type="button" class="icon-button small danger" :aria-label="`Extra ${index + 1} entfernen`" @click="removeExtra(index)">
+                <button type="button" class="icon-button small danger" :aria-label="`Extra ${index + 1} entfernen`" :disabled="destructiveLocked" @click="guarded(() => removeExtra(index))">
                   <Trash2 :size="18" />
                 </button>
-              </div>
+              </fieldset>
               <p
                 v-for="key in [issueKey.extra(product.productId, extra.id, 'name'), issueKey.extra(product.productId, extra.id, 'price'), issueKey.extra(product.productId, extra.id, 'id')]"
                 v-show="fieldError(key)"
@@ -974,6 +1038,17 @@ button:focus-visible, input:focus-visible {
 .banner--error { background: #ffebeb; color: #942627; }
 .banner--info { background: #e9f2ff; color: #1b4d8c; display: flex; align-items: center; gap: 8px; }
 .banner--muted { margin: 0 !important; background: #eef1f5; color: var(--muted); }
+.banner--warning {
+  display: flex;
+  align-items: flex-start;
+  gap: 8px;
+  margin: 0 !important;
+  background: #fff1d6;
+  color: #6b4100;
+  font-weight: 600;
+  line-height: 1.35;
+}
+.banner--warning svg { flex: none; margin-top: 2px; }
 
 .cm-body {
   flex: 1;
@@ -1185,7 +1260,8 @@ input[aria-invalid="true"] { border-color: #d24b42; background: #fff6f5; }
 .extras-head { display: flex; align-items: center; justify-content: space-between; gap: 8px; }
 .extra-list { display: flex; flex-direction: column; gap: 8px; }
 .extra-row { display: flex; flex-direction: column; gap: 4px; }
-.extra-fields { display: flex; align-items: center; gap: 6px; }
+.extra-fields { display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0; padding: 0; border: none; }
+input:disabled { background: #eef1f5; color: var(--muted); }
 .extra-fields .extra-name-input { flex: 1; min-width: 0; }
 
 .editor--empty { align-items: center; justify-content: center; color: var(--muted); text-align: center; }

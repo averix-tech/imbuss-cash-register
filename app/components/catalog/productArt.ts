@@ -1,3 +1,5 @@
+import { PRODUCTS } from '../../domain/catalog'
+
 /** Illustrationen, die ProductArt zeichnen kann. */
 export type ArtKey =
   | 'kaesekrainer' | 'bosna' | 'duerum' | 'falafel-duerum' | 'pommes' | 'leberkaes-semmel'
@@ -22,7 +24,7 @@ const KEYWORDS: readonly [RegExp, ArtKey][] = [
   [/strudel|kuchen|torte|baklava|krapfen|muffin|dessert|eis\b/, 'apfelstrudel'],
   [/salat|gem[uü]se|hummus/, 'erdaepfelsalat'],
   [/ayran|joghurt|milch|lassi/, 'ayran'],
-  [/kaffee|espresso|melange|cappuccino|latte|tee\b|kakao|verl[aä]ngerter/, 'kaffee'],
+  [/kaffee|espresso|melange|cappuccino|latte|\btee\b|kakao|verl[aä]ngerter/, 'kaffee'],
   [/bier|radler|m[aä]rzen|pils|weizen|stiegl|g[oö]sser|ottakringer/, 'radler'],
   [/saft|spritzer|gespritzt|nektar|smoothie/, 'apfelsaft-gespritzt'],
   [/cola|pepsi|fanta|sprite|eistee|limo|red ?bull|energy|dose/, 'cola'],
@@ -30,14 +32,31 @@ const KEYWORDS: readonly [RegExp, ArtKey][] = [
   [/wasser|mineral|r[oö]merquelle|v[oö]slauer|soda/, 'mineralwasser'],
 ]
 
-/** Wählt eine Illustration: bekannte Artikel-ID, sonst Stichwort im Namen, sonst Monogramm. */
-export function resolveArtKey(productId: string, name = ''): ArtKey {
-  if (KNOWN.has(productId as ArtKey)) return productId as ArtKey
-  const text = `${name} ${productId}`.toLocaleLowerCase('de-AT')
+/** Ursprüngliche Namen der Demoartikel; nur unter diesem Namen gilt ihre eigene Illustration. */
+const ORIGINAL_NAMES = new Map(PRODUCTS.map(product => [product.productId, normalizeName(product.name)]))
+
+function normalizeName(name: string): string {
+  return name.trim().replace(/\s+/g, ' ').toLocaleLowerCase('de-AT')
+}
+
+function fromKeywords(text: string): ArtKey | null {
+  const lower = text.toLocaleLowerCase('de-AT')
   for (const [pattern, key] of KEYWORDS) {
-    if (pattern.test(text)) return key
+    if (pattern.test(lower)) return key
   }
-  return 'monogram'
+  return null
+}
+
+/**
+ * Wählt eine Illustration. Ein Demoartikel behält seine eigene Zeichnung nur,
+ * solange er seinen ursprünglichen Namen trägt. Sonst entscheidet ein
+ * Stichwort im aktuellen Namen, ohne Treffer ein neutrales Monogramm.
+ */
+export function resolveArtKey(productId: string, name?: string): ArtKey {
+  const known = KNOWN.has(productId as ArtKey) ? productId as ArtKey : null
+  if (name === undefined || name.trim() === '') return known ?? fromKeywords(productId) ?? 'monogram'
+  if (known && ORIGINAL_NAMES.get(productId) === normalizeName(name)) return known
+  return fromKeywords(name) ?? 'monogram'
 }
 
 /** Erstes sichtbares Zeichen (Graphem) des Namens in Großschrift für das Monogramm. */

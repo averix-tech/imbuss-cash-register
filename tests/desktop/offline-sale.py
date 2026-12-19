@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Bedient die eingebettete Release-Oberfläche auf einer eigenen Xvfb-Anzeige."""
+import argparse
 import json
 import os
 import signal
@@ -373,6 +374,66 @@ def double_tap():
     print("Doppeltipp, Bestellungsleerung und Neustart geprüft. Ein Verkauf über 1.710 Cent.")
 
 
+def dialog_transitions():
+    step("940 × 640: Doppeltipps nach Übernehmen und Verwerfen")
+    with launch(tmp / "dialoge") as proc:
+        main_window(proc)
+        xdo("windowsize", "--sync", xdo("getwindowfocus"), 940, 640)
+        tap(440, 149)
+        def basket():
+            # Der komplette Bestellbereich einschließlich Menge, Position und Summe.
+            rgb = quiet(proc)
+            return b"".join(rgb[3*(1024*y+20):3*(1024*y+350)] for y in range(90, 525))
+        expected = basket()
+
+        def double_close(x, y):
+            quiet(proc)
+            xdo("mousemove", x, y, "mousedown", 1, "mouseup", 1, "sleep", "0.16",
+                "mousedown", 1, "mouseup", 1, "mousemove", 500, 20)
+            hover_ready(proc, 190, 560)
+            xdo("mousemove", 500, 20)
+            assert basket() == expected, "Menge oder Betrag hat sich beim Schließen geändert"
+
+        tap(277, 209)
+        double_close(655, 592)
+        tap(447, 28)
+        tap(364, 285)
+        tap(704, 43)
+        double_close(604, 371)
+    print("Zwei Doppeltipps mit 160 ms Abstand, Bestellbereich und Summe unverändert.")
+
+
+def catalog_limit():
+    import resource
+    for limit in [1, 4096]:
+        step(f"Sortimentsentwurf nach Dateigrenze {limit} Byte")
+        home = tmp / f"sortiment-{limit}"
+        with launch(home) as proc:
+            main_window(proc)
+            tap(496, 32)
+            tap(437, 239)
+            original = resource.prlimit(proc.pid, resource.RLIMIT_FSIZE)
+            original = resource.prlimit(proc.pid, resource.RLIMIT_FSIZE, (limit, original[1]))
+            try:
+                click(929, 36)
+                # Auch ein fehlender IPC-Rückruf muss in einen bedienbaren
+                # Prüf- oder Fehlerzustand wechseln.
+                def actionable(rgb):
+                    return rgb.count(PENDING) > 4000 or region(rgb, 512, 402).count(ACTIVE) > 50
+                wait_screen(proc, actionable, "Speicherung bleibt gesperrt")
+            finally:
+                resource.prlimit(proc.pid, resource.RLIMIT_FSIZE, original)
+            with closing(sqlite3.connect(home / APP_ID / "demo.sqlite3")) as conn:
+                query = "SELECT visible FROM catalog_products WHERE name='Bosna'"
+                expect_rows(proc, conn, query, [(1,)])
+                if screen().count(PENDING) < 4000:
+                    tap(501, 399)
+                wait_screen(proc, lambda rgb: rgb.count(PENDING) > 4000, "Speicherhinweis fehlt")
+                tap(885, 36, ready=True)
+                expect_rows(proc, conn, query, [(0,)])
+    print("Sortiment bei 1 und 4096 Byte Dateigrenze ohne Neustart erneut gespeichert.")
+
+
 def catalog_and_archive():
     home = tmp / "catalog"
     db = home / APP_ID / "demo.sqlite3"
@@ -405,7 +466,7 @@ def catalog_and_archive():
             tap(331, 310)
             tap(703, 630)
             if park:
-                tap(677, 33)
+                tap(677, 33, ready=True)
                 enter(proc, 325, 343, "Otto")
                 tap(753, 346)
                 with closing(sqlite3.connect(db)) as conn:
@@ -459,7 +520,7 @@ def parked_split_and_reversal():
         tap(301, 264)  # Extra Käse
         enter(proc, 354, 427, "gut durch")
         tap(690, 651)
-        tap(692, 538)  # Cola
+        tap(692, 538, ready=True)  # Cola
         tap(132, 563)
         enter(proc, 325, 255, "Abholung")
         tap(510, 405)
@@ -632,12 +693,19 @@ if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="imbuss-desktop-") as workdir:
         tmp = Path(workdir)
         try:
-            catalog_and_archive()
-            startup_errors()
-            double_tap()
-            interrupted_sale()
-            interrupted_payment()
-            parked_split_and_reversal()
+            parser = argparse.ArgumentParser()
+            parser.add_argument("--group", choices=["catalog", "payments"])
+            group = parser.parse_args().group
+            if group != "payments":
+                dialog_transitions()
+                catalog_limit()
+                catalog_and_archive()
+            if group != "catalog":
+                startup_errors()
+                double_tap()
+                interrupted_sale()
+                interrupted_payment()
+                parked_split_and_reversal()
         except Exception:
             print(f"Fehlgeschlagener Schritt: {STEP[0]}")
             print((tmp / "app.log").read_text(errors="replace")[-1400:])

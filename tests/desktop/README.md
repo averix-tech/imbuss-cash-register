@@ -19,7 +19,19 @@ npm run test:desktop
 `npm run test:desktop` prüft das vorhandene Release-Binary
 `src-tauri/target/release/imbuss-bude`. Ein neuer Build ist nur nach
 Änderungen an App oder Rust nötig. Ein Lauf dauert auf einem freien Rechner
-mit dem Katalogtest rund zwei Minuten.
+mit dem Katalogtest etwa zwei bis drei Minuten. Bei kürzeren Zeitlimits
+lassen sich dieselben Prüfungen in zwei Gruppen starten.
+
+```sh
+npm run test:desktop -- --group catalog
+npm run test:desktop -- --group payments
+```
+
+Der zusätzliche gerenderte Layouttest benötigt Chromium im Suchpfad oder
+in der Umgebungsvariable `CHROMIUM`. `python3 tests/desktop/catalog-layout.py`
+prüft mit den echten Vue-Komponenten die Breiten, Zeilenumbrüche und
+Trefferflächen für lange Gruppen- und Extranamen bei 940 × 640 sowie das
+Standardraster bei 1024 × 768.
 
 Der Test verwendet eigene temporäre XDG-Verzeichnisse und eine isolierte
 D-Bus-Sitzung unter X11. Er prüft den Fensterfokus und liest Texteingaben
@@ -60,6 +72,14 @@ Bei einem Fehler gibt der Test Folgendes aus:
 
 Der Test prüft folgende Abläufe.
 
+- Bei 940 × 640 schließen zwei um 160 ms versetzte Kontakte den
+  Positionseditor und die Rückfrage zum Verwerfen eines Katalogentwurfs.
+  Der Test vergleicht den gerenderten Bestellbereich samt Menge und Summe
+  vor und nach jedem Doppeltipp.
+- Beim Speichern des Sortiments begrenzt der Test die Dateigröße zunächst
+  auf ein Byte und in einem weiteren Lauf auf 4096 Byte. Er hebt das Limit
+  nach der Fehlermeldung auf, prüft den Datenstand und speichert den
+  erhaltenen Entwurf im selben Prozess erneut.
 - Über „Sortiment“ legt der Test einen Grillteller mit Extra und eigener
   Tastenbeschriftung an. Er ändert Tastenfarbe, Position und Sichtbarkeit,
   verkauft und parkt je eine Portion mit Mais. Nach einem Neustart ändert

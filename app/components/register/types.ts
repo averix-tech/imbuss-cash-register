@@ -60,6 +60,7 @@ export type SalePage = {
 }
 
 export type RegisterStorage = {
+  maintainBackup?: () => Promise<{ overdue: boolean, failed: boolean }>
   getCatalog?: () => Promise<Catalog>
   saveCatalog?: (catalog: Catalog) => Promise<Catalog>
   reserve: (request: SaleRequest, previousId: string | null) => Promise<string>

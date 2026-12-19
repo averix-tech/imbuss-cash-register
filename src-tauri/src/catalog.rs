@@ -451,11 +451,16 @@ fn write(conn: &Connection, catalog: &Catalog) -> Result<(), String> {
     Ok(())
 }
 
+fn forbidden_control(c: char) -> bool {
+    c.is_control()
+        || matches!(c, '\u{061c}' | '\u{200e}' | '\u{200f}' | '\u{202a}'..='\u{202e}' | '\u{2066}'..='\u{2069}')
+}
+
 fn validate_id(value: &str, what: &str) -> Result<(), String> {
     if value.is_empty() || !value.chars().any(is_visible_char) {
         return Err(format!("{what} fehlt."));
     }
-    if value.trim() != value || value.chars().any(char::is_control) || value.len() > MAX_TEXT_BYTES
+    if value.trim() != value || value.chars().any(forbidden_control) || value.len() > MAX_TEXT_BYTES
     {
         return Err(format!(
             "{what} ist ungültig (keine äußeren Leerzeichen oder Steuerzeichen, höchstens {MAX_TEXT_BYTES} Byte)."
@@ -478,7 +483,7 @@ fn clean_text(
     if value.is_empty() && !required {
         return Ok(());
     }
-    if value.chars().any(char::is_control) {
+    if value.chars().any(forbidden_control) {
         return Err(format!("{label} enthält ungültige Steuerzeichen."));
     }
     if !value.chars().any(is_visible_char) {
@@ -739,6 +744,27 @@ fn matches_product(product: &CatalogProduct, line: &SaleLine) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn rejects_direction_controls_in_visible_catalog_text() {
+        for c in ['\u{061c}', '\u{200f}', '\u{202e}', '\u{2066}', '\u{2069}'] {
+            let bad = format!("Extra{c} Käse");
+            let mut catalog = seed();
+            catalog.products[0].extras[0].name = bad.clone();
+            assert!(validate(&mut catalog, &[])
+                .unwrap_err()
+                .contains("Steuerzeichen"));
+            let mut catalog = seed();
+            catalog.categories[0].label = bad.clone();
+            assert!(validate(&mut catalog, &[]).is_err());
+            let mut catalog = seed();
+            catalog.products[0].button_label = bad.clone();
+            assert!(validate(&mut catalog, &[]).is_err());
+            let mut catalog = seed();
+            catalog.products[0].name = bad;
+            assert!(validate(&mut catalog, &[]).is_err());
+        }
+    }
 
     #[test]
     fn seed_matches_embedded_catalog_with_defaults() {

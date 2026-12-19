@@ -60,7 +60,13 @@ const pendingRefundSale = computed(() =>
     ? undefined
     : props.sales.find(sale => sale.reversal?.saleId === pendingRefundSaleId.value),
 )
-const reasonValid = computed(() => trimVisibleText(reason.value) !== null)
+const reasonControl = computed(() => Array.from(reason.value).some(c =>
+  /\p{Cc}/u.test(c) && !'\r\n\t'.includes(c),
+))
+const reasonValid = computed(() => !reasonControl.value && trimVisibleText(reason.value) !== null)
+function displayName(name: string) {
+  return name.replace(/\p{Bidi_Control}/gu, '')
+}
 const overlayOpen = computed(() => !!pendingSale.value || !!pendingRefundSale.value)
 
 /** Tatsächlich verbuchte Anteile je Zahlungsart, immer aus amountCents (nie tenderedCents). */
@@ -114,7 +120,7 @@ function cancelStorno(): void {
 }
 
 function confirmStorno(): void {
-  if (locked.value || pendingSaleId.value === null) return
+  if (locked.value || reasonControl.value || pendingSaleId.value === null) return
   const trimmed = trimVisibleText(reason.value)
   if (trimmed === null) {
     localError.value = 'Bitte geben Sie einen sichtbaren Stornogrund an.'
@@ -278,14 +284,14 @@ onUnmounted(() => {
             <ul class="sale-lines" aria-label="Verkaufspositionen">
               <li v-for="line in sale.lines" :key="line.lineId">
                 <div class="sale-line-row">
-                  <span>{{ line.quantity }}× {{ line.name }}</span>
+                  <span>{{ line.quantity }}× <bdi>{{ displayName(line.name) }}</bdi></span>
                   <strong>{{ formatEuro(calculateLineTotalCents(line)) }}</strong>
                 </div>
                 <span v-if="line.extras.length > 0" class="sale-line-detail">
                   Extras:
-                  {{ line.extras.map(extra =>
-                    `${extra.name} (${extra.priceCents === 0 ? 'kostenlos' : formatEuro(extra.priceCents)})`
-                  ).join(', ') }}
+                  <template v-for="(extra, index) in line.extras" :key="extra.id">
+                    {{ index ? ', ' : '' }}<bdi>{{ displayName(extra.name) }}</bdi> <bdi dir="ltr">({{ extra.priceCents === 0 ? 'kostenlos' : formatEuro(extra.priceCents) }})</bdi>
+                  </template>
                 </span>
                 <span v-if="line.note.trim()" class="sale-line-detail">
                   Notiz: {{ line.note }}
@@ -446,7 +452,8 @@ onUnmounted(() => {
           rows="3"
           placeholder="z. B. Kunde hat die Bestellung storniert"
         />
-        <p v-if="!reasonValid" class="hint">
+        <p v-if="reasonControl" class="notice notice--error" role="alert">Stornogrund enthält ungültige Steuerzeichen.</p>
+        <p v-else-if="!reasonValid" class="hint">
           Bitte geben Sie einen Grund für die Stornierung an.
         </p>
         <p v-if="localError" class="notice notice--error" role="alert">{{ localError }}</p>

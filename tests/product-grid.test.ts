@@ -61,3 +61,15 @@ it('sperrt alle Tasten während laufender Aktionen', () => {
   const wrapper = mount(ProductGrid, { props: { products: PRODUCTS, categories: PRODUCT_CATEGORIES, disabled: true } })
   expect(wrapper.findAll('.product-button').every(button => button.attributes('disabled') !== undefined)).toBe(true)
 })
+
+it('kürzt lange Warengruppennamen nur in der Überschrift und behält alle Tasten', () => {
+  const catalog = createDefaultCatalog()
+  const longLabel = 'Sehr lange Warengruppe '.repeat(7).trim().slice(0, 153)
+  expect(longLabel).toHaveLength(153)
+  catalog.categories[0] = { ...catalog.categories[0]!, label: longLabel }
+  const wrapper = mount(ProductGrid, { props: { products: catalog.products, categories: catalog.categories } })
+  const label = wrapper.get('.category-label')
+  expect(label.text()).toBe(longLabel)
+  expect(label.attributes('title')).toBe(longLabel)
+  expect(wrapper.findAll('.category-group')[0]!.findAll('.product-button')).toHaveLength(6)
+})

@@ -1504,7 +1504,7 @@ fn migrates_phase_two_flags_and_card_reversals_conservatively() {
             ),
             1
         );
-        assert_eq!(count(&db, "PRAGMA user_version"), 5);
+        assert_eq!(count(&db, "PRAGMA user_version"), SCHEMA_VERSION);
         assert_eq!(
             count(
                 &db,
@@ -1990,7 +1990,7 @@ fn catalog_is_seeded_once_and_changes_survive_restart() {
         let store = Store::open(&db.path).unwrap();
         let loaded = store.get_catalog().unwrap();
         assert_eq!(loaded, expected);
-        assert_eq!(count(&db, "PRAGMA user_version"), 5);
+        assert_eq!(count(&db, "PRAGMA user_version"), SCHEMA_VERSION);
 
         // Umbenennen, Umsortieren, neue Kategorie, Tastenanpassung, neuer Artikel.
         expected.categories.swap(0, 2);
@@ -2348,4 +2348,116 @@ fn history_checks_refund_amount_and_supports_legacy_reason() {
         "UPDATE payments SET amount_cents=amount_cents-1 WHERE sale_id=4 AND method='card'",
     );
     assert!(store.list_sales_page(None).is_err());
+}
+
+// ---------------------------------------------------------------------------
+// Phase 3 Nachbesserung: Schemaversion und Generationszähler
+// ---------------------------------------------------------------------------
+
+fn generation(db: &TempDb) -> i64 {
+    count(
+        db,
+        "SELECT generation FROM ledger_generation WHERE slot = 1",
+    )
+}
+
+/// Befund f-mxu9y01cnkge: Eine neuere Schemaversion mit zusätzlicher,
+/// befüllter Produktspalte wird weder geöffnet noch durch einen
+/// Katalogersatz überschrieben.
+#[test]
+fn newer_schema_with_extra_column_is_never_written() {
+    let db = TempDb::new("downgrade");
+    let products = {
+        let store = Store::open(&db.path).unwrap();
+        store.get_catalog().unwrap().products.len() as i64
+    };
+    exec(
+        &db,
+        &format!(
+            "ALTER TABLE catalog_products ADD COLUMN barcode TEXT; \
+             UPDATE catalog_products SET barcode = 'EAN-' || product_id; \
+             PRAGMA user_version = {};",
+            SCHEMA_VERSION + 1
+        ),
+    );
+    let before = fs::read(&db.path).unwrap();
+    assert_eq!(Store::open(&db.path).err().unwrap(), NEWER_SCHEMA);
+    assert_eq!(fs::read(&db.path).unwrap(), before);
+    assert_eq!(count(&db, "PRAGMA user_version"), SCHEMA_VERSION + 1);
+    assert_eq!(
+        count(&db, "SELECT COUNT(barcode) FROM catalog_products"),
+        products
+    );
+
+    // Eine während des Betriebs angehobene Version sperrt den Katalogersatz.
+    exec(&db, &format!("PRAGMA user_version = {SCHEMA_VERSION};"));
+    let store = Store::open(&db.path).unwrap();
+    let mut catalog = store.get_catalog().unwrap();
+    catalog.products[0].visible = false;
+    assert_eq!(
+        store.save_catalog(catalog.clone()).unwrap_err(),
+        NEWER_SCHEMA
+    );
+    exec(
+        &db,
+        &format!("PRAGMA user_version = {};", SCHEMA_VERSION + 1),
+    );
+    let generation_before = generation(&db);
+    assert_eq!(store.save_catalog(catalog).unwrap_err(), NEWER_SCHEMA);
+    assert_eq!(
+        count(&db, "SELECT COUNT(barcode) FROM catalog_products"),
+        products
+    );
+    assert_eq!(generation(&db), generation_before);
+}
+
+/// Befund f-mxu9y01c65hw (Verkaufsdatei): jede dauerhafte Änderung erhöht
+/// den Generationszähler in derselben Transaktion, Wiederholungen und
+/// abgelehnte Änderungen nicht.
+#[test]
+fn every_durable_change_advances_ledger_generation_once() {
+    let db = TempDb::new("generation");
+    let store = Store::open(&db.path).unwrap();
+    assert_eq!(generation(&db), 0);
+    let mut expected = 0;
+    let mut step = |label: &str| {
+        expected += 1;
+        assert_eq!(generation(&db), expected, "{label}");
+    };
+
+    let mut catalog = store.get_catalog().unwrap();
+    catalog.products[0].button_color = "blue".into();
+    store.save_catalog(catalog.clone()).unwrap();
+    step("Sortiment");
+    assert!(store.save_catalog(catalog).is_err());
+    assert_eq!(generation(&db), 1, "veraltete Revision");
+
+    store.park_order(&parked("p", "Otto")).unwrap();
+    step("Parken");
+    store.discard_parked_order("p").unwrap();
+    step("Verwerfen");
+
+    let mut request = sample_request("g-card");
+    request.payments = vec![card(sample_total())];
+    let sale = store.save_demo_sale(request.clone()).unwrap();
+    step("Verkauf");
+    store.save_demo_sale(request).unwrap();
+    assert_eq!(generation(&db), 4, "idempotente Wiederholung");
+
+    let reversal = ReverseSaleRequest {
+        request_id: "g-rev".into(),
+        sale_id: sale.sale_id,
+        reason: "Retour".into(),
+    };
+    let reversed = store.reverse_sale(&reversal).unwrap();
+    step("Storno");
+    store.reverse_sale(&reversal).unwrap();
+    store.confirm_card_refund(reversed.sale_id).unwrap();
+    step("Erstattung");
+    store.confirm_card_refund(reversed.sale_id).unwrap();
+    assert_eq!(
+        generation(&db),
+        6,
+        "bestätigte Erstattung bleibt unverändert"
+    );
 }
