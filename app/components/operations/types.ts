@@ -1,0 +1,173 @@
+import type { ReceiptBusiness } from '../receipts/receipt'
+import type { PaymentMethod, VatRate } from '../../domain/register'
+
+/** Art einer Kassenbewegung außerhalb von Verkäufen. */
+export type CashMovementKind = 'deposit' | 'withdrawal'
+
+/** Bereiche des Kassenbetriebsdialogs. */
+export type OperationsTab = 'shift' | 'movement' | 'report' | 'business'
+
+/** Gespeicherte Einlage oder Entnahme. Beträge sind immer positive ganze Cent. */
+export type CashMovement = {
+  movementId: number
+  /** Buchungs-ID der Anfrage, mit der die Bewegung gespeichert wurde. */
+  requestId: string
+  shiftId: number
+  /** ISO-Zeitpunkt (UTC). */
+  createdAt: string
+  kind: CashMovementKind
+  amountCents: number
+  reason: string
+}
+
+/**
+ * Bargeldsalden einer Schicht in ganzen Cent. Alle Teilbeträge sind
+ * nichtnegativ; das Vorzeichen ergibt sich aus der Bezeichnung.
+ * expectedCents = openingCents + depositCents − withdrawalCents
+ *                 + cashSalesCents − cashRefundCents
+ */
+export type ShiftTotals = {
+  openingCents: number
+  depositCents: number
+  withdrawalCents: number
+  /** Tatsächlich in der Lade verbliebene Baranteile der Verkäufe (ohne Rückgeld). */
+  cashSalesCents: number
+  /** Bar ausgezahlte Stornobeträge. */
+  cashRefundCents: number
+  expectedCents: number
+}
+
+export type ShiftStatus = 'open' | 'closed'
+
+/** Schicht mit Kassensturzdaten. Bei offener Schicht sind die Abschlussfelder null. */
+export type Shift = {
+  openRequestId: string
+  closeRequestId: string | null
+  shiftId: number
+  status: ShiftStatus
+  /** ISO-Zeitpunkt (UTC). */
+  openedAt: string
+  openingCents: number
+  closedAt: string | null
+  /** Gezählter Istbestand beim Abschluss. */
+  countedCents: number | null
+  /** Beim Abschluss festgeschriebener Sollbestand. */
+  expectedCents: number | null
+  /** countedCents − expectedCents: negativ = Fehlbetrag, positiv = Überschuss. */
+  differenceCents: number | null
+  totals: ShiftTotals
+  movements: CashMovement[]
+}
+
+/** Anzahl und Betrag einer Belegart. Stornobeträge sind negativ. */
+export type ReportAmounts = {
+  count: number
+  amountCents: number
+}
+
+/** Saldo je Zahlungsart. reversalCents ist negativ, totalCents = salesCents + reversalCents. */
+export type PaymentTotal = {
+  method: PaymentMethod
+  salesCents: number
+  reversalCents: number
+  totalCents: number
+}
+
+export type VatAmounts = {
+  netCents: number
+  vatCents: number
+  grossCents: number
+}
+
+/** USt-Gruppe eines Tages, Verkäufe und Stornos getrennt. */
+export type VatTotal = {
+  vatRate: VatRate
+  sales: VatAmounts
+  reversals: VatAmounts
+  total: VatAmounts
+}
+
+/** Ein Beleg des Tages (Verkauf oder Storno) mit gespeicherten Zahlungsanteilen. */
+export type ReportReceipt = {
+  saleId: number
+  createdAt: string
+  isReversal: boolean
+  reversalOfSaleId: number | null
+  totalCents: number
+  cashCents: number
+  cardCents: number
+}
+
+export type JournalKind =
+  | 'sale'
+  | 'reversal'
+  | 'card_refund'
+  | 'shift_open'
+  | 'deposit'
+  | 'withdrawal'
+  | 'shift_close'
+
+/**
+ * Unveränderliche Journalzeile. amountCents ist der vorzeichenbehaftete Betrag
+ * des Vorgangs, cashCents die tatsächliche Bargeldbewegung in der Lade.
+ */
+export type JournalEntry = {
+  entryId: number
+  createdAt: string
+  kind: JournalKind
+  shiftId: number | null
+  saleId: number | null
+  movementId: number | null
+  amountCents: number
+  cashCents: number
+}
+
+/** Tagesbericht für einen Kalendertag in Europe/Vienna. */
+export type DailyReport = {
+  openCardRefundCents?: number
+  /** YYYY-MM-DD in Europe/Vienna. */
+  date: string
+  /** ISO-Zeitpunkt der Erstellung. */
+  generatedAt: string
+  sales: ReportAmounts
+  reversals: ReportAmounts
+  /** Umsatz = sales.amountCents + reversals.amountCents. */
+  netCents: number
+  payments: PaymentTotal[]
+  vat: VatTotal[]
+  receipts: ReportReceipt[]
+  movements: CashMovement[]
+  /** Am Tag eröffnete oder abgeschlossene Schichten. */
+  shifts: Shift[]
+  journal: JournalEntry[]
+}
+
+/**
+ * Adapter für Schichten, Kassenbewegungen und Tagesberichte. Die Oberfläche
+ * greift ausschließlich über diese Schnittstelle auf Speicher und Dateien zu.
+ * requestId ist eine Buchungs-ID: Wiederholungen mit derselben ID dürfen nicht
+ * doppelt buchen und liefern das bereits gespeicherte Ergebnis.
+ */
+export type OperationsStorage = {
+  business?: () => Promise<ReceiptBusiness>
+  saveBusiness?: (business: ReceiptBusiness) => Promise<void>
+  /** Aktuell offene Schicht oder null. */
+  getShift: () => Promise<Shift | null>
+  /** Abgeschlossene Schichten, neueste zuerst. */
+  listShifts: () => Promise<Shift[]>
+  openShift: (requestId: string, openingCents: number) => Promise<Shift>
+  /** Liefert die aktualisierte offene Schicht. amountCents ist immer positiv. */
+  cashMovement: (
+    requestId: string,
+    shiftId: number,
+    kind: CashMovementKind,
+    amountCents: number,
+    reason: string,
+  ) => Promise<Shift>
+  /** Liefert die abgeschlossene Schicht mit festgeschriebenem Soll, Ist und Differenz. */
+  closeShift: (requestId: string, shiftId: number, countedCents: number) => Promise<Shift>
+  /** date: YYYY-MM-DD in Europe/Vienna. */
+  dailyReport: (date: string) => Promise<DailyReport>
+  /** Speichert die CSV-Datei. Liefert den Speicherort oder null bei Abbruch. */
+  exportCsv: (filename: string, content: string) => Promise<string | null>
+}

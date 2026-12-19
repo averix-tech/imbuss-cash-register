@@ -659,3 +659,41 @@ it('warnt bei überfälliger Sicherung und prüft auf Wunsch erneut', async () =
   await flushPromises()
   expect(screen.find('.backup-warning').exists()).toBe(false)
 })
+
+it('zeigt den gebuchten Beleg, druckt nur ein Original und sucht unabhängig vom Warenkorb', async () => {
+  const print = vi.spyOn(window, 'print').mockImplementation(() => {})
+  const saveSale = vi.fn(async (request: SaleRequest) => createSaleResult(request, 42))
+  const sale = {
+    ...bosna, ...createSaleResult(bosna, 42), createdAt: '2026-04-04T10:00:00Z',
+    business: { name: 'Stand Ost', address: 'Demo 1, Wien', registerId: 'DEMO' },
+    isReversal: false, isReversed: false, reversalReason: null, reversedBySaleId: null,
+  }
+  const storage = {
+    ...ledger(), getReceipt: vi.fn(async () => sale),
+    searchSales: vi.fn(async () => ({ sales: [sale], hasMore: false })),
+  }
+  const screen = mount(RegisterScreen, { props: { storage, saveSale }, global: { stubs: { teleport: true } } })
+  await screen.get('[aria-label^="Bosna hinzufügen"]').trigger('click')
+  await cash(screen)
+  await flushPromises()
+  await screen.get('.receipt-tools button').trigger('click')
+  await flushPromises()
+  expect(storage.getReceipt).toHaveBeenCalledWith(42)
+  expect(screen.get('.receipt-paper').text()).toContain('Stand Ost')
+  expect(screen.find('.receipt-copy').exists()).toBe(false)
+  await screen.get('.receipt-print-button').trigger('click')
+  expect(print).toHaveBeenCalledTimes(1)
+  expect(screen.get('.receipt-copy').text()).toBe('KOPIE')
+  await screen.get('.receipt-icon-button').trigger('click')
+  await screen.get('.history').trigger('click')
+  await flushPromises()
+  await screen.get('.search-number').setValue('42')
+  await screen.get('.history-search').trigger('submit')
+  await flushPromises()
+  expect(storage.searchSales).toHaveBeenLastCalledWith({ number: '42', date: '' }, undefined)
+  await screen.get('.receipt-copy-button').trigger('click')
+  await flushPromises()
+  expect(screen.get('.receipt-copy').text()).toBe('KOPIE')
+  expect(saveSale).toHaveBeenCalledTimes(1)
+  print.mockRestore()
+})

@@ -6,8 +6,12 @@ import {
   ChevronLeft,
   ChevronRight,
   Clock3,
+  ChefHat,
   CreditCard,
   History,
+  Printer,
+  RotateCcw,
+  Search,
   StickyNote,
   Undo2,
   X,
@@ -21,6 +25,7 @@ import {
 } from '../../domain/register'
 import { trimVisibleText } from '../../domain/visibleText'
 import { formatViennaTime } from './history'
+import type { HistorySearch, ReceiptRequest } from '../receipts/receipt'
 import type { SaleHistoryEntry, StornoPayload } from './types'
 
 const props = defineProps<{
@@ -29,6 +34,9 @@ const props = defineProps<{
   error?: string
   hasMore?: boolean
   hasPrevious?: boolean
+  shiftClosed?: boolean
+  searchNumber?: string
+  searchDate?: string
 }>()
 
 const emit = defineEmits<{
@@ -36,8 +44,59 @@ const emit = defineEmits<{
   confirmRefund: [reversalSaleId: number]
   nextPage: []
   previousPage: []
+  search: [query: HistorySearch]
+  receipt: [request: ReceiptRequest]
   close: []
 }>()
+
+const numberInput = ref(props.searchNumber ?? '')
+const dateInput = ref(props.searchDate ?? '')
+const searchError = ref('')
+const searchActive = computed(() => !!(props.searchNumber || props.searchDate))
+
+watch(() => [props.searchNumber, props.searchDate] as const, ([number, date]) => {
+  numberInput.value = number ?? ''
+  dateInput.value = date ?? ''
+  searchError.value = ''
+})
+
+function validDate(value: string): boolean {
+  const match = /^(\d{4})-(\d{2})-(\d{2})$/.exec(value)
+  if (!match) return false
+  const [year, month, day] = [Number(match[1]), Number(match[2]), Number(match[3])]
+  const date = new Date(Date.UTC(year, month - 1, day))
+  return date.getUTCFullYear() === year && date.getUTCMonth() === month - 1 && date.getUTCDate() === day
+}
+
+function submitSearch(): void {
+  if (locked.value) return
+  const number = numberInput.value.trim().replace(/^Nr\.?\s*/i, '')
+  const date = dateInput.value.trim()
+  if (number && !/^[1-9]\d{0,15}$/.test(number)) {
+    searchError.value = 'Belegnummer bitte nur als positive Zahl eingeben.'
+    return
+  }
+  if (date && !validDate(date)) {
+    searchError.value = 'Datum bitte im Format JJJJ-MM-TT wählen.'
+    return
+  }
+  searchError.value = ''
+  numberInput.value = number
+  emit('search', { number, date })
+}
+
+function resetSearch(): void {
+  if (locked.value) return
+  numberInput.value = ''
+  dateInput.value = ''
+  searchError.value = ''
+  emit('search', { number: '', date: '' })
+}
+
+function requestReceipt(saleId: number, mode: ReceiptRequest['mode']): void {
+  if (locked.value) return
+  emit('receipt', { saleId, mode })
+}
 
 const dialog = ref<HTMLElement>()
 const reasonInput = ref<HTMLTextAreaElement>()
@@ -106,7 +165,7 @@ function resetRefund(): void {
 }
 
 function openStorno(sale: SaleHistoryEntry): void {
-  if (locked.value || sale.reversed) return
+  if (locked.value || sale.reversed || props.shiftClosed) return
   pendingSaleId.value = sale.saleId
   reason.value = ''
   submitted.value = false
@@ -255,10 +314,48 @@ onUnmounted(() => {
         </button>
       </header>
 
+      <form class="history-search" role="search" aria-label="Verkäufe suchen" @submit.prevent="submitSearch">
+        <label class="search-field">
+          <span>Beleg-Nr.</span>
+          <input
+            v-model="numberInput"
+            class="search-number"
+            type="text"
+            inputmode="numeric"
+            autocomplete="off"
+            maxlength="20"
+            placeholder="z. B. 42"
+            :disabled="locked"
+          >
+        </label>
+        <label class="search-field">
+          <span>Datum</span>
+          <input v-model="dateInput" class="search-date" type="date" :disabled="locked">
+        </label>
+        <button type="submit" class="primary-button search-submit" :disabled="locked">
+          <Search :size="18" aria-hidden="true" /> Suchen
+        </button>
+        <button
+          type="button"
+          class="search-reset"
+          :disabled="locked || (!searchActive && !numberInput && !dateInput)"
+          @click="resetSearch"
+        >
+          <RotateCcw :size="17" aria-hidden="true" /> Zurücksetzen
+        </button>
+        <p v-if="searchError" class="notice notice--error search-error" role="alert">{{ searchError }}</p>
+        <p v-else-if="searchActive" class="search-active" role="status">
+          Gefiltert<template v-if="searchNumber"> · Beleg-Nr. {{ searchNumber }}</template><template v-if="searchDate"> · Datum {{ searchDate.split('-').reverse().join('.') }}</template>
+        </p>
+      </form>
+
       <div class="dialog-body">
         <p v-if="error" class="notice notice--error" role="alert">{{ error }}</p>
+        <p v-if="shiftClosed && sales.length" class="notice notice--warning">
+          Vor einem Storno bitte unter „Schicht“ eine Schicht eröffnen.
+        </p>
         <p v-if="sales.length === 0" class="empty-list">
-          Noch keine abgeschlossenen Verkäufe vorhanden.
+          {{ searchActive ? 'Keine Verkäufe für diese Suche gefunden.' : 'Noch keine abgeschlossenen Verkäufe vorhanden.' }}
         </p>
         <div v-else class="sales-list">
           <article
@@ -353,6 +450,37 @@ onUnmounted(() => {
                 am Terminal bestätigt.
               </p>
             </div>
+            <div class="receipt-actions" role="group" :aria-label="`Belege zu Verkauf Nr. ${sale.saleId}`">
+              <button
+                type="button"
+                class="receipt-button receipt-copy-button"
+                :disabled="locked"
+                :aria-label="`Kopie von Beleg Nr. ${sale.saleId} anzeigen`"
+                @click="requestReceipt(sale.saleId, 'copy')"
+              >
+                <Printer :size="17" aria-hidden="true" /> Kopie
+              </button>
+              <button
+                type="button"
+                class="receipt-button receipt-kitchen-button"
+                :disabled="locked"
+                :aria-label="`Küchenbon zu Verkauf Nr. ${sale.saleId} anzeigen`"
+                @click="requestReceipt(sale.saleId, 'kitchen')"
+              >
+                <ChefHat :size="17" aria-hidden="true" /> Küchenbon
+              </button>
+              <button
+                v-if="sale.reversal"
+                type="button"
+                class="receipt-button receipt-reversal-button"
+                :disabled="locked"
+                :aria-label="`Kopie von Stornobeleg Nr. ${sale.reversal.saleId} anzeigen`"
+                @click="requestReceipt(sale.reversal.saleId, 'copy')"
+              >
+                <Undo2 :size="17" aria-hidden="true" /> Stornobeleg Nr. {{ sale.reversal.saleId }}
+              </button>
+            </div>
+
             <footer v-if="sale.reversed && refundOpen(sale)" class="sale-actions">
               <button
                 type="button"
@@ -369,7 +497,7 @@ onUnmounted(() => {
               <button
                 type="button"
                 class="storno-button"
-                :disabled="locked"
+                :disabled="locked || shiftClosed"
                 :aria-label="`Verkauf Nr. ${sale.saleId} stornieren`"
                 @click="openStorno(sale)"
               >
@@ -740,6 +868,54 @@ button.icon-button {
 .refund-state--open { background: #fff1d6; color: #7a4100; }
 .refund-state--done { background: #e3f6ea; color: #17603a; }
 .sale-actions { display: flex; justify-content: flex-end; }
+.receipt-actions { display: flex; flex-wrap: wrap; gap: 8px; }
+.receipt-button {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 13px;
+  border: 1px solid #cfdbea;
+  border-radius: 10px;
+  background: white;
+  color: var(--ink, #122840);
+  font-weight: 700;
+}
+.receipt-button svg { color: #175cd3; }
+.receipt-reversal-button { border-color: #f0b8b4; }
+.receipt-reversal-button svg { color: #a1251d; }
+.history-search {
+  flex: 0 0 auto;
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 8px;
+  padding: 12px 22px;
+  border-bottom: 1px solid var(--line, #dde4ed);
+  background: #f7f9fc;
+}
+.search-field { display: flex; flex-direction: column; gap: 3px; font-size: .8rem; font-weight: 700; color: var(--muted, #53687f); }
+.search-field input {
+  min-height: 50px;
+  padding: 0 12px;
+  border: 1px solid #cfdbea;
+  border-radius: 12px;
+  background: white;
+  color: var(--ink, #122840);
+  font: inherit;
+  font-size: 1rem;
+  font-weight: 600;
+  user-select: text;
+  -webkit-user-select: text;
+}
+.search-number { width: 140px; }
+.search-date { width: 180px; }
+.search-field input:focus-visible { outline: 3px solid var(--primary, #175cd3); outline-offset: 2px; }
+.search-submit,
+.search-reset { display: inline-flex; align-items: center; gap: 6px; }
+.search-error,
+.search-active { flex: 1 1 100%; margin: 0; }
+.search-active { color: #164eb2; font-size: .86rem; font-weight: 700; }
 .refund-button {
   display: inline-flex;
   align-items: center;
@@ -782,6 +958,7 @@ button.icon-button {
 .pager { display: flex; gap: 8px; }
 .pager .secondary-button { display: inline-flex; align-items: center; gap: 4px; }
 .secondary-button,
+.search-reset,
 .danger-button,
 .primary-button {
   min-height: 50px;
@@ -790,7 +967,8 @@ button.icon-button {
   font-weight: 750;
   font-size: .98rem;
 }
-.secondary-button { border: 1px solid #cfdbea; background: white; }
+.secondary-button,
+.search-reset { border: 1px solid #cfdbea; background: white; }
 .danger-button { border: none; background: #b42318; color: white; }
 .primary-button { border: none; background: var(--primary, #175cd3); color: white; }
 .storno-backdrop {
@@ -868,7 +1046,7 @@ button.icon-button {
   margin-top: 4px;
 }
 @media (max-width: 600px) {
-  .dialog-head, .dialog-body, .dialog-actions { padding-inline: 16px; }
+  .dialog-head, .dialog-body, .dialog-actions, .history-search { padding-inline: 16px; }
   .storno-actions { flex-direction: column-reverse; }
 }
 </style>

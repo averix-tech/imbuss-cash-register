@@ -1,0 +1,260 @@
+<script setup lang="ts">
+import { CheckCircle2, LockKeyhole, PlayCircle, TriangleAlert, Wallet } from '@lucide/vue'
+import { computed, ref, watch } from 'vue'
+import { formatEuro } from '../../domain/register'
+import { centsToEuroInput, parseEuroToCents } from '../register/euro'
+import {
+  DIFFERENCE_LABELS,
+  differenceKind,
+  expectedFromTotals,
+  formatSignedEuro,
+  formatViennaDateTime,
+  MOVEMENT_LABELS,
+  movementSignedCents,
+  ref as reference,
+} from './operations'
+import type { Operations } from './useOperations'
+
+const props = defineProps<{ ops: Operations }>()
+const emit = defineEmits<{ movement: [] }>()
+
+const { shift, shiftLoaded, lastClosed, history, historyLoaded, busy } = props.ops
+
+const OPENING_PRESETS = [10000, 15000, 20000]
+
+const openingText = ref('')
+const countedText = ref('')
+const confirmClose = ref(false)
+const closing = ref(false)
+
+const openingCents = computed(() => {
+  const cents = parseEuroToCents(openingText.value)
+  return cents !== null && cents <= 10_000_000 ? cents : null
+})
+const openingInvalid = computed(() => openingText.value.trim() !== '' && openingCents.value === null)
+const countedCents = computed(() => parseEuroToCents(countedText.value))
+const countedInvalid = computed(() => countedText.value.trim() !== '' && countedCents.value === null)
+const expectedCents = computed(() => shift.value?.totals.expectedCents ?? 0)
+const differenceCents = computed(() =>
+  countedCents.value === null ? null : countedCents.value - expectedCents.value,
+)
+const totalsInconsistent = computed(() =>
+  !!shift.value && expectedFromTotals(shift.value.totals) !== shift.value.totals.expectedCents,
+)
+
+// Eine neue Eingabe verlangt eine neue Bestätigung.
+watch([countedText, expectedCents], () => { confirmClose.value = false })
+watch(() => shift.value?.shiftId, () => {
+  confirmClose.value = false
+  closing.value = false
+})
+
+async function open(): Promise<void> {
+  if (busy.value || openingCents.value === null) return
+  if (await props.ops.openShift(openingCents.value)) openingText.value = ''
+}
+
+function startClose(): void {
+  if (busy.value) return
+  closing.value = true
+  confirmClose.value = false
+}
+
+function cancelClose(): void {
+  if (busy.value) return
+  closing.value = false
+  confirmClose.value = false
+}
+
+async function close(): Promise<void> {
+  if (busy.value || countedCents.value === null || !confirmClose.value) return
+  if (await props.ops.closeShift(countedCents.value)) {
+    countedText.value = ''
+    confirmClose.value = false
+    closing.value = false
+  }
+}
+</script>
+
+<template>
+  <div class="panel">
+    <p v-if="!shiftLoaded" class="muted">Schicht wird geladen …</p>
+
+    <!-- Keine offene Schicht: Eröffnung -->
+    <section v-else-if="!shift" class="card open-card" aria-labelledby="open-title">
+      <div v-if="lastClosed" class="result" :class="`result--${differenceKind(lastClosed.differenceCents ?? 0)}`" role="status">
+        <CheckCircle2 :size="20" aria-hidden="true" />
+        <div>
+          <strong>Schicht {{ reference.shift(lastClosed.shiftId) }} abgeschlossen</strong>
+          <p>
+            Soll {{ formatEuro(lastClosed.expectedCents ?? 0) }} · Ist {{ formatEuro(lastClosed.countedCents ?? 0) }} ·
+            {{ DIFFERENCE_LABELS[differenceKind(lastClosed.differenceCents ?? 0)] }}
+            <strong class="last-difference">{{ formatSignedEuro(lastClosed.differenceCents ?? 0) }}</strong>
+          </p>
+        </div>
+      </div>
+      <h3 id="open-title"><PlayCircle :size="20" aria-hidden="true" /> Schicht eröffnen</h3>
+      <p class="muted">Keine Schicht offen. Zählen Sie das Wechselgeld in der Lade und tragen Sie den Anfangsbestand ein.</p>
+      <form class="field-row" @submit.prevent="open">
+        <label class="field">
+          <span>Wechselgeld (Anfangsbestand) in €</span>
+          <input
+            v-model="openingText"
+            class="money-input opening-input"
+            type="text"
+            inputmode="decimal"
+            autocomplete="off"
+            placeholder="0,00"
+            :disabled="busy"
+            :aria-invalid="openingInvalid"
+          >
+        </label>
+        <div class="presets" role="group" aria-label="Schnellauswahl Wechselgeld">
+          <button
+            v-for="preset in OPENING_PRESETS"
+            :key="preset"
+            type="button"
+            class="chip"
+            :disabled="busy"
+            @click="openingText = centsToEuroInput(preset)"
+          >
+            {{ formatEuro(preset) }}
+          </button>
+        </div>
+        <button type="submit" class="primary-button open-button" :disabled="busy || openingCents === null">
+          <PlayCircle :size="19" aria-hidden="true" /> {{ busy ? 'Wird gespeichert …' : 'Schicht eröffnen' }}
+        </button>
+      </form>
+      <p v-if="openingInvalid" class="field-error" role="alert">Bitte einen Betrag zwischen 0,00 und 100.000,00 € eingeben.</p>
+    </section>
+
+    <!-- Offene Schicht -->
+    <div v-else class="shift-grid">
+      <section class="card" aria-labelledby="balance-title">
+        <header class="card-head">
+          <h3 id="balance-title"><Wallet :size="20" aria-hidden="true" /> Kassenstand {{ reference.shift(shift.shiftId) }}</h3>
+          <p class="muted">Offen seit {{ formatViennaDateTime(shift.openedAt) }}</p>
+        </header>
+        <dl class="balance">
+          <div><dt>Anfangsbestand</dt><dd class="bal-opening">{{ formatEuro(shift.totals.openingCents) }}</dd></div>
+          <div><dt>+ Einlagen</dt><dd class="bal-deposit">{{ formatEuro(shift.totals.depositCents) }}</dd></div>
+          <div><dt>− Entnahmen</dt><dd class="bal-withdrawal">{{ formatEuro(shift.totals.withdrawalCents) }}</dd></div>
+          <div><dt>+ Barverkäufe</dt><dd class="bal-sales">{{ formatEuro(shift.totals.cashSalesCents) }}</dd></div>
+          <div><dt>− Barerstattungen (Storno)</dt><dd class="bal-refunds">{{ formatEuro(shift.totals.cashRefundCents) }}</dd></div>
+          <div class="balance-total"><dt>= Sollbestand</dt><dd class="bal-expected">{{ formatEuro(shift.totals.expectedCents) }}</dd></div>
+        </dl>
+        <p v-if="totalsInconsistent" class="field-error" role="alert">
+          Die gelieferten Teilsalden ergeben nicht den Sollbestand. Bitte Journal prüfen.
+        </p>
+        <div v-if="shift.movements.length" class="movement-list">
+          <h4>Bewegungen dieser Schicht</h4>
+          <ul>
+            <li v-for="movement in shift.movements" :key="movement.movementId">
+              <span>{{ reference.movement(movement.movementId) }} · {{ MOVEMENT_LABELS[movement.kind] }} · <bdi>{{ movement.reason }}</bdi></span>
+              <strong :class="movement.kind === 'withdrawal' ? 'neg' : 'pos'">{{ formatSignedEuro(movementSignedCents(movement)) }}</strong>
+            </li>
+          </ul>
+        </div>
+        <button type="button" class="secondary-button" :disabled="busy" @click="emit('movement')">
+          Einlage oder Entnahme buchen
+        </button>
+      </section>
+
+      <section class="card close-card" aria-labelledby="close-title">
+        <h3 id="close-title"><LockKeyhole :size="20" aria-hidden="true" /> Kassensturz</h3>
+        <p v-if="!closing" class="muted">
+          Zählen Sie am Schichtende das Bargeld in der Lade und schließen Sie die Schicht ab.
+        </p>
+        <button v-if="!closing" type="button" class="primary-button start-close" :disabled="busy" @click="startClose">
+          <LockKeyhole :size="19" aria-hidden="true" /> Schicht abschließen
+        </button>
+        <form v-else class="close-form" @submit.prevent="close">
+          <label class="field">
+            <span>Gezählter Istbestand in €</span>
+            <input
+              v-model="countedText"
+              class="money-input counted-input"
+              type="text"
+              inputmode="decimal"
+              autocomplete="off"
+              placeholder="0,00"
+              :disabled="busy"
+              :aria-invalid="countedInvalid"
+            >
+          </label>
+          <p v-if="countedInvalid" class="field-error" role="alert">Bitte einen gültigen Betrag eingeben.</p>
+          <dl class="balance compare">
+            <div><dt>Sollbestand</dt><dd>{{ formatEuro(expectedCents) }}</dd></div>
+            <div><dt>Istbestand</dt><dd>{{ countedCents === null ? '–' : formatEuro(countedCents) }}</dd></div>
+            <div
+              v-if="differenceCents !== null"
+              class="difference"
+              :class="`difference--${differenceKind(differenceCents)}`"
+              role="status"
+            >
+              <dt>{{ DIFFERENCE_LABELS[differenceKind(differenceCents)] }}</dt>
+              <dd class="difference-value">{{ formatSignedEuro(differenceCents) }}</dd>
+            </div>
+          </dl>
+          <p v-if="differenceCents !== null && differenceCents !== 0" class="warning">
+            <TriangleAlert :size="17" aria-hidden="true" />
+            Die Differenz wird mit dem Abschluss dauerhaft gespeichert. Bitte vorher nachzählen.
+          </p>
+          <label class="confirm-check">
+            <input v-model="confirmClose" type="checkbox" :disabled="busy || countedCents === null">
+            Ich habe den Bargeldbestand gezählt und schließe die Schicht verbindlich ab.
+          </label>
+          <div class="actions">
+            <button type="button" class="secondary-button cancel-close" :disabled="busy" @click="cancelClose">Abbrechen</button>
+            <button
+              type="submit"
+              class="danger-button confirm-close"
+              :disabled="busy || countedCents === null || !confirmClose"
+            >
+              {{ busy ? 'Wird gespeichert …' : 'Abschluss bestätigen' }}
+            </button>
+          </div>
+        </form>
+      </section>
+    </div>
+
+    <section class="card history" aria-labelledby="history-title">
+      <h3 id="history-title">Frühere Abschlüsse</h3>
+      <p v-if="!historyLoaded" class="muted">Wird geladen …</p>
+      <p v-else-if="history.length === 0" class="muted">Noch keine abgeschlossenen Schichten.</p>
+      <div v-else class="table-wrap">
+        <table class="data-table history-table">
+          <thead>
+            <tr>
+              <th scope="col">Schicht</th>
+              <th scope="col">Eröffnet</th>
+              <th scope="col">Abgeschlossen</th>
+              <th scope="col" class="num">Anfang</th>
+              <th scope="col" class="num">Soll</th>
+              <th scope="col" class="num">Ist</th>
+              <th scope="col" class="num">Differenz</th>
+            </tr>
+          </thead>
+          <tbody>
+            <tr v-for="entry in history" :key="entry.shiftId" :data-shift-id="entry.shiftId">
+              <th scope="row">{{ reference.shift(entry.shiftId) }}</th>
+              <td>{{ formatViennaDateTime(entry.openedAt) }}</td>
+              <td>{{ entry.closedAt ? formatViennaDateTime(entry.closedAt) : 'offen' }}</td>
+              <td class="num">{{ formatEuro(entry.openingCents) }}</td>
+              <td class="num">{{ entry.expectedCents === null ? '–' : formatEuro(entry.expectedCents) }}</td>
+              <td class="num">{{ entry.countedCents === null ? '–' : formatEuro(entry.countedCents) }}</td>
+              <td
+                class="num diff-cell"
+                :class="entry.differenceCents === null ? '' : `difference--${differenceKind(entry.differenceCents)}`"
+              >
+                {{ entry.differenceCents === null ? '–' : formatSignedEuro(entry.differenceCents) }}
+              </td>
+            </tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+  </div>
+</template>
+
+<style scoped src="./operations.css"></style>

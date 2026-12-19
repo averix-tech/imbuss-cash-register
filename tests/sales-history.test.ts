@@ -405,3 +405,82 @@ it('isoliert historische Extranamen und stellt den Aufpreis getrennt von links n
   expect(normalize(screen.get('.sale-line-detail bdi[dir="ltr"]').text())).toBe('(€ 1,23)')
   expect(item.extras[0]!.name).toBe('Soße\u202e')
 })
+
+it('löst die Suche explizit mit Nummer und Datum aus und setzt sie zurück', async () => {
+  const wrapper = mount(SalesHistory, { props: { sales: [makeSale()] } })
+
+  await wrapper.get('.search-number').setValue(' 42 ')
+  await wrapper.get('.search-date').setValue('2026-12-19')
+  expect(wrapper.emitted('search')).toBeUndefined()
+  await wrapper.get('form.history-search').trigger('submit')
+  expect(wrapper.emitted('search')).toEqual([[{ number: '42', date: '2026-12-19' }]])
+
+  await wrapper.setProps({ searchNumber: '42', searchDate: '2026-12-19', sales: [] })
+  expect(wrapper.text()).toContain('Keine Verkäufe für diese Suche gefunden.')
+  expect(wrapper.get('.search-active').text()).toContain('Beleg-Nr. 42')
+  expect(wrapper.get('.search-active').text()).toContain('19.12.2026')
+
+  await wrapper.get('.search-reset').trigger('click')
+  expect(wrapper.emitted('search')?.[1]).toEqual([{ number: '', date: '' }])
+  expect((wrapper.get('.search-number').element as HTMLInputElement).value).toBe('')
+})
+
+it('übernimmt Suchwerte aus Props und sucht nur nach Datum', async () => {
+  const wrapper = mount(SalesHistory, { props: { sales: [], searchDate: '2026-12-18' } })
+  expect((wrapper.get('.search-date').element as HTMLInputElement).value).toBe('2026-12-18')
+  await wrapper.get('form').trigger('submit')
+  expect(wrapper.emitted('search')?.at(-1)).toEqual([{ number: '', date: '2026-12-18' }])
+})
+
+it('weist ungültige Suchwerte ab, ohne zu suchen', async () => {
+  const wrapper = mount(SalesHistory, { props: { sales: [makeSale()] } })
+  for (const value of ['abc', '-3', '0', '1.5']) {
+    await wrapper.get('.search-number').setValue(value)
+    await wrapper.get('form').trigger('submit')
+    expect(wrapper.get('.search-error').text()).toContain('positive Zahl')
+  }
+  expect(wrapper.emitted('search')).toBeUndefined()
+
+  await wrapper.get('.search-number').setValue('Nr. 7')
+  await wrapper.get('form').trigger('submit')
+  expect(wrapper.emitted('search')).toEqual([[{ number: '7', date: '' }]])
+})
+
+it('fordert Kopie, Küchenbon und Stornobeleg an, ohne zu buchen', async () => {
+  const reversed = makeSale({
+    saleId: 8,
+    reversed: true,
+    reversalReason: 'Falsch gebucht',
+    reversal: {
+      saleId: 9,
+      createdAt: '2026-12-19T11:40:00.000Z',
+      totalCents: -2770,
+      reason: 'Falsch gebucht',
+      cardRefundCents: 1770,
+      cardRefundConfirmed: true,
+    },
+  })
+  const wrapper = mount(SalesHistory, { props: { sales: [makeSale(), reversed] } })
+
+  expect(wrapper.get('[data-sale-id="7"]').find('.receipt-reversal-button').exists()).toBe(false)
+  await wrapper.get('[aria-label="Kopie von Beleg Nr. 7 anzeigen"]').trigger('click')
+  await wrapper.get('[aria-label="Küchenbon zu Verkauf Nr. 7 anzeigen"]').trigger('click')
+  await wrapper.get('[aria-label="Kopie von Stornobeleg Nr. 9 anzeigen"]').trigger('click')
+  await wrapper.get('[aria-label="Kopie von Beleg Nr. 8 anzeigen"]').trigger('click')
+
+  expect(wrapper.emitted('receipt')).toEqual([
+    [{ saleId: 7, mode: 'copy' }],
+    [{ saleId: 7, mode: 'kitchen' }],
+    [{ saleId: 9, mode: 'copy' }],
+    [{ saleId: 8, mode: 'copy' }],
+  ])
+  expect(wrapper.emitted('reverse')).toBeUndefined()
+  expect(wrapper.emitted('confirmRefund')).toBeUndefined()
+  expect(wrapper.emitted('close')).toBeUndefined()
+
+  await wrapper.setProps({ busy: true })
+  await wrapper.get('[aria-label="Kopie von Beleg Nr. 7 anzeigen"]').trigger('click')
+  await wrapper.get('form').trigger('submit')
+  expect(wrapper.emitted('receipt')).toHaveLength(4)
+  expect(wrapper.emitted('search')).toBeUndefined()
+})

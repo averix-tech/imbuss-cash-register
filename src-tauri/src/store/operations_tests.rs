@@ -1,0 +1,742 @@
+//! Tests für Buchungsjournal, Schichten, Belegsuche und Tagesbericht.
+
+use super::*;
+use crate::store::{
+    Payment, ReverseSaleRequest, SaleLine, SaleRequest, SaleResult, MIGRATION_0001,
+};
+use std::fs;
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicU64, Ordering};
+
+static COUNTER: AtomicU64 = AtomicU64::new(0);
+
+struct TempDb {
+    path: PathBuf,
+}
+
+impl TempDb {
+    fn new(name: &str) -> TempDb {
+        let id = COUNTER.fetch_add(1, Ordering::SeqCst);
+        let path = std::env::temp_dir().join(format!(
+            "imbuss-ops-test-{}-{name}-{id}.sqlite3",
+            std::process::id()
+        ));
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(format!("{}{suffix}", path.display()));
+        }
+        TempDb { path }
+    }
+
+    fn exec(&self, sql: &str) {
+        Connection::open(&self.path)
+            .unwrap()
+            .execute_batch(sql)
+            .unwrap();
+    }
+
+    fn count(&self, sql: &str) -> i64 {
+        Connection::open(&self.path)
+            .unwrap()
+            .query_row(sql, [], |r| r.get(0))
+            .unwrap()
+    }
+}
+
+impl Drop for TempDb {
+    fn drop(&mut self) {
+        for suffix in ["", "-wal", "-shm"] {
+            let _ = fs::remove_file(format!("{}{suffix}", self.path.display()));
+        }
+    }
+}
+
+fn line(product_id: &str, quantity: i64) -> SaleLine {
+    let product = catalog::product(product_id).unwrap();
+    SaleLine {
+        product_id: product.product_id,
+        name: product.name,
+        unit_price_cents: product.unit_price_cents,
+        quantity,
+        line_id: format!("{product_id}-{quantity}"),
+        extras: Vec::new(),
+        note: String::new(),
+        vat_rate: product.vat_rate,
+    }
+}
+
+fn price(product_id: &str) -> i64 {
+    catalog::product(product_id).unwrap().unit_price_cents
+}
+
+/// Ein Kässkrainer und ein Radler; `cash` bar (mit `tendered`), Rest Karte.
+fn sale_request(id: &str, cash: i64, tendered: i64) -> SaleRequest {
+    let total = price("kaesekrainer") + price("radler");
+    let mut payments = Vec::new();
+    if cash > 0 {
+        payments.push(Payment {
+            method: PaymentMethod::Cash,
+            amount_cents: cash,
+            tendered_cents: tendered,
+            confirmed: true,
+        });
+    }
+    if total > cash {
+        payments.push(Payment {
+            method: PaymentMethod::Card,
+            amount_cents: total - cash,
+            tendered_cents: total - cash,
+            confirmed: true,
+        });
+    }
+    SaleRequest {
+        request_id: id.into(),
+        lines: vec![line("kaesekrainer", 1), line("radler", 1)],
+        note: String::new(),
+        discount_cents: 0,
+        payments,
+        parked_order_id: None,
+    }
+}
+
+fn total() -> i64 {
+    price("kaesekrainer") + price("radler")
+}
+
+fn cash_sale(store: &Store, id: &str) -> SaleResult {
+    store
+        .save_demo_sale(sale_request(id, total(), total() + 1000))
+        .unwrap()
+}
+
+fn reverse(store: &Store, id: &str, sale_id: i64) -> Result<SaleResult, String> {
+    store.reverse_sale(&ReverseSaleRequest {
+        request_id: id.into(),
+        sale_id,
+        reason: "Retour".into(),
+    })
+}
+
+fn open(store: &Store, id: &str, opening: i64) -> Shift {
+    store
+        .open_shift(&OpenShiftRequest {
+            request_id: id.into(),
+            opening_cents: opening,
+        })
+        .unwrap()
+}
+
+fn movement(id: &str, kind: CashMovementKind, amount: i64) -> CashMovementRequest {
+    CashMovementRequest {
+        shift_id: 1,
+        request_id: id.into(),
+        kind,
+        amount_cents: amount,
+        reason: "Wechselgeld".into(),
+    }
+}
+
+fn close(id: &str, shift_id: i64, counted: i64) -> CloseShiftRequest {
+    CloseShiftRequest {
+        request_id: id.into(),
+        shift_id,
+        counted_cents: counted,
+        note: String::new(),
+    }
+}
+
+fn generation(db: &TempDb) -> i64 {
+    db.count("SELECT generation FROM ledger_generation")
+}
+
+/// Verschiebt Belege und Journalzeilen (nur im Test, unter Umgehung der
+/// Unveränderlichkeit) um `days` Tage in die Vergangenheit.
+fn backdate(db: &TempDb, where_sales: &str, days: i64) {
+    db.exec(&format!(
+        "DROP TRIGGER journal_entries_no_update; \
+         UPDATE sales SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '-{days} days') WHERE {where_sales}; \
+         UPDATE journal_entries SET created_at = strftime('%Y-%m-%dT%H:%M:%fZ', created_at, '-{days} days') \
+         WHERE sale_id IN (SELECT id FROM sales WHERE {where_sales}) AND kind IN ('sale', 'reversal'); \
+         CREATE TRIGGER journal_entries_no_update BEFORE UPDATE ON journal_entries \
+         BEGIN SELECT RAISE(ABORT, 'Das Buchungsjournal ist unveränderlich.'); END;"
+    ));
+}
+
+fn now_bounds(db: &TempDb) -> (String, String) {
+    let conn = Connection::open(&db.path).unwrap();
+    conn.query_row(
+        "SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '-1 hour'), \
+         strftime('%Y-%m-%dT%H:%M:%fZ', 'now', '+1 hour')",
+        [],
+        |r| Ok((r.get(0)?, r.get(1)?)),
+    )
+    .unwrap()
+}
+
+#[test]
+fn legacy_sales_reversals_and_refunds_are_journaled_exactly_once() {
+    let db = TempDb::new("legacy");
+    let (sale_id, reversal_id) = {
+        let store = Store::open(&db.path).unwrap();
+        cash_sale(&store, "alt-bar");
+        let card = store
+            .save_demo_sale(sale_request("alt-split", 500, 2000))
+            .unwrap();
+        let reversal = reverse(&store, "alt-storno", card.sale_id).unwrap();
+        store.confirm_card_refund(reversal.sale_id).unwrap();
+        (card.sale_id, reversal.sale_id)
+    };
+    // Stand vor Phase 4: ohne Journal und Schichten.
+    db.exec(
+        "DROP TABLE journal_entries; DROP TABLE cash_movements; DROP TABLE shifts; \
+         PRAGMA user_version = 6;",
+    );
+    let journal = || {
+        Connection::open(&db.path)
+            .unwrap()
+            .prepare("SELECT kind, sale_id, amount_cents, cash_cents, legacy, shift_id FROM journal_entries ORDER BY id")
+            .unwrap()
+            .query_map([], |r| {
+                Ok((
+                    r.get::<_, String>(0)?,
+                    r.get::<_, i64>(1)?,
+                    r.get::<_, i64>(2)?,
+                    r.get::<_, i64>(3)?,
+                    r.get::<_, i64>(4)?,
+                    r.get::<_, Option<i64>>(5)?,
+                ))
+            })
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap()
+    };
+    let expected = vec![
+        ("sale".to_string(), 1, total(), total(), 1, None),
+        ("sale".to_string(), sale_id, total(), 500, 1, None),
+        ("reversal".to_string(), reversal_id, -total(), -500, 1, None),
+        (
+            "card_refund".to_string(),
+            reversal_id,
+            500 - total(),
+            0,
+            1,
+            None,
+        ),
+    ];
+    for _ in 0..2 {
+        drop(Store::open(&db.path).unwrap());
+        assert_eq!(journal(), expected);
+    }
+    // Erneuter Migrationslauf auf bestehendem Journal dupliziert nichts.
+    db.exec("PRAGMA user_version = 6;");
+    let store = Store::open(&db.path).unwrap();
+    assert_eq!(journal(), expected);
+    assert_eq!(db.count("PRAGMA user_version"), SCHEMA_VERSION);
+
+    // Bericht: Kartenbestätigung erzeugt keinen zweiten Umsatz.
+    let (from, to) = now_bounds(&db);
+    let report = store.daily_report(&from, &to).unwrap();
+    assert_eq!(report.sales.count, 2);
+    assert_eq!(report.reversals.count, 1);
+    assert_eq!(report.total.gross_cents, total());
+    assert_eq!(report.card_refunds_confirmed_cents, total() - 500);
+    assert_eq!(report.open_card_refund_cents, 0);
+    assert_eq!(
+        report.journal.iter().map(|e| e.revenue_cents).sum::<i64>(),
+        report.total.gross_cents
+    );
+}
+
+#[test]
+fn phase_one_sales_are_journaled_on_migration() {
+    let db = TempDb::new("phase1");
+    db.exec(MIGRATION_0001);
+    db.exec(&format!(
+        "INSERT INTO sales (request_id, created_at, is_demo_bar_sale, total_cents) \
+         VALUES ('p1', '2026-01-01 10:00:00', 1, {p}); \
+         INSERT INTO sale_lines (sale_id, line_index, product_id, name, unit_price_cents, quantity, line_total_cents) \
+         VALUES (1, 0, 'bosna', 'Bosna', {p}, 1, {p});",
+        p = price("bosna")
+    ));
+    let store = Store::open(&db.path).unwrap();
+    assert_eq!(
+        db.count("SELECT COUNT(*) FROM journal_entries WHERE kind='sale' AND legacy=1 AND sale_id=1 AND created_at='2026-01-01T10:00:00.000Z'"),
+        1
+    );
+    let report = store
+        .daily_report("2025-12-31T23:00:00.000Z", "2026-01-01T23:00:00Z")
+        .unwrap();
+    assert_eq!(report.sales.gross_cents, price("bosna"));
+    assert_eq!(report.payments[0].total_cents, price("bosna"));
+    // Ohne Journalzeile wird die Datei nicht geöffnet.
+    drop(store);
+    db.exec("DROP TRIGGER journal_entries_no_delete; DELETE FROM journal_entries;");
+    assert_eq!(
+        Store::open(&db.path).err().unwrap(),
+        "Das Buchungsjournal ist unvollständig."
+    );
+}
+
+#[test]
+fn shift_lifecycle_reconciles_split_sales_movements_and_difference() {
+    let db = TempDb::new("shift");
+    let mut store = Store::open(&db.path).unwrap();
+    store.require_shifts();
+    assert_eq!(store.current_shift().unwrap(), None);
+    assert_eq!(
+        store
+            .cash_movement(&movement("m0", CashMovementKind::Deposit, 100))
+            .unwrap_err(),
+        NO_OPEN_SHIFT
+    );
+
+    let g0 = generation(&db);
+    let shift = open(&store, "s1", 10_000);
+    assert_eq!(generation(&db), g0 + 1);
+    // Wiederholung: gleiche Schicht, kein neuer Datenstand.
+    assert_eq!(open(&store, "s1", 10_000), shift);
+    assert_eq!(generation(&db), g0 + 1);
+    assert!(store
+        .open_shift(&OpenShiftRequest {
+            request_id: "s1".into(),
+            opening_cents: 1
+        })
+        .is_err());
+    assert_eq!(
+        store
+            .open_shift(&OpenShiftRequest {
+                request_id: "s-zweite".into(),
+                opening_cents: 0
+            })
+            .unwrap_err(),
+        "Es ist bereits eine Schicht offen."
+    );
+
+    // Splitzahlung: nur der Baranteil zählt, nie das gegebene Bargeld.
+    store
+        .save_demo_sale(sale_request("split", 300, 5000))
+        .unwrap();
+    cash_sale(&store, "bar");
+    let card_only = store.save_demo_sale(sale_request("karte", 0, 0)).unwrap();
+    store
+        .cash_movement(&movement("ein", CashMovementKind::Deposit, 2_000))
+        .unwrap();
+    let after = store
+        .cash_movement(&movement("aus", CashMovementKind::Withdrawal, 500))
+        .unwrap();
+    // Wiederholte Bewegung bucht nicht doppelt; abweichende wird abgelehnt.
+    assert_eq!(
+        store
+            .cash_movement(&movement("aus", CashMovementKind::Withdrawal, 500))
+            .unwrap(),
+        after
+    );
+    assert!(store
+        .cash_movement(&movement("aus", CashMovementKind::Withdrawal, 600))
+        .is_err());
+    assert!(store
+        .cash_movement(&movement("bar", CashMovementKind::Deposit, 1))
+        .is_err());
+    let mut empty_reason = movement("leer", CashMovementKind::Deposit, 1);
+    empty_reason.reason = " \u{200B} ".into();
+    assert!(store.cash_movement(&empty_reason).is_err());
+    assert!(store
+        .cash_movement(&movement(
+            "zu-viel",
+            CashMovementKind::Withdrawal,
+            1_000_000
+        ))
+        .is_err());
+
+    // Kartenstorno: kein Bargeld, offene Erstattung wird ausgewiesen.
+    let reversal = reverse(&store, "k-storno", card_only.sale_id).unwrap();
+    let current = store.current_shift().unwrap().unwrap();
+    assert_eq!(current.cash_sales_cents, 300 + total());
+    assert_eq!(current.cash_refunds_cents, 0);
+    assert_eq!(current.deposits_cents, 2_000);
+    assert_eq!(current.withdrawals_cents, 500);
+    assert_eq!(current.open_card_refund_count, 1);
+    assert_eq!(current.open_card_refund_cents, total());
+    assert_eq!(current.sale_count, 3);
+    assert_eq!(current.reversal_count, 1);
+    let expected = 10_000 + 2_000 - 500 + 300 + total();
+    assert_eq!(current.expected_cents, expected);
+    assert_eq!(current.movements.len(), 2);
+    store.confirm_card_refund(reversal.sale_id).unwrap();
+    let current = store.current_shift().unwrap().unwrap();
+    assert_eq!(current.open_card_refund_count, 0);
+    assert_eq!(current.expected_cents, expected);
+
+    // Abschluss mit Fehlbetrag; Wiederholung liefert dasselbe Ergebnis.
+    assert!(store.close_shift(&close("c1", 99, expected)).is_err());
+    let closed = store
+        .close_shift(&close("c1", shift.shift_id, expected - 150))
+        .unwrap();
+    assert!(!closed.is_open);
+    assert_eq!(closed.expected_cents, expected);
+    assert_eq!(closed.counted_cents, Some(expected - 150));
+    assert_eq!(closed.difference_cents, Some(-150));
+    let g = generation(&db);
+    assert_eq!(
+        store
+            .close_shift(&close("c1", shift.shift_id, expected - 150))
+            .unwrap(),
+        closed
+    );
+    assert_eq!(generation(&db), g);
+    assert!(store
+        .close_shift(&close("c1", shift.shift_id, expected))
+        .is_err());
+    assert_eq!(
+        store
+            .close_shift(&close("c2", shift.shift_id, expected))
+            .unwrap_err(),
+        "Diese Schicht ist bereits abgeschlossen."
+    );
+    assert_eq!(store.current_shift().unwrap(), None);
+
+    // Ohne offene Schicht: kein Storno und keine Bewegung.
+    assert_eq!(reverse(&store, "spät", 1).unwrap_err(), NO_OPEN_SHIFT);
+    assert!(store
+        .cash_movement(&movement("spät-m", CashMovementKind::Deposit, 1))
+        .is_err());
+
+    // Abgeschlossene Schicht und Journal sind unveränderlich.
+    let conn = Connection::open(&db.path).unwrap();
+    assert!(conn
+        .execute("UPDATE shifts SET counted_cents = 0 WHERE id = 1", [])
+        .is_err());
+    assert!(conn
+        .execute("UPDATE journal_entries SET amount_cents = 1", [])
+        .is_err());
+    assert!(conn.execute("DELETE FROM cash_movements", []).is_err());
+
+    // Neustart: Schicht und Abgleich bleiben erhalten.
+    drop(store);
+    let store = Store::open(&db.path).unwrap();
+    let page = store.list_shifts(None).unwrap();
+    assert!(!page.has_more);
+    assert_eq!(page.shifts, vec![closed]);
+}
+
+#[test]
+fn next_day_reversal_belongs_to_the_later_shift_and_day() {
+    let db = TempDb::new("folgetag");
+    let mut store = Store::open(&db.path).unwrap();
+    store.require_shifts();
+    let first = open(&store, "tag1", 5_000);
+    let sale = cash_sale(&store, "gestern");
+    let split = store
+        .save_demo_sale(sale_request("gestern-split", 400, 400))
+        .unwrap();
+    let closed = store
+        .close_shift(&close("tag1-ende", first.shift_id, 5_000 + total() + 400))
+        .unwrap();
+    assert_eq!(closed.difference_cents, Some(0));
+    drop(store);
+    backdate(&db, "id IN (1, 2)", 1);
+
+    let mut store = Store::open(&db.path).unwrap();
+    store.require_shifts();
+    let second = open(&store, "tag2", 3_000);
+    let reversal = reverse(&store, "storno-heute", sale.sale_id).unwrap();
+    let split_reversal = reverse(&store, "storno-split", split.sale_id).unwrap();
+    cash_sale(&store, "heute");
+    let current = store.current_shift().unwrap().unwrap();
+    assert_eq!(current.cash_refunds_cents, -(total() + 400));
+    assert_eq!(current.cash_sales_cents, total());
+    assert_eq!(current.expected_cents, 3_000 - 400);
+    let closed2 = store
+        .close_shift(&close("tag2-ende", second.shift_id, 2_700))
+        .unwrap();
+    assert_eq!(closed2.difference_cents, Some(100));
+    // Erste Schicht bleibt unverändert.
+    let shifts = store.list_shifts(None).unwrap().shifts;
+    assert_eq!(shifts.len(), 2);
+    assert_eq!(shifts[0].shift_id, second.shift_id);
+    assert_eq!(shifts[1], closed);
+
+    // Bericht heute: nur Stornos und der neue Verkauf, Originale von gestern nicht.
+    let (from, to) = now_bounds(&db);
+    let report = store.daily_report(&from, &to).unwrap();
+    assert_eq!(report.sales.count, 1);
+    assert_eq!(report.sales.gross_cents, total());
+    assert_eq!(report.reversals.count, 2);
+    assert_eq!(report.reversals.gross_cents, -2 * total());
+    assert_eq!(report.total.gross_cents, -total());
+    assert_eq!(
+        report.total.net_cents + report.total.vat_cents,
+        report.total.gross_cents
+    );
+    let cash = report
+        .payments
+        .iter()
+        .find(|p| p.method == PaymentMethod::Cash)
+        .unwrap();
+    assert_eq!(
+        (cash.sales_cents, cash.reversals_cents, cash.total_cents),
+        (total(), -(total() + 400), -400)
+    );
+    let card = report
+        .payments
+        .iter()
+        .find(|p| p.method == PaymentMethod::Card)
+        .unwrap();
+    assert_eq!(card.reversals_cents, -(total() - 400));
+    assert_eq!(report.open_card_refund_cents, total() - 400);
+    let vat_gross: i64 = report.vat.iter().map(|v| v.total.gross_cents).sum();
+    assert_eq!(vat_gross, report.total.gross_cents);
+    let reversal_vat: i64 = report.vat.iter().map(|v| v.reversals.vat_cents).sum();
+    assert_eq!(reversal_vat, report.reversals.vat_cents);
+    let ids: Vec<i64> = report.receipts.iter().map(|r| r.sale_id).collect();
+    assert_eq!(ids, vec![reversal.sale_id, split_reversal.sale_id, 5]);
+    assert!(report
+        .receipts
+        .iter()
+        .all(|r| r.shift_id == Some(second.shift_id)));
+    // Journal: chronologisch mit eindeutigen IDs, Summen stimmen überein.
+    let kinds: Vec<JournalKind> = report.journal.iter().map(|e| e.kind).collect();
+    assert_eq!(
+        kinds,
+        vec![
+            JournalKind::ShiftOpen,
+            JournalKind::ShiftClose,
+            JournalKind::ShiftOpen,
+            JournalKind::Reversal,
+            JournalKind::Reversal,
+            JournalKind::Sale,
+            JournalKind::ShiftClose
+        ]
+    );
+    assert!(report
+        .journal
+        .windows(2)
+        .all(|w| w[0].entry_id < w[1].entry_id));
+    assert_eq!(
+        report.journal.iter().map(|e| e.revenue_cents).sum::<i64>(),
+        report.total.gross_cents
+    );
+    assert_eq!(
+        report.journal.iter().map(|e| e.cash_cents).sum::<i64>(),
+        report.cash_flow_cents
+    );
+
+    // Bericht gestern enthält die Originale.
+    let yesterday = store
+        .daily_report(
+            &format_utc(parse_instant_ms(&from) - 86_400_000),
+            &format_utc(parse_instant_ms(&to) - 86_400_000),
+        )
+        .unwrap();
+    assert_eq!(yesterday.sales.count, 2);
+    assert_eq!(yesterday.reversals.count, 0);
+    assert_eq!(yesterday.total.gross_cents, 2 * total());
+
+    assert!(store.daily_report(&to, &from).is_err());
+    assert!(store.daily_report("gestern", &to).is_err());
+}
+
+fn parse_instant_ms(value: &str) -> i64 {
+    let day = parse_date(&value[..10]).unwrap();
+    let h: i64 = value[11..13].parse().unwrap();
+    let m: i64 = value[14..16].parse().unwrap();
+    let s: i64 = value[17..19].parse().unwrap();
+    let ms: i64 = value[20..23].parse().unwrap();
+    day * 86_400_000 + ((h * 60 + m) * 60 + s) * 1000 + ms
+}
+
+#[test]
+fn search_finds_numbers_and_dates_beyond_the_first_page() {
+    let db = TempDb::new("suche");
+    let mut store = Store::open(&db.path).unwrap();
+    store.require_shifts();
+    open(&store, "s", 0);
+    for i in 0..40 {
+        cash_sale(&store, &format!("v{i}"));
+    }
+    let reversal = reverse(&store, "r1", 2).unwrap();
+    // Verkäufe 1–5 liegen auf dem Vortag (Wien), Storno von 2 heute.
+    drop(store);
+    backdate(&db, "id <= 5", 1);
+    let store = Store::open(&db.path).unwrap();
+
+    assert!(store.list_sales_page(None).unwrap().has_more);
+    // Originalnummer außerhalb der ersten Seite.
+    let found = store
+        .search_sales(&SalesQuery {
+            number: Some("#3".into()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(found.sales.len(), 1);
+    assert_eq!(found.sales[0].sale_id, 3);
+    assert!(!found.has_more);
+    // Stornonummer findet das Original mit Verknüpfung.
+    let found = store
+        .search_sales(&SalesQuery {
+            number: Some(reversal.sale_id.to_string()),
+            ..Default::default()
+        })
+        .unwrap();
+    assert_eq!(found.sales[0].sale_id, 2);
+    assert_eq!(found.sales[0].reversed_by_sale_id, Some(reversal.sale_id));
+    assert!(store
+        .search_sales(&SalesQuery {
+            number: Some("abc".into()),
+            ..Default::default()
+        })
+        .is_err());
+    assert!(store
+        .search_sales(&SalesQuery {
+            number: Some("999".into()),
+            ..Default::default()
+        })
+        .unwrap()
+        .sales
+        .is_empty());
+
+    // Datum heute (Wien): 35 neue Verkäufe + Original 2 (heute storniert).
+    let conn = Connection::open(&db.path).unwrap();
+    let now: String = conn
+        .query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ', 'now')", [], |r| {
+            r.get(0)
+        })
+        .unwrap();
+    // Wiener Kalendertag von "jetzt" (MEZ oder MESZ).
+    let date = [1, 2]
+        .iter()
+        .map(|hours| -> String {
+            conn.query_row(&format!("SELECT date('now', '+{hours} hours')"), [], |r| {
+                r.get(0)
+            })
+            .unwrap()
+        })
+        .find(|date| {
+            let (from, to) = vienna_day_bounds(date).unwrap();
+            now >= from && now < to
+        })
+        .unwrap();
+    let mut query = SalesQuery {
+        date: Some(date),
+        ..Default::default()
+    };
+    let mut ids = Vec::new();
+    loop {
+        let page = store.search_sales(&query).unwrap();
+        ids.extend(page.sales.iter().map(|s| s.sale_id));
+        if !page.has_more {
+            break;
+        }
+        query.before_id = page.sales.last().map(|s| s.sale_id);
+    }
+    let mut expected: Vec<i64> = (6..=40).rev().collect();
+    expected.push(2);
+    assert_eq!(ids, expected);
+
+    // Beleg abrufen: Original und Storno vollständig.
+    let original = store.get_receipt(2).unwrap();
+    assert!(original.is_reversed && !original.is_reversal);
+    let storno = store.get_receipt(reversal.sale_id).unwrap();
+    assert!(storno.is_reversal);
+    assert_eq!(storno.reversal_of_sale_id, Some(2));
+    assert_eq!(storno.total_cents, -total());
+    assert!(!storno.vat_breakdown.is_empty() && !storno.lines.is_empty());
+    assert!(store.get_receipt(999).is_err());
+}
+
+#[test]
+fn vienna_day_bounds_follow_daylight_saving_time() {
+    assert_eq!(
+        vienna_day_bounds("2026-12-19").unwrap(),
+        (
+            "2026-12-18T23:00:00.000Z".into(),
+            "2026-12-19T23:00:00.000Z".into()
+        )
+    );
+    assert_eq!(
+        vienna_day_bounds("2026-07-01").unwrap(),
+        (
+            "2026-06-30T22:00:00.000Z".into(),
+            "2026-07-01T22:00:00.000Z".into()
+        )
+    );
+    // Umstellungstage 2026: 29. März (23 h) und 25. Oktober (25 h).
+    assert_eq!(
+        vienna_day_bounds("2026-03-29").unwrap(),
+        (
+            "2026-03-28T23:00:00.000Z".into(),
+            "2026-03-29T22:00:00.000Z".into()
+        )
+    );
+    assert_eq!(
+        vienna_day_bounds("2026-10-25").unwrap(),
+        (
+            "2026-10-24T22:00:00.000Z".into(),
+            "2026-10-25T23:00:00.000Z".into()
+        )
+    );
+    assert!(vienna_day_bounds("2026-02-30").is_err());
+    assert!(vienna_day_bounds("19.12.2026").is_err());
+    assert_eq!(
+        normalize_instant("2026-12-18T23:00:00Z").unwrap(),
+        "2026-12-18T23:00:00.000Z"
+    );
+    assert_eq!(
+        normalize_instant("2026-12-18T23:00:00.5Z").unwrap(),
+        "2026-12-18T23:00:00.500Z"
+    );
+    assert!(normalize_instant("2026-12-18T24:00:00Z").is_err());
+}
+
+#[test]
+fn dto_serializes_in_camel_case() {
+    let json = serde_json::to_value(JournalEntry {
+        entry_id: 1,
+        created_at: "t".into(),
+        kind: JournalKind::CardRefund,
+        shift_id: None,
+        sale_id: Some(2),
+        movement_id: None,
+        amount_cents: -5,
+        cash_cents: 0,
+        revenue_cents: 0,
+        legacy: false,
+    })
+    .unwrap();
+    assert_eq!(json["kind"], "card_refund");
+    assert_eq!(json["entryId"], 1);
+    assert_eq!(json["revenueCents"], 0);
+    let request: CashMovementRequest = serde_json::from_str(
+        r#"{"requestId":"a","shiftId":1,"kind":"withdrawal","amountCents":5,"reason":"x"}"#,
+    )
+    .unwrap();
+    assert_eq!(request.kind, CashMovementKind::Withdrawal);
+    let query: SalesQuery = serde_json::from_str(r#"{"beforeId":3}"#).unwrap();
+    assert_eq!(query.before_id, Some(3));
+}
+
+#[test]
+fn receipt_header_is_stable_across_edits_and_restarts() {
+    let db = TempDb::new("headers");
+    let store = Store::open(&db.path).unwrap();
+    let mut profile = store.business().unwrap();
+    profile.name = "Stand West".into();
+    store.save_business(&profile).unwrap();
+    open(&store, "open", 0);
+    let first = cash_sale(&store, "one");
+    profile.name = "Stand Süd".into();
+    store.save_business(&profile).unwrap();
+    let second = cash_sale(&store, "two");
+    let mut wrong = movement("wrong", CashMovementKind::Deposit, 10);
+    wrong.shift_id = 2;
+    assert!(store.cash_movement(&wrong).is_err());
+    assert!(store
+        .save_demo_sale(sale_request("open", 100, 100))
+        .is_err());
+    drop(store);
+    let store = Store::open(&db.path).unwrap();
+    assert_eq!(
+        store.get_receipt(first.sale_id).unwrap().business.name,
+        "Stand West"
+    );
+    assert_eq!(store.get_receipt(second.sale_id).unwrap().business, profile);
+}

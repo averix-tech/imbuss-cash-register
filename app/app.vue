@@ -1,10 +1,14 @@
 <script setup lang="ts">
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import type { Checkout, SaleRequest, SaleResult } from './domain/register'
+import { operations } from './components/operations/desktop'
 import RegisterScreen from './components/RegisterScreen.vue'
 import type { RegisterStorage } from './components/register/types'
 
 const storage: RegisterStorage | undefined = isTauri() ? {
+  operations,
+  getReceipt: saleId => invoke('get_receipt', { saleId }),
+  searchSales: (query, beforeId) => invoke('search_sales', { query: { ...query, beforeId } }),
   maintainBackup: () => invoke('maintain_backup'),
   getCatalog: () => invoke('get_catalog'),
   saveCatalog: catalog => invoke('save_catalog', { catalog }),

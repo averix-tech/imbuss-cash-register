@@ -1,0 +1,78 @@
+import { invoke } from '@tauri-apps/api/core'
+import type { DailyReport, OperationsStorage, Shift } from './types'
+
+type StoredShift = Omit<Shift, 'status' | 'totals'> & {
+  isOpen: boolean
+  expectedCents: number
+  depositsCents: number
+  withdrawalsCents: number
+  cashSalesCents: number
+  cashRefundsCents: number
+}
+
+function shift(row: StoredShift): Shift {
+  return {
+    ...row,
+    status: row.isOpen ? 'open' : 'closed',
+    totals: {
+      openingCents: row.openingCents,
+      depositCents: row.depositsCents,
+      withdrawalCents: row.withdrawalsCents,
+      cashSalesCents: row.cashSalesCents,
+      cashRefundCents: -row.cashRefundsCents,
+      expectedCents: row.expectedCents,
+    },
+  }
+}
+
+type Gross = { count: number, grossCents: number }
+type StoredReport = Pick<DailyReport, 'journal' | 'receipts' | 'vat' | 'openCardRefundCents'> & {
+  sales: Gross
+  reversals: Gross
+  total: Gross
+  payments: (Omit<DailyReport['payments'][number], 'reversalCents'> & { reversalsCents: number })[]
+  cashMovements: DailyReport['movements']
+  shifts: StoredShift[]
+}
+
+function book(command: string, request: object) {
+  return invoke<StoredShift>(command, { request }).then(shift)
+}
+
+export const operations: OperationsStorage = {
+  async getShift() {
+    const current = await invoke<StoredShift | null>('get_shift')
+    return current && shift(current)
+  },
+  async listShifts() {
+    const result: Shift[] = []
+    for (;;) {
+      const page = await invoke<{ shifts: StoredShift[], hasMore: boolean }>('list_shifts', {
+        beforeId: result.at(-1)?.shiftId,
+      })
+      result.push(...page.shifts.map(shift))
+      if (!page.hasMore) return result
+    }
+  },
+  openShift: (requestId, openingCents) => book('open_shift', { requestId, openingCents }),
+  cashMovement: (requestId, shiftId, kind, amountCents, reason) =>
+    book('cash_movement', { requestId, shiftId, kind, amountCents, reason }),
+  closeShift: (requestId, shiftId, countedCents) => book('close_shift', { requestId, shiftId, countedCents }),
+  async dailyReport(date) {
+    const row = await invoke<StoredReport>('daily_report', { date })
+    return {
+      ...row,
+      date,
+      generatedAt: new Date().toISOString(),
+      sales: { count: row.sales.count, amountCents: row.sales.grossCents },
+      reversals: { count: row.reversals.count, amountCents: row.reversals.grossCents },
+      netCents: row.total.grossCents,
+      payments: row.payments.map(p => ({ ...p, reversalCents: p.reversalsCents })),
+      movements: row.cashMovements,
+      shifts: row.shifts.map(shift),
+    }
+  },
+  exportCsv: (filename, content) => invoke('export_csv', { filename, content }),
+  business: () => invoke('business'),
+  saveBusiness: business => invoke('save_business', { business }),
+}

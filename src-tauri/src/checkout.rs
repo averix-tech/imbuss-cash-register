@@ -25,8 +25,10 @@
 use crate::catalog;
 use crate::catalog::Catalog;
 use crate::store::{
-    ensure_known_schema, open_database, parse_journal_request, ParkedOrder, PaymentMethod,
-    ReverseSaleRequest, SaleRequest, SaleResult, SalesPage, Store, NEWER_SCHEMA, SCHEMA_VERSION,
+    check_journal_complete, ensure_known_schema, open_database, parse_journal_request,
+    CashMovementRequest, CloseShiftRequest, DailyReport, OpenShiftRequest, ParkedOrder,
+    PaymentMethod, ReverseSaleRequest, SaleRecord, SaleRequest, SaleResult, SalesPage, SalesQuery,
+    Shift, ShiftsPage, Store, NEWER_SCHEMA, NO_OPEN_SHIFT, SCHEMA_VERSION,
 };
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
@@ -42,6 +44,7 @@ const UNKNOWN: &str =
     "Buchungsstatus ungeklärt. Prüfen Sie den Speicher und gleichen Sie den Verkauf erneut ab.";
 const LOCKED: &str = "Die Datenbank ist gesperrt. Schließen Sie andere Zugriffe und prüfen Sie den Buchungsstatus erneut.";
 const PAIR: &str = "Verkaufsdaten und Zahlungsjournal fehlen oder gehören nicht zusammen. Bitte beide Dateien aus derselben Sicherung wiederherstellen.";
+const OPEN_PAYMENT: &str = "Eine Zahlung ist noch offen. Bitte zuerst abschließen oder freigeben, dann die Schicht schließen.";
 const LEGACY: &str = "Der vorhandene Altbestand ist nicht eindeutig: Das Zahlungsjournal passt nicht zur letzten Buchung der Verkaufsdatei. Bitte beide Dateien aus derselben Sicherung wiederherstellen oder den Bestand vor der Weiterarbeit abgleichen lassen. Es wurde nichts gebucht.";
 
 /// Tabellen des Journals. Zeilen entstehen erst durch die jeweiligen Abläufe.
@@ -263,6 +266,92 @@ impl Register {
             session.ledger_change(|store| store.reverse_sale(&request).map_err(financial_error))
         })
     }
+
+    pub fn business(&self, dir: &Path) -> Result<crate::store::ReceiptBusiness, String> {
+        self.with_session(dir, false, |s| s.store.business())
+    }
+
+    pub fn save_business(
+        &self,
+        dir: &Path,
+        business: crate::store::ReceiptBusiness,
+    ) -> Result<(), String> {
+        self.with_session(dir, true, |s| {
+            s.ledger_change(|store| store.save_business(&business))
+        })
+    }
+
+    /// Aktuell offene Schicht mit Sollbestand, sonst `None`.
+    pub fn get_shift(&self, dir: &Path) -> Result<Option<Shift>, String> {
+        self.with_session(dir, false, |session| {
+            session.check_pair()?;
+            session.store.current_shift().map_err(financial_error)
+        })
+    }
+
+    /// Abgeschlossene Schichten, neueste zuerst.
+    pub fn list_shifts(&self, dir: &Path, before_id: Option<i64>) -> Result<ShiftsPage, String> {
+        self.with_session(dir, false, |session| {
+            session.check_pair()?;
+            session
+                .store
+                .list_shifts(before_id)
+                .map_err(financial_error)
+        })
+    }
+
+    /// Eröffnet die Schicht. Eine offene Zahlung aus der Zeit vor der
+    /// Schichtführung bleibt abschließbar und zählt dann zu dieser Schicht.
+    pub fn open_shift(&self, dir: &Path, request: OpenShiftRequest) -> Result<Shift, String> {
+        self.with_session(dir, false, |session| {
+            session.ledger_change(|store| store.open_shift(&request).map_err(financial_error))
+        })
+    }
+
+    /// Begründete Einlage oder Entnahme in der offenen Schicht.
+    pub fn cash_movement(&self, dir: &Path, request: CashMovementRequest) -> Result<Shift, String> {
+        self.with_session(dir, false, |session| {
+            session.ledger_change(|store| store.cash_movement(&request).map_err(financial_error))
+        })
+    }
+
+    /// Schließt die Schicht. Solange eine Zahlung reserviert oder ihr
+    /// Buchungsstatus ungeklärt ist, bleibt die Schicht offen.
+    pub fn close_shift(&self, dir: &Path, request: CloseShiftRequest) -> Result<Shift, String> {
+        self.with_session(dir, false, |session| {
+            if session.current()?.is_some_and(|c| c.result.is_none()) {
+                return Err(OPEN_PAYMENT.into());
+            }
+            session.ledger_change(|store| store.close_shift(&request).map_err(financial_error))
+        })
+    }
+
+    /// Tagesbericht für das UTC-Intervall `[from, to)`.
+    pub fn daily_report(&self, dir: &Path, from: &str, to: &str) -> Result<DailyReport, String> {
+        self.with_session(dir, false, |session| {
+            session.check_pair()?;
+            session
+                .store
+                .daily_report(from, to)
+                .map_err(financial_error)
+        })
+    }
+
+    /// Vollständiger geprüfter Beleg, auch für Stornos.
+    pub fn get_receipt(&self, dir: &Path, sale_id: i64) -> Result<SaleRecord, String> {
+        self.with_session(dir, false, |session| {
+            session.check_pair()?;
+            session.store.get_receipt(sale_id).map_err(financial_error)
+        })
+    }
+
+    /// Belegsuche nach Original-/Stornonummer und Wiener Datum.
+    pub fn search_sales(&self, dir: &Path, query: SalesQuery) -> Result<SalesPage, String> {
+        self.with_session(dir, false, |session| {
+            session.check_pair()?;
+            session.store.search_sales(&query).map_err(financial_error)
+        })
+    }
 }
 
 fn storage_error(message: String) -> String {
@@ -456,6 +545,7 @@ pub fn verify_backup(dir: &Path) -> Result<i64, String> {
     if ensure_known_schema(&ledger)? != SCHEMA_VERSION {
         return Err(INVALID.into());
     }
+    check_journal_complete(&ledger).map_err(|_| INVALID)?;
     let token = |conn: &Connection| -> Result<String, String> {
         conn.query_row("SELECT token FROM register_pair WHERE slot=1", [], |r| {
             r.get(0)
@@ -539,13 +629,14 @@ impl Session {
             return Err(PAIR.into());
         }
         // Store::open prüft die Schemaversion vor jedem Schreibzugriff.
-        let store = Store::open(&sales_path).map_err(|e| {
+        let mut store = Store::open(&sales_path).map_err(|e| {
             if e == NEWER_SCHEMA {
                 e
             } else {
                 UNAVAILABLE.to_string()
             }
         })?;
+        store.require_shifts();
         let ledger_data = store.has_records().map_err(|_| UNAVAILABLE)?;
         // Buchungen ohne zugehöriges Journal: kein leeres Journal anlegen.
         if ledger_data && (!journal_exists || empty(&journal_path)) {
@@ -956,6 +1047,10 @@ impl Session {
         if self.store.status(&planned(&request))?.is_some() {
             return Err(UNKNOWN.into());
         }
+        // Neue Zahlungen nur in offener Schicht; bestehende bleiben abschließbar.
+        if !self.store.has_open_shift().map_err(storage_error)? {
+            return Err(NO_OPEN_SHIFT.into());
+        }
         let json = serde_json::to_string(&request).map_err(|_| UNKNOWN)?;
         let tx = self.journal.unchecked_transaction().map_err(|_| UNKNOWN)?;
         let inserted=tx.execute("INSERT INTO main.reservation(slot,request) SELECT 1,?1 WHERE NOT EXISTS(SELECT 1 FROM released WHERE request_id=?2)",rusqlite::params![json,request.request_id]).map_err(|_|UNKNOWN)?;
@@ -1249,7 +1344,23 @@ mod tests {
         }
     }
 
+    /// Öffnet bei Bedarf eine Schicht (Voraussetzung für neue Zahlungen).
+    fn ensure_shift(register: &Register, path: &Path) {
+        if let Ok(None) = register.get_shift(path) {
+            register
+                .open_shift(
+                    path,
+                    OpenShiftRequest {
+                        request_id: "test-schicht".into(),
+                        opening_cents: 0,
+                    },
+                )
+                .unwrap();
+        }
+    }
+
     fn reserve_cash(register: &Register, path: &Path, id: &str, previous: Option<String>) {
+        ensure_shift(register, path);
         let mut req = bosna(id);
         req.payments[0].confirmed = false;
         register.reserve(path, req, previous).unwrap();
@@ -1510,6 +1621,7 @@ mod tests {
         let mut req = bosna("card");
         req.payments[0].method = PaymentMethod::Card;
         req.payments[0].confirmed = false;
+        ensure_shift(&register, &dir.0);
         register.reserve(&dir.0, req.clone(), None).unwrap();
         assert!(register.reserve(&dir.0, bosna("another"), None).is_err());
         assert!(register.discard(&dir.0, "other").is_err());
@@ -1841,8 +1953,10 @@ mod tests {
         );
         let register = Register::default();
         register.recover(&dir.0).unwrap();
+        // Schichtbeginn und Reservierung sind je ein vollständiger Wechsel.
+        ensure_shift(&register, &dir.0);
         reserve_cash(&register, &dir.0, "x", None);
-        assert_eq!(generations(&dir.0), (start + 3, None, start + 3));
+        assert_eq!(generations(&dir.0), (start + 4, None, start + 4));
     }
 
     /// Befunde f-mxu9y01ckayz und f-mxuq19mnv6n9: Abbruch direkt nach dem
@@ -1961,12 +2075,47 @@ mod tests {
             ),
             (
                 "reservieren",
-                |_, _| {},
+                |r, d| ensure_shift(r, d),
                 |r, d| reserve_cash(r, d, "neu", None),
+            ),
+            ("schichtbeginn", |_, _| {}, |r, d| ensure_shift(r, d)),
+            (
+                "einlage",
+                |r, d| ensure_shift(r, d),
+                |r, d| {
+                    r.cash_movement(
+                        d,
+                        CashMovementRequest {
+                            shift_id: 1,
+                            request_id: "einlage".into(),
+                            kind: crate::store::CashMovementKind::Deposit,
+                            amount_cents: 5000,
+                            reason: "Wechselgeld".into(),
+                        },
+                    )
+                    .unwrap();
+                },
+            ),
+            (
+                "schichtabschluss",
+                |r, d| ensure_shift(r, d),
+                |r, d| {
+                    r.close_shift(
+                        d,
+                        CloseShiftRequest {
+                            request_id: "abschluss".into(),
+                            shift_id: 1,
+                            counted_cents: 0,
+                            note: String::new(),
+                        },
+                    )
+                    .unwrap();
+                },
             ),
             (
                 "kartenbestaetigung",
                 |r, d| {
+                    ensure_shift(r, d);
                     r.reserve(d, card_request("karte"), None).unwrap();
                 },
                 |r, d| r.confirm_card(d, "karte").unwrap(),
@@ -2006,6 +2155,7 @@ mod tests {
             (
                 "erstattung",
                 |r, d| {
+                    ensure_shift(r, d);
                     r.reserve(d, card_request("k"), None).unwrap();
                     r.confirm_card(d, "k").unwrap();
                     r.save(planned(&card_request("k")), None).unwrap();
@@ -2342,6 +2492,112 @@ mod tests {
         }
     }
 
+    /// Eine vor der Schichtführung reservierte Zahlung bleibt nach der
+    /// Migration abschließbar; neue Zahlungen brauchen eine offene Schicht,
+    /// und eine offene Zahlung verhindert den Schichtabschluss.
+    #[test]
+    fn open_payment_survives_migration_and_shift_rules_apply() {
+        let dir = Directory::new();
+        let register = Register::default();
+        register.recover(&dir.0).unwrap();
+        reserve_cash(&register, &dir.0, "offen", None);
+        drop(register);
+        // Stand vor Phase 4 mit offener Reservierung.
+        sql(
+            &dir.0.join("demo.sqlite3"),
+            "DROP TABLE journal_entries; DROP TABLE cash_movements; DROP TABLE shifts; \
+             PRAGMA user_version = 6;",
+        );
+        let register = Register::default();
+        let open = register.recover(&dir.0).unwrap().unwrap();
+        assert!(open.reserved && open.request.request_id == "offen");
+        assert_eq!(register.get_shift(&dir.0).unwrap(), None);
+        let sale = register.save(bosna("offen"), None).unwrap();
+        assert_eq!(
+            count(
+                &dir.0.join("demo.sqlite3"),
+                "SELECT COUNT(*) FROM journal_entries WHERE kind='sale' AND shift_id IS NULL"
+            ),
+            1
+        );
+        let mut next = bosna("neu");
+        next.payments[0].confirmed = false;
+        assert_eq!(
+            register
+                .reserve(&dir.0, next.clone(), Some("offen".into()))
+                .unwrap_err(),
+            NO_OPEN_SHIFT
+        );
+        assert_eq!(
+            register
+                .reverse_sale(
+                    &dir.0,
+                    ReverseSaleRequest {
+                        request_id: "r".into(),
+                        sale_id: sale.sale_id,
+                        reason: "Retour".into(),
+                    },
+                )
+                .unwrap_err(),
+            NO_OPEN_SHIFT
+        );
+
+        let shift = register
+            .open_shift(
+                &dir.0,
+                OpenShiftRequest {
+                    request_id: "s1".into(),
+                    opening_cents: 1000,
+                },
+            )
+            .unwrap();
+        register
+            .reserve(&dir.0, next, Some("offen".into()))
+            .unwrap();
+        let closing = CloseShiftRequest {
+            request_id: "s1-ende".into(),
+            shift_id: shift.shift_id,
+            counted_cents: 1000,
+            note: String::new(),
+        };
+        assert_eq!(
+            register.close_shift(&dir.0, closing.clone()).unwrap_err(),
+            OPEN_PAYMENT
+        );
+        register.release(&dir.0, "neu").unwrap();
+        let closed = register.close_shift(&dir.0, closing.clone()).unwrap();
+        assert_eq!(closed.difference_cents, Some(0));
+        // Wiederholung nach Neustart liefert denselben Abschluss.
+        drop(register);
+        let register = Register::default();
+        register.recover(&dir.0).unwrap();
+        assert_eq!(register.close_shift(&dir.0, closing).unwrap(), closed);
+        assert_eq!(
+            register.list_shifts(&dir.0, None).unwrap().shifts,
+            vec![closed]
+        );
+        let receipt = register.get_receipt(&dir.0, sale.sale_id).unwrap();
+        assert_eq!(receipt.request_id, "offen");
+        let found = register
+            .search_sales(
+                &dir.0,
+                SalesQuery {
+                    number: Some(sale.sale_id.to_string()),
+                    ..Default::default()
+                },
+            )
+            .unwrap();
+        assert_eq!(found.sales.len(), 1);
+        let report = register
+            .daily_report(
+                &dir.0,
+                "2000-01-01T00:00:00.000Z",
+                "2999-01-01T00:00:00.000Z",
+            )
+            .unwrap();
+        assert_eq!(report.sales.gross_cents, sale.total_cents);
+    }
+
     #[test]
     fn foreign_sale_with_reserved_id_is_not_taken_as_confirmation() {
         let dir = Directory::new();
@@ -2350,6 +2606,7 @@ mod tests {
         let mut req = bosna("fremd");
         req.payments[0].method = PaymentMethod::Card;
         req.payments[0].confirmed = false;
+        ensure_shift(&register, &dir.0);
         register.reserve(&dir.0, req.clone(), None).unwrap();
         // Eine außerhalb des Zahlungsablaufs entstandene Buchung mit derselben ID.
         Store::open(&dir.0.join("demo.sqlite3"))

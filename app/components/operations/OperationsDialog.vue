@@ -1,0 +1,201 @@
+<script setup lang="ts">
+import { ArrowLeftRight, Building2, ClipboardList, Store, Wallet, X } from '@lucide/vue'
+import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
+import DailyReportPanel from './DailyReportPanel.vue'
+import MovementPanel from './MovementPanel.vue'
+import { ref as reference } from './operations'
+import ShiftPanel from './ShiftPanel.vue'
+import type { OperationsStorage, OperationsTab } from './types'
+import { errorText, useOperations } from './useOperations'
+
+const props = defineProps<{
+  storage: OperationsStorage
+  initialTab?: OperationsTab
+}>()
+
+const emit = defineEmits<{
+  close: []
+  changed: []
+  shiftState: [open: boolean]
+}>()
+
+const ops = useOperations(props.storage, () => emit('changed'))
+const { shift, busy, error, notice, report } = ops
+
+watch([shift, ops.shiftLoaded], ([current, loaded]) => {
+  if (loaded) emit('shiftState', !!current)
+})
+
+const TABS: Array<{ id: OperationsTab, label: string, icon: typeof Wallet }> = [
+  { id: 'shift', label: 'Schicht', icon: Wallet },
+  { id: 'movement', label: 'Kassenbewegung', icon: ArrowLeftRight },
+  { id: 'report', label: 'Tagesbericht', icon: ClipboardList },
+]
+
+if (props.storage.business && props.storage.saveBusiness) {
+  TABS.push({ id: 'business', label: 'Belegkopf', icon: Building2 })
+}
+
+const profile = ref({ name: '', address: '', registerId: '' })
+const loaded = ref(false)
+async function loadProfile() {
+  if (!props.storage.business || loaded.value) return
+  busy.value = true
+  try {
+    profile.value = await props.storage.business()
+    loaded.value = true
+  } catch (cause) {
+    error.value = errorText(cause, 'Belegkopf konnte nicht geladen werden.')
+  } finally {
+    busy.value = false
+  }
+}
+
+async function saveProfile() {
+  if (!props.storage.saveBusiness || busy.value || !loaded.value) return
+  busy.value = true
+  error.value = notice.value = ''
+  try {
+    await props.storage.saveBusiness(profile.value)
+    notice.value = 'Belegkopf für neue Belege gespeichert.'
+    emit('changed')
+  } catch (cause) {
+    error.value = errorText(cause, 'Belegkopf konnte nicht gespeichert werden.')
+  } finally {
+    busy.value = false
+  }
+}
+
+const dialog = ref<HTMLElement>()
+const tab = ref<OperationsTab>(props.initialTab ?? 'shift')
+const locked = computed(() => busy.value)
+
+function select(next: OperationsTab): void {
+  if (locked.value || tab.value === next) return
+  notice.value = ''
+  tab.value = next
+  if (next === 'business') void loadProfile()
+}
+
+function onTabKeydown(event: KeyboardEvent): void {
+  const index = TABS.findIndex(entry => entry.id === tab.value)
+  const offset = event.key === 'ArrowRight' ? 1 : event.key === 'ArrowLeft' ? -1 : 0
+  if (offset === 0) return
+  const next = (index + offset + TABS.length) % TABS.length
+  event.preventDefault()
+  select(TABS[next]!.id)
+  nextTick(() => dialog.value?.querySelector<HTMLElement>(`#ops-tab-${tab.value}`)?.focus())
+}
+
+function close(): void {
+  if (locked.value) return
+  emit('close')
+}
+
+function onKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape') return
+  event.stopPropagation()
+  close()
+}
+
+// Ein Bericht wird erst geladen, wenn der Bereich geöffnet wird.
+watch(tab, (next) => {
+  if (next === 'report') void ops.loadReport()
+  nextTick(() => dialog.value?.querySelector('.ops-body')?.scrollTo?.(0, 0))
+}, { immediate: true })
+
+// Nach Buchungen ist ein bereits geladener Bericht veraltet.
+watch(() => [shift.value, ops.lastClosed.value], () => {
+  if (report.value && tab.value !== 'report') report.value = null
+})
+
+onMounted(() => {
+  window.addEventListener('keydown', onKeydown)
+  void ops.init()
+  nextTick(() => dialog.value?.focus())
+})
+
+onUnmounted(() => {
+  window.removeEventListener('keydown', onKeydown)
+})
+</script>
+
+<template>
+  <div class="ops-backdrop">
+    <section
+      ref="dialog"
+      class="ops-dialog"
+      role="dialog"
+      aria-modal="true"
+      aria-labelledby="ops-title"
+      :aria-busy="busy"
+      tabindex="-1"
+    >
+      <header class="ops-head">
+        <div class="ops-title">
+          <Store :size="22" aria-hidden="true" />
+          <div>
+            <p class="eyebrow">Kassenbetrieb</p>
+            <h2 id="ops-title">Schicht &amp; Tagesabschluss</h2>
+          </div>
+        </div>
+        <p class="shift-state" :class="shift ? 'shift-state--open' : 'shift-state--closed'" aria-live="polite">
+          {{ shift ? `Schicht ${reference.shift(shift.shiftId)} offen` : 'Keine Schicht offen' }}
+        </p>
+        <button type="button" class="icon-button" :disabled="locked" aria-label="Dialog schließen" @click="close">
+          <X :size="22" />
+        </button>
+      </header>
+
+      <nav class="ops-tabs" role="tablist" aria-label="Bereiche" @keydown="onTabKeydown">
+        <button
+          v-for="entry in TABS"
+          :id="`ops-tab-${entry.id}`"
+          :key="entry.id"
+          type="button"
+          role="tab"
+          class="ops-tab"
+          :class="`ops-tab--${entry.id}`"
+          :aria-selected="tab === entry.id"
+          :aria-controls="`ops-panel-${entry.id}`"
+          :tabindex="tab === entry.id ? 0 : -1"
+          :disabled="locked && tab !== entry.id"
+          @click="select(entry.id)"
+        >
+          <component :is="entry.icon" :size="19" aria-hidden="true" /> {{ entry.label }}
+        </button>
+      </nav>
+
+      <p v-if="error" class="banner banner--error ops-error" role="alert">{{ error }}</p>
+      <p v-else-if="notice" class="banner banner--info ops-notice" role="status">{{ notice }}</p>
+
+      <div
+        :id="`ops-panel-${tab}`"
+        class="ops-body"
+        role="tabpanel"
+        :aria-labelledby="`ops-tab-${tab}`"
+      >
+        <!-- KeepAlive: Eingaben bleiben beim Wechsel der Bereiche erhalten. -->
+        <form v-if="tab === 'business'" class="card profile" @submit.prevent="saveProfile">
+          <h3>Betriebsdaten für neue Belege</h3>
+          <p class="muted">Bereits gebuchte Belege behalten ihren bisherigen Belegkopf.</p>
+          <label class="field">Betriebsname<input v-model.trim="profile.name" required maxlength="80" :disabled="busy || !loaded"></label>
+          <label class="field">Anschrift<input v-model.trim="profile.address" required maxlength="160" :disabled="busy || !loaded"></label>
+          <label class="field">Kassennummer<input v-model.trim="profile.registerId" required maxlength="30" :disabled="busy || !loaded"></label>
+          <button type="submit" class="primary-button" :disabled="busy || !loaded">Belegkopf speichern</button>
+        </form>
+        <KeepAlive>
+          <ShiftPanel v-if="tab === 'shift'" :ops="ops" @movement="select('movement')" />
+          <MovementPanel v-else-if="tab === 'movement'" :ops="ops" @open-shift="select('shift')" />
+          <DailyReportPanel v-else-if="tab === 'report'" :ops="ops" />
+        </KeepAlive>
+      </div>
+
+      <footer class="ops-actions">
+        <button type="button" class="secondary-button" :disabled="locked" @click="close">Schließen</button>
+      </footer>
+    </section>
+  </div>
+</template>
+
+<style scoped src="./operations.css"></style>

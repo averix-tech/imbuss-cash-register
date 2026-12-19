@@ -1,7 +1,7 @@
 # Imbuss-bude
 
 Deutschsprachige Offline-Demokasse für einen österreichischen Imbissstand.
-Alle Verkäufe sind Testbuchungen. Die App erzeugt keine gültigen Kassenbelege.
+Alle Verkäufe sind Testbuchungen. Die Ausdrucke sind als „DEMO – KEIN FISKALBELEG“ gekennzeichnet. Die RKSV-Anbindung steht noch aus.
 Sortiment, Kassentasten, Parkbestellungen und Verkäufe liegen lokal in SQLite. Noch nicht geparkte
 Entwürfe bleiben bis zum Kassieren im Arbeitsspeicher. Die Steuersätze
 des Demokatalogs sind Beispielwerte.
@@ -68,7 +68,47 @@ Die Kasse prüft beim Speichern die Versionsnummer des Sortiments. Änderungen
 während einer offenen Zahlung sind gesperrt. Die Browservorschau hat keinen
 Zugriff auf den lokalen Kassenspeicher.
 
+## Schicht und Belege
+
+1. In der Desktop-App „Schicht“ öffnen. Unter „Belegkopf“ den Namen des
+   Betriebs, die Anschrift und die Kassennummer speichern. Zum Ausprobieren
+   sind fiktive Betriebsdaten hinterlegt. Änderungen gelten ab der nächsten
+   Belegnummer. Altverkäufe aus früheren Versionen erhalten den Demokopf.
+2. Unter „Schicht“ das Wechselgeld zählen und den Anfangsbestand eintragen.
+   Mit „Schicht eröffnen“ bestätigen und den Dialog schließen. Eine offene
+   Schicht bleibt beim Neustart erhalten. Neue Zahlungen und Stornos
+   erfordern eine offene Schicht.
+3. Nach dem Kassieren „Beleg“ oder „Küchenbon“ wählen. „Drucken“ öffnet den
+   Systemdialog. Dort das passende Papier wählen (Layout für 80 mm) oder
+   in eine PDF-Datei drucken. Der Küchenbon enthält Mengen, Extras und
+   Hinweise, aber keine Preise. Nach dem ersten Druckaufruf gilt ein
+   weiterer Belegdruck als Kopie, auch wenn der Systemdialog abgebrochen wurde.
+4. Über „Verlauf“ nach Belegnummer, Stornonummer oder Wiener Datum suchen.
+   Eine Stornonummer findet den verknüpften Originalverkauf. „Kopie“ und
+   „Stornobeleg“ öffnen den jeweiligen Nachdruck ohne weitere Buchung.
+5. „Schicht“ → „Kassenbewegung“ erfasst Einlagen und Entnahmen mit Grund.
+   Beim Kassensturz gilt Anfangsbestand plus Einlagen minus Entnahmen
+   plus Baranteile der Verkäufe minus Barerstattungen. Die Differenz ist
+   der gezählte Betrag abzüglich Sollbestand. Nach Bestätigung bleibt
+   der Abschluss unter „Frühere Abschlüsse“ abrufbar.
+6. Unter „Tagesbericht“ einen Wiener Kalendertag wählen. Die Umsätze
+   umfassen alle Schichten dieses Tages. Ein späteres Storno zählt am
+   Stornotag. Offene Kartenerstattungen werden separat ausgewiesen.
+   „CSV exportieren“ speichert im Unterordner `Exporte` der lokalen
+   Kassendaten und zeigt den Pfad an. Bestehende Dateien bleiben erhalten.
+   Die CSV verwendet UTF-8, Semikolon und Dezimalkomma.
+
+SQLite speichert Verkäufe, Stornos, Bestätigungen von Kartenerstattungen,
+Schichtbeginn, Kassenbewegungen und Abschluss jeweils zusammen mit einem
+Eintrag in `journal_entries`. Nur Verkauf und Storno verändern den Umsatz.
+Das technische Zahlungsjournal in `checkout.sqlite3` bleibt für die
+Wiederaufnahme zuständig. Beim Upgrade werden bisherige Buchungen einmalig
+ohne Schicht übernommen. Eine bereits vorbereitete Zahlung lässt sich auch
+vor der ersten Schichteröffnung abschließen.
+
 ## Probelauf
+
+Zuerst eine Schicht eröffnen, beispielsweise mit 100 € Wechselgeld.
 
 1. Käsekrainer antippen und über den Stift „Extra Käse“ und eine Notiz ergänzen.
    Mit einer Cola ergibt das 8,40 €. Unter „Notiz und Rabatt“ 10 % auswählen.

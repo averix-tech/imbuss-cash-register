@@ -1,3 +1,5 @@
+import type { OperationsStorage } from '../operations/types'
+import type { ReceiptBusiness, HistorySearch } from '../receipts/receipt'
 import type { Catalog } from '../../domain/catalog'
 import type { ParkedOrder, Payment, ProductExtra, SaleLine, SaleRequest, SaleResult, VatBreakdown } from '../../domain/register'
 
@@ -60,6 +62,9 @@ export type SalePage = {
 }
 
 export type RegisterStorage = {
+  operations?: OperationsStorage
+  getReceipt?: (saleId: number) => Promise<SaleRecord & { business: ReceiptBusiness }>
+  searchSales?: (query: HistorySearch, beforeId?: number) => Promise<SalePage>
   maintainBackup?: () => Promise<{ overdue: boolean, failed: boolean }>
   getCatalog?: () => Promise<Catalog>
   saveCatalog?: (catalog: Catalog) => Promise<Catalog>

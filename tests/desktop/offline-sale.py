@@ -140,7 +140,7 @@ def main_window(proc):
 
 
 def click(x, y, repeat=1):
-    xdo("mousemove", x, y, "click", "--repeat", repeat, "--delay", 35, 1, "mousemove", 500, 20)
+    xdo("mousemove", x, y, "click", "--repeat", repeat, "--delay", 35, 1, "mousemove", 200, 15)
 
 
 def startup_errors():
@@ -216,7 +216,7 @@ def hover_ready(proc, x, y):
     Verkauf kurz eingeblendete, unsichtbare Tippsperre und deaktivierte oder
     noch nicht dargestellte Knöpfe zeigen diese Rückmeldung nicht."""
     def ready():
-        xdo("mousemove", 500, 20)
+        xdo("mousemove", 200, 15)
         away = region(quiet(proc), x, y)
         xdo("mousemove", x, y)
         end = time.monotonic() + .6
@@ -333,7 +333,7 @@ def settle(proc, twice=False):
     if twice:
         hover_ready(proc, 719, y-7)
         xdo("mousemove", 719, y-7, "mousedown", 1, "mouseup", 1, "sleep", "0.09",
-            "mousemove", 726, y-3, "click", 1, "mousemove", 500, 20)
+            "mousemove", 726, y-3, "click", 1, "mousemove", 200, 15)
         time.sleep(.5)
     else:
         tap(679, y, ready=True)
@@ -346,12 +346,27 @@ def cash_payment(proc, home, amount):
     reserve(proc, home, "cash", amount)
 
 
+def open_shift(proc, home):
+    """Eröffnet über die Oberfläche eine Schicht mit 100 Euro Wechselgeld."""
+    tap(186, 680, ready=True)
+    tap(370, 280)
+    tap(750, 280, ready=True)
+    with closing(sqlite3.connect(home / APP_ID / "demo.sqlite3")) as conn:
+        expect_rows(proc, conn, "SELECT opening_cents FROM shifts WHERE open_slot = 1", [(10000,)])
+        expect_rows(proc, conn, "SELECT kind,amount_cents FROM journal_entries", [("shift_open", 10000)])
+    button_y(proc, 942, 280, 390)
+    tap(962, 50)
+    hover_ready(proc, 554, 32)
+    xdo("mousemove", 200, 15)
+
+
 def double_tap():
     home = tmp / "normal"
     items = [("kaesekrainer", 2), ("bosna", 1), ("radler", 1)]
     step("Doppeltipp: Bestellung aufnehmen")
     with launch(home) as proc:
         main_window(proc)
+        open_shift(proc, home)
         for i, (x, y) in enumerate([(480, 160), (690, 160), (905, 530), (137, 215)], 1):
             click(x, y)
             wait_screen(proc, lambda rgb: rgb.count(PLUS) > 1400 * i, f"Bestellschritt {i} fehlt")
@@ -360,10 +375,16 @@ def double_tap():
         settle(proc, twice=True)
         with closing(sqlite3.connect(home / APP_ID / "demo.sqlite3")) as conn:
             expect_rows(proc, conn, "SELECT total_cents FROM sales", [(1710,)])
-        wait_screen(proc, lambda rgb: rgb.count(SUCCESS) > 3000 and rgb.count(PLUS) < 300
+        wait_screen(proc, lambda rgb: rgb.count(SUCCESS) > 3000 and rgb[:1024*440*3].count(PLUS) < 300
                     and rgb.count(DISABLED) > 10000 and rgb.count(ACTIVE) < 1000,
                     "Bestellung nicht sichtbar geleert oder Verkauf nicht bestätigt")
         before = snapshot(home, items)
+        step("Beleg und Küchenbon")
+        for x in (111, 252):
+            tap(x, 567, ready=True)
+            button_y(proc, 743, 490, 748)
+            key("Escape")
+        assert snapshot(home, items) == before
     step("Doppeltipp: Neustart")
     with launch(home) as proc:
         main_window(proc)
@@ -371,6 +392,27 @@ def double_tap():
         assert snapshot(home, items) == before
         click(190, 680)
         wait_screen(proc, lambda rgb: rgb.count(FOOD) > 20000, "Neue Bestellung nicht freigegeben")
+        step("Kassensturz und CSV")
+        tap(415, 32, ready=True)
+        tap(710, 280, ready=True)
+        enter(proc, 635, 249, "117")
+        tap(562, 494)
+        tap(870, 570, ready=True)
+        with closing(sqlite3.connect(home / APP_ID / "demo.sqlite3")) as conn:
+            expect_rows(proc, conn, "SELECT expected_cents, counted_cents, difference_cents FROM shifts",
+                        [(11710, 11700, -10)])
+            expect_rows(proc, conn, "SELECT kind, amount_cents, cash_cents FROM journal_entries ORDER BY id",
+                        [("shift_open", 10000, 0), ("sale", 1710, 1710), ("shift_close", 11700, 0)])
+        tap(445, 105)
+        tap(878, 202, ready=True)
+        def exported():
+            files = list((home / APP_ID / "Exporte").glob("tagesbericht-*.csv"))
+            return files and "Summe Bargeldbewegung" in files[0].read_text(encoding="utf-8-sig")
+        wait_for(proc, exported, "CSV fehlt")
+        report = next((home / APP_ID / "Exporte").glob("tagesbericht-*.csv")).read_text(encoding="utf-8-sig")
+        assert "Umsatz;;17,10" in report and "Bar;17,10;0,00;17,10" in report
+        assert ";100,00;117,10;117,00;-0,10" in report and "Summe Umsatz;;;;;17,10;17,10" in report
+    print("Beleg, Küchenbon, Soll 117,10 €, Ist 117 €, Differenz −0,10 € und CSV gegen Journal geprüft.")
     print("Doppeltipp, Bestellungsleerung und Neustart geprüft. Ein Verkauf über 1.710 Cent.")
 
 
@@ -378,6 +420,7 @@ def dialog_transitions():
     step("940 × 640: Doppeltipps nach Übernehmen und Verwerfen")
     with launch(tmp / "dialoge") as proc:
         main_window(proc)
+        open_shift(proc, tmp / "dialoge")
         xdo("windowsize", "--sync", xdo("getwindowfocus"), 940, 640)
         tap(440, 149)
         def basket():
@@ -389,14 +432,14 @@ def dialog_transitions():
         def double_close(x, y):
             quiet(proc)
             xdo("mousemove", x, y, "mousedown", 1, "mouseup", 1, "sleep", "0.16",
-                "mousedown", 1, "mouseup", 1, "mousemove", 500, 20)
+                "mousedown", 1, "mouseup", 1, "mousemove", 200, 15)
             hover_ready(proc, 190, 560)
-            xdo("mousemove", 500, 20)
+            xdo("mousemove", 200, 15)
             assert basket() == expected, "Menge oder Betrag hat sich beim Schließen geändert"
 
         tap(277, 209)
         double_close(655, 592)
-        tap(447, 28)
+        tap(484, 28)
         tap(364, 285)
         tap(704, 43)
         double_close(604, 371)
@@ -410,7 +453,7 @@ def catalog_limit():
         home = tmp / f"sortiment-{limit}"
         with launch(home) as proc:
             main_window(proc)
-            tap(496, 32)
+            tap(554, 32)
             tap(437, 239)
             original = resource.prlimit(proc.pid, resource.RLIMIT_FSIZE)
             original = resource.prlimit(proc.pid, resource.RLIMIT_FSIZE, (limit, original[1]))
@@ -440,7 +483,8 @@ def catalog_and_archive():
     step("Sortiment: Artikel mit eigener Taste, Extra und USt")
     with launch(home) as proc:
         main_window(proc)
-        tap(496, 32)
+        open_shift(proc, home)
+        tap(554, 32)
         tap(485, 121)
         enter(proc, 680, 294, "Grillteller")
         enter(proc, 700, 378, "8,90")
@@ -481,7 +525,7 @@ def catalog_and_archive():
         main_window(proc)
         tap(185, 680)
         wait_screen(proc, lambda rgb: rgb.count(bytes.fromhex("ece7ff")) > 10000, "Violette Taste fehlt")
-        tap(486, 33)
+        tap(554, 33)
         tap(335, 490)
         enter(proc, 696, 378, "12,50")
         tap(898, 123)
@@ -515,6 +559,7 @@ def parked_split_and_reversal():
     step("Parken: erste Bestellung mit Extra, Notiz und Rabatt")
     with launch(home) as proc:
         main_window(proc)
+        open_shift(proc, home)
         tap(480, 160)  # Käsekrainer
         tap(285, 215)
         tap(301, 264)  # Extra Käse
@@ -566,7 +611,16 @@ def parked_split_and_reversal():
             (100, 495, 45), (200, 261, 44)]
         step("Parken: Storno")
         tap(830, 32, ready=True)
-        tap(800, 578, ready=True)
+        # Den Stornoknopf des einzigen Belegs auch bei mehrzeiligen
+        # Hinweisen und USt-Zeilen bis zum unteren Rand einblenden.
+        xdo("mousemove", 560, 418, "click", "--repeat", 8, 5)
+        def storno_y():
+            rgb = quiet(proc)
+            edges = [y for y in range(320, 675)
+                     if rgb[3*(1024*y+778):3*(1024*y+840)].count(bytes.fromhex("f0b8b4")) > 45]
+            return (edges[0]+edges[-1])//2 if len(edges) >= 2 else None
+        wait_for(proc, storno_y, "Stornoknopf fehlt")
+        tap(800, storno_y(), ready=True)
         enter(proc, 394, 495, "Teststorno")
         tap(646, 591, ready=True)
         wait_for(proc, lambda: conn.execute("SELECT COUNT(*) FROM sales").fetchone() == (2,),
@@ -598,6 +652,7 @@ def interrupted_payment():
         directory = home / APP_ID
         with launch(home) as proc:
             main_window(proc)
+            open_shift(proc, home)
             tap(690, 160)
             if method == "card":
                 tap(190, 680, ready=True)
@@ -647,6 +702,7 @@ def interrupted_sale():
     step("Abbruch vor COMMIT")
     with launch(home) as proc:
         main_window(proc)
+        open_shift(proc, home)
         click(690, 160)
         wait_screen(proc, lambda rgb: rgb.count(PLUS) > 1400, "Bosna fehlt")
         cash_payment(proc, home, 490)

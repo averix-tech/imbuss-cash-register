@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef } from 'vue'
-import { Clock3, History, LayoutGrid, PauseCircle, ReceiptText, StickyNote, Trash2, Wallet } from '@lucide/vue'
+import { ChefHat, Store, Clock3, History, LayoutGrid, PauseCircle, ReceiptText, StickyNote, Trash2, Wallet } from '@lucide/vue'
 import '@fontsource-variable/dm-sans'
 import { createDefaultCatalog, normalizeCatalog, type Catalog } from '../domain/catalog'
 import CatalogManager from './catalog/CatalogManager.vue'
@@ -10,7 +10,7 @@ import {
   type Checkout, type OrderDraft, type ParkedOrder, type Payment, type SaleLine,
   type SaleRequest, type SaleResult,
 } from '../domain/register'
-import type { LineUpdate, OrderOptionsValue, RegisterStorage, SaleHistoryEntry, StornoPayload } from './register/types'
+import type { LineUpdate, OrderOptionsValue, RegisterStorage, SaleRecord, SaleHistoryEntry, StornoPayload } from './register/types'
 import { historyEntries } from './register/history'
 import OrderList from './register/OrderList.vue'
 import ProductGrid from './register/ProductGrid.vue'
@@ -19,6 +19,9 @@ import OrderOptions from './register/OrderOptions.vue'
 import ParkedOrders from './register/ParkedOrders.vue'
 import SettlementDialog from './register/SettlementDialog.vue'
 import PaymentDialog from './register/PaymentDialog.vue'
+import OperationsDialog from './operations/OperationsDialog.vue'
+import ReceiptDialog from './receipts/ReceiptDialog.vue'
+import type { HistorySearch, ReceiptBusiness, ReceiptMode } from './receipts/receipt'
 import SalesHistory from './register/SalesHistory.vue'
 
 const props = defineProps<{
@@ -80,7 +83,11 @@ const sales = ref<SaleHistoryEntry[]>([])
 const phase = ref<'checking' | 'blocked' | 'editing' | 'saving' | 'pending' | 'confirmed'>(
   props.recoverCheckout || props.storage?.getCatalog ? 'checking' : 'editing',
 )
-const modal = ref<'catalog' | 'park' | 'history' | 'options' | 'line' | 'payment' | 'settlement' | null>(null)
+const modal = ref<'operations' | 'catalog' | 'park' | 'history' | 'options' | 'line' | 'payment' | 'settlement' | null>(null)
+const shiftOpen = ref(false)
+const historyQuery = ref<HistorySearch>({ number: '', date: '' })
+const lastReceipt = ref<{ saleId: number, mode: 'original' | 'copy', kitchen: boolean }>()
+const preview = shallowRef<{ sale: SaleRecord & { business: ReceiptBusiness }, mode: ReceiptMode }>()
 const busy = ref(false)
 const locked = computed(() => phase.value !== 'editing' || busy.value || !!modal.value)
 const selectedLine = ref<SaleLine>()
@@ -121,6 +128,7 @@ function detail(problem: unknown): string {
 }
 
 function reset() {
+  lastReceipt.value = undefined
   draft.value = createOrderDraft([])
   parked.value = undefined
   reservation.value = undefined
@@ -244,6 +252,7 @@ function updateLine(update: LineUpdate) {
 async function run(action: (store: RegisterStorage) => Promise<void>) {
   if (busy.value) return
   busy.value = true
+  lastReceipt.value = undefined
   success.value = error.value = ''
   try {
     if (!props.storage) throw new Error('Bitte öffnen Sie die Desktop-App für den lokalen Speicher.')
@@ -336,16 +345,46 @@ function discard(id: string) {
   })
 }
 
-async function loadPage(store: RegisterStorage, ids: number[]) {
-  const page = await store.listSales(ids.at(-1))
+async function loadPage(store: RegisterStorage, ids: number[], query = historyQuery.value) {
+  const page = store.searchSales
+    ? await store.searchSales(query, ids.at(-1))
+    : await store.listSales(ids.at(-1))
+  historyQuery.value = query
   sales.value = historyEntries(page.sales)
   hasMore.value = page.hasMore
   cursors.value = ids
   modal.value = 'history'
 }
 
-function showHistory(ids: number[] = []) {
-  void run(store => loadPage(store, ids))
+function showHistory(ids: number[] = [], query = historyQuery.value) {
+  void run(store => loadPage(store, ids, query))
+}
+
+async function showReceipt({ saleId, mode }: { saleId: number, mode: ReceiptMode }) {
+  if (busy.value || !props.storage?.getReceipt) return
+  busy.value = true
+  error.value = ''
+  try {
+    const sale = await bounded(props.storage.getReceipt(saleId))
+    if (sale.saleId !== saleId || !sale.business) throw new Error('Der geladene Beleg stimmt nicht überein.')
+    preview.value = { sale, mode }
+  } catch (problem) {
+    error.value = detail(problem)
+  } finally {
+    busy.value = false
+  }
+}
+
+function closeReceipt() {
+  preview.value = undefined
+  guardTransition()
+}
+
+function markPrinted() {
+  if (lastReceipt.value && preview.value?.sale.saleId === lastReceipt.value.saleId) {
+    lastReceipt.value.mode = 'copy'
+    preview.value = { ...preview.value, mode: 'copy' }
+  }
 }
 
 function nextPage() {
@@ -365,6 +404,7 @@ function reverse(payload: StornoPayload) {
   void run(async store => {
     const original = sales.value.find(sale => sale.saleId === payload.saleId)
     if (!original || original.reversed) throw new Error('Verkauf nicht verfügbar.')
+    if (store.operations && !shiftOpen.value) throw new Error('Bitte vor dem Storno unter „Schicht“ eine Schicht eröffnen.')
     const attempt = reversals.get(payload.saleId) ?? { id: createRequestId(), reason: payload.reason, uncertain: false }
     if (attempt.reason !== payload.reason) throw new Error('Bitte prüfen Sie zuerst den Verlauf und den ursprünglichen Stornogrund.')
     reversals.set(payload.saleId, attempt)
@@ -389,6 +429,7 @@ function reverse(payload: StornoPayload) {
     })
     reversals.delete(payload.saleId)
     closeDialog()
+    lastReceipt.value = { saleId: result.saleId, mode: 'original', kitchen: false }
     success.value = 'Verkauf Nr. ' + payload.saleId + ' storniert · Gegenbuchung Nr. ' + result.saleId
     if (original.payments.some(p => p.method === 'card')) {
       success.value += ' · Kartenerstattung offen. Bitte im Verlauf bestätigen.'
@@ -414,6 +455,7 @@ function confirmSale(request: SaleRequest, result: SaleResult, recovered: boolea
   if (reversal && request.payments.some(p => p.method === 'card')) {
     success.value += ' Status der Kartenerstattung im Verlauf prüfen.'
   }
+  lastReceipt.value = { saleId: result.saleId, mode: recovered ? 'copy' : 'original', kitchen: !reversal }
   phase.value = recovered ? 'confirmed' : 'editing'
 }
 
@@ -433,6 +475,7 @@ async function recover() {
   try {
     const current = props.recoverCheckout ? await props.recoverCheckout() : null
     if (props.storage?.getCatalog) catalog.value = normalizeCatalog(await bounded(props.storage.getCatalog()), true)
+    if (props.storage?.operations) shiftOpen.value = !!(await props.storage.operations.getShift())
     void checkBackup()
     if (unresolvedPark) {
       await reconcilePark()
@@ -600,8 +643,12 @@ function checkout() {
     success.value = ''
   } else if (phase.value === 'pending' && active) {
     void save(active)
-  } else if (!locked.value && summary.value.itemCount) {
+  } else if (!locked.value && (summary.value.itemCount || (props.storage?.operations && !shiftOpen.value))) {
     error.value = ''
+    if (props.storage?.operations && !shiftOpen.value) {
+      modal.value = 'operations'
+      return
+    }
     const order = parked.value
     if (order && changedSincePark.value) {
       // Änderungen sichern, bevor eine externe Zahlung angefordert wird.
@@ -615,17 +662,20 @@ function checkout() {
 </script>
 
 <template>
-  <div class="register-screen" :aria-busy="busy || phase === 'saving' || phase === 'checking'">
+  <div class="register-screen" :inert="!!preview" :aria-busy="busy || phase === 'saving' || phase === 'checking'">
     <div v-if="tapGuard" class="tap-shield" aria-hidden="true" />
     <header class="topbar" :inert="!!modal">
       <img src="/stand.svg" width="40" height="40" alt="">
       <h1>Imbuss-bude</h1>
       <span class="mode-badge">Demomodus</span>
+      <button v-if="storage?.operations" class="nav-button operations" :disabled="locked" @click="error = ''; modal = 'operations'">
+        <Store :size="19" /> Schicht<span class="shift-dot" :class="{ opened: shiftOpen }" :aria-label="shiftOpen ? 'offen' : 'geschlossen'" />
+      </button>
       <button class="nav-button catalog" :disabled="locked" @click="error = ''; modal = 'catalog'">
         <LayoutGrid :size="19" /> Sortiment
       </button>
       <button class="nav-button park" :disabled="locked" @click="showParked"><PauseCircle :size="19" /> Parken & öffnen</button>
-      <button class="nav-button history" :disabled="locked" @click="showHistory()"><History :size="19" /> Verlauf</button>
+      <button class="nav-button history" :disabled="locked" @click="showHistory([], { number: '', date: '' })"><History :size="19" /> Verlauf</button>
       <time><Clock3 :size="18" /> {{ time }}</time>
     </header>
 
@@ -670,6 +720,15 @@ function checkout() {
             „Leeren“ verlässt die Parkbestellung.
           </p>
           <p v-if="success" class="notice notice--success" role="status">{{ success }}</p>
+          <div v-if="success && lastReceipt && storage?.getReceipt" class="receipt-tools">
+            <button type="button" class="options" :disabled="busy || !!modal" @click="showReceipt(lastReceipt)">
+              <ReceiptText :size="18" /> {{ lastReceipt.mode === 'copy' ? 'Kopie' : 'Beleg' }}
+            </button>
+            <button v-if="lastReceipt.kitchen" type="button" class="options" :disabled="busy || !!modal"
+              @click="showReceipt({ saleId: lastReceipt.saleId, mode: 'kitchen' })">
+              <ChefHat :size="18" /> Küchenbon
+            </button>
+          </div>
           <p v-if="error && !modal" class="notice notice--error" role="alert">{{ error }}</p>
           <button v-if="summary.itemCount" class="options" :disabled="locked" @click="error = ''; modal = 'options'">
             <StickyNote :size="18" />
@@ -683,12 +742,13 @@ function checkout() {
           <button
             type="button"
             class="checkout-button"
-            :disabled="busy || !!modal || phase === 'saving' || (!summary.itemCount && phase !== 'confirmed')"
+            :disabled="busy || !!modal || phase === 'saving' || (!summary.itemCount && phase !== 'confirmed' && (!storage?.operations || shiftOpen))"
             @click="checkout"
           >
             <Wallet :size="26" />
             <span v-if="phase === 'confirmed'">Neue Bestellung</span>
             <span v-else-if="phase === 'pending'">Verkauf fortsetzen</span>
+            <span v-else-if="phase === 'editing' && storage?.operations && !shiftOpen">Schicht eröffnen</span>
             <span v-else>{{ phase === 'saving' ? 'Wird gespeichert …' : 'Kassieren' }}</span>
           </button>
           <p class="demo-hint">Nur für Tests · Kein gültiger Kassenbeleg</p>
@@ -723,7 +783,13 @@ function checkout() {
     <SettlementDialog v-if="modal === 'settlement' && reservation" :request="reservation" :recovered="recovered"
       :busy="busy || phase === 'saving'" :card-confirmed="cardConfirmed"
       @card="confirmCard" @release="release" @settle="settle" />
+    <OperationsDialog v-if="modal === 'operations' && storage?.operations" :storage="storage.operations"
+      @shift-state="shiftOpen = $event" @changed="checkBackup" @close="closeDialog" />
+    <ReceiptDialog v-if="preview" :sale="preview.sale" :business="preview.sale.business" :mode="preview.mode"
+      @printed="markPrinted" @close="closeReceipt" />
     <SalesHistory v-if="modal === 'history'" :key="cursors.length" :sales="sales" :busy="busy" :error="error"
+      :shift-closed="!!storage?.operations && !shiftOpen"
+      :search-number="historyQuery.number" :search-date="historyQuery.date" @search="showHistory([], $event)" @receipt="showReceipt"
       :has-more="hasMore" :has-previous="!!cursors.length" @next-page="nextPage"
       @previous-page="showHistory(cursors.slice(0, -1))" @confirm-refund="refund"
       @reverse="reverse" @close="closeDialog" />
@@ -822,7 +888,18 @@ button.nav-button {
   font-weight: 650;
 }
 .nav-button:disabled { opacity: .6; }
-.catalog { margin-left: auto; }
+.operations, .mode-badge + .catalog { margin-left: auto; }
+.shift-dot { width: 9px; height: 9px; border-radius: 50%; background: #ffdb8d; }
+.shift-dot.opened { background: #64e6ac; }
+.receipt-tools { display: flex; gap: 8px; }
+.receipt-tools button { justify-content: center; }
+@media (max-width: 1100px) {
+  .topbar { gap: 8px; }
+  h1 { font-size: 1.22rem; }
+  button.nav-button { padding-inline: 10px; gap: 6px; white-space: nowrap; }
+  .mode-badge { padding-inline: 8px; }
+  .topbar time { margin-left: 0; padding-left: 10px; }
+}
 @media (max-width: 990px) {
   .topbar { gap: 8px; }
   button.nav-button { padding-inline: 9px; }

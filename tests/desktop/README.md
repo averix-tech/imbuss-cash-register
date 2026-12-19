@@ -38,6 +38,12 @@ D-Bus-Sitzung unter X11. Er prüft den Fensterfokus und liest Texteingaben
 in der isolierten Zwischenablage zurück. Vor dem Fortfahren vergleicht er
 erwartete Park- und Zahlungsvorgänge mit SQLite.
 
+Die Gruppe `payments` eröffnet über die Oberfläche eine Schicht mit 100 €
+Anfangsbestand. Nach einem Verkauf über 17,10 € öffnet sie Beleg und
+Küchenbon, prüft die unveränderte Buchung nach Neustart und schließt
+mit 117 € Istbestand. Sie vergleicht die Differenz von −0,10 €, die
+Journalzeilen in SQLite und den exportierten CSV-Tagesbericht.
+
 ## Synchronisation
 
 Der Test wartet auf sichtbare oder gespeicherte Zustände. Die reguläre

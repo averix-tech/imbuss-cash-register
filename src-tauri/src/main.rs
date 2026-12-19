@@ -155,6 +155,132 @@ fn reverse_sale(
     )
 }
 
+#[tauri::command(async)]
+fn get_shift(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+) -> Result<Option<store::Shift>, String> {
+    register.get_shift(&data_dir(&app)?)
+}
+
+#[tauri::command(async)]
+fn list_shifts(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    before_id: Option<i64>,
+) -> Result<store::ShiftsPage, String> {
+    register.list_shifts(&data_dir(&app)?, before_id)
+}
+
+#[tauri::command(async)]
+fn open_shift(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    request: store::OpenShiftRequest,
+) -> Result<store::Shift, String> {
+    register.open_shift(&data_dir(&app)?, request)
+}
+
+#[tauri::command(async)]
+fn cash_movement(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    request: store::CashMovementRequest,
+) -> Result<store::Shift, String> {
+    register.cash_movement(&data_dir(&app)?, request)
+}
+
+#[tauri::command(async)]
+fn close_shift(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    request: store::CloseShiftRequest,
+) -> Result<store::Shift, String> {
+    register.close_shift(&data_dir(&app)?, request)
+}
+
+#[tauri::command(async)]
+fn get_receipt(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    sale_id: i64,
+) -> Result<store::SaleRecord, String> {
+    register.get_receipt(&data_dir(&app)?, sale_id)
+}
+
+#[tauri::command(async)]
+fn search_sales(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    query: store::SalesQuery,
+) -> Result<SalesPage, String> {
+    register.search_sales(&data_dir(&app)?, query)
+}
+
+#[tauri::command(async)]
+fn business(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+) -> Result<store::ReceiptBusiness, String> {
+    register.business(&data_dir(&app)?)
+}
+
+#[tauri::command(async)]
+fn save_business(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    business: store::ReceiptBusiness,
+) -> Result<(), String> {
+    register.save_business(&data_dir(&app)?, business)
+}
+
+#[tauri::command(async)]
+fn daily_report(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    date: String,
+) -> Result<store::DailyReport, String> {
+    let (from, to) = store::vienna_day_bounds(&date)?;
+    register.daily_report(&data_dir(&app)?, &from, &to)
+}
+
+#[tauri::command(async)]
+fn export_csv(app: tauri::AppHandle, filename: String, content: String) -> Result<String, String> {
+    use std::{fs::OpenOptions, io::Write};
+    let date = filename
+        .strip_prefix("tagesbericht-")
+        .and_then(|s| s.strip_suffix(".csv"))
+        .ok_or("Ungültiger Dateiname.")?;
+    store::vienna_day_bounds(date)?;
+    let dir = data_dir(&app)?.join("Exporte");
+    checkout::private_directory(&dir).map_err(|_| "Exportordner konnte nicht angelegt werden.")?;
+    for i in 0..10000 {
+        let path = if i == 0 {
+            dir.join(&filename)
+        } else {
+            dir.join(format!("tagesbericht-{date}-{i}.csv"))
+        };
+        let mut file = match OpenOptions::new().create_new(true).write(true).open(&path) {
+            Ok(f) => f,
+            Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+            Err(_) => return Err("CSV-Datei konnte nicht angelegt werden.".into()),
+        };
+        if file
+            .write_all(content.as_bytes())
+            .and_then(|_| file.sync_all())
+            .is_err()
+        {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            return Err(
+                "CSV konnte nicht vollständig gespeichert werden. Speicherplatz prüfen.".into(),
+            );
+        }
+        return Ok(path.display().to_string());
+    }
+    Err("Bitte ältere Tagesberichte aus dem Exportordner verschieben.".into())
+}
+
 // Bei sehr wenig Speicher kann bereits der WebView selbst nicht starten.
 // GTK läuft zu diesem Zeitpunkt schon und braucht dafür keine Web-Daten.
 #[cfg(target_os = "linux")]
@@ -230,6 +356,17 @@ fn main() {
             discard_parked_order,
             confirm_card_refund,
             reverse_sale,
+            get_shift,
+            list_shifts,
+            open_shift,
+            cash_movement,
+            close_shift,
+            get_receipt,
+            search_sales,
+            business,
+            save_business,
+            daily_report,
+            export_csv,
             maintain_backup,
             get_catalog,
             save_catalog

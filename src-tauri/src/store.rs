@@ -20,8 +20,19 @@ const MIGRATION_0002: &str = include_str!("../migrations/0002_orders_payments.sq
 const MIGRATION_0003: &str = include_str!("../migrations/0003_integrity.sql");
 const MIGRATION_0005: &str = include_str!("../migrations/0005_catalog.sql");
 const MIGRATION_0006: &str = include_str!("../migrations/0006_integrity.sql");
+const MIGRATION_0007: &str = include_str!("../migrations/0007_operations.sql");
 /// Aktuelle Schemaversion (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 6;
+pub const SCHEMA_VERSION: i64 = 7;
+
+mod operations;
+pub(crate) use operations::check_journal_complete;
+#[cfg(test)]
+pub use operations::CashMovementKind;
+use operations::JournalKind;
+pub use operations::{
+    vienna_day_bounds, CashMovementRequest, CloseShiftRequest, DailyReport, OpenShiftRequest,
+    ReceiptBusiness, SalesQuery, Shift, ShiftsPage, NO_OPEN_SHIFT,
+};
 
 /// Meldung für Datenbanken einer neueren Programmversion. Solche Dateien
 /// werden weder migriert noch beschrieben, damit unbekannte Daten erhalten bleiben.
@@ -35,7 +46,9 @@ pub(crate) fn ensure_known_schema(conn: &Connection) -> Result<i64, String> {
         .map_err(|e| format!("Schemaversion konnte nicht gelesen werden: {e}"))?;
     if version > SCHEMA_VERSION
         || (version == SCHEMA_VERSION
-            && !table_has_column(conn, "ledger_generation", "generation")?)
+            && (!table_has_column(conn, "ledger_generation", "generation")?
+                || !table_has_column(conn, "receipt_profiles", "first_sale_id")?
+                || !table_has_column(conn, "journal_entries", "cash_cents")?))
     {
         return Err(NEWER_SCHEMA.into());
     }
@@ -276,6 +289,7 @@ pub struct SalesPage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaleRecord {
+    pub business: ReceiptBusiness,
     pub sale_id: i64,
     pub request_id: String,
     pub created_at: String,
@@ -299,6 +313,9 @@ pub struct SaleRecord {
 /// Thread-sichere Verkaufsablage auf Basis einer lokalen SQLite-Datei.
 pub struct Store {
     conn: Mutex<Connection>,
+    /// Stornos nur in offener Schicht (Kassenbetrieb). Direkte Ablagezugriffe
+    /// in Werkzeugen und Tests dürfen ohne Schicht buchen.
+    shifts_required: bool,
 }
 
 /// SQLite übernimmt den Modus der Hauptdatei für neu angelegte WAL- und SHM-Dateien.
@@ -367,10 +384,17 @@ impl Store {
         if violation.is_some() {
             return Err("Gespeicherte Daten verletzen die Datenbankintegrität.".into());
         }
+        operations::check_journal_complete(&conn)?;
 
         Ok(Store {
             conn: Mutex::new(conn),
+            shifts_required: false,
         })
+    }
+
+    /// Verlangt ab jetzt eine offene Schicht für Stornos (Kassenbetrieb).
+    pub fn require_shifts(&mut self) {
+        self.shifts_required = true;
     }
 
     pub fn reversal_id(&self, sale_id: i64) -> Result<Option<i64>, String> {
@@ -396,6 +420,7 @@ impl Store {
         if let Some(result) = Self::lookup(&conn, &validated)? {
             return Ok(Some(result));
         }
+        operations::ensure_request_unused(&conn, &validated.request_id)?;
         Self::check_catalog(&conn, &validated)?;
         Self::check_parked_available(&conn, &validated)?;
         Ok(None)
@@ -482,7 +507,7 @@ impl Store {
             .map_err(|_| "Datenbanksperre ist beschädigt")?;
         conn.query_row(
             "SELECT EXISTS(SELECT 1 FROM sales) OR EXISTS(SELECT 1 FROM parked_orders) \
-             OR EXISTS(SELECT 1 FROM catalog_meta WHERE revision > 1)",
+             OR EXISTS(SELECT 1 FROM catalog_meta WHERE revision > 1) OR EXISTS(SELECT 1 FROM ledger_generation WHERE generation > 0)",
             [],
             |row| row.get(0),
         )
@@ -589,6 +614,7 @@ impl Store {
         if let Some(result) = Self::lookup(&tx, &validated)? {
             return Ok(result);
         }
+        operations::ensure_request_unused(&tx, &validated.request_id)?;
         Self::check_catalog(&tx, &validated)?;
         Self::check_parked_available(&tx, &validated)?;
 
@@ -706,6 +732,21 @@ impl Store {
                 return Err("Parkbestellung konnte nicht entfernt werden.".into());
             }
         }
+
+        // Bargeldbewegung ist ausschließlich der gespeicherte Baranteil.
+        let cash_cents = validated
+            .payments
+            .iter()
+            .filter(|payment| payment.method == PaymentMethod::Cash)
+            .try_fold(0i64, |sum, payment| sum.checked_add(payment.amount_cents))
+            .ok_or_else(|| "Baranteil läuft über.".to_string())?;
+        operations::journal_sale(
+            &tx,
+            JournalKind::Sale,
+            sale_id,
+            validated.order.total_cents,
+            cash_cents,
+        )?;
 
         bump_generation(&tx)?;
         tx.commit()
@@ -924,6 +965,7 @@ impl Store {
             return Err("Diese Buchungs-ID gehört zu einem anderen Vorgang.".into());
         }
 
+        operations::ensure_request_unused(&tx, &request.request_id)?;
         let Some(original_header) = load_sale_header_by_id(&tx, request.sale_id)? else {
             return Err("Verkauf nicht gefunden.".into());
         };
@@ -940,6 +982,9 @@ impl Store {
             .map_err(|e| format!("Stornostatus konnte nicht geprüft werden: {e}"))?;
         if already_reversed.is_some() {
             return Err("Dieser Verkauf wurde bereits storniert.".into());
+        }
+        if self.shifts_required && operations::open_shift_id(&tx)?.is_none() {
+            return Err(NO_OPEN_SHIFT.into());
         }
         let original = verify_original_sale(&tx, &original_header)?;
 
@@ -1050,6 +1095,21 @@ impl Store {
             }
         }
 
+        // Ausgezahlter Baranteil verlässt die Lade der aktuellen Schicht.
+        let cash_cents = original
+            .payments
+            .iter()
+            .filter(|payment| payment.method == PaymentMethod::Cash)
+            .try_fold(0i64, |sum, payment| sum.checked_sub(payment.amount_cents))
+            .ok_or_else(|| "Stornobetrag läuft über.".to_string())?;
+        operations::journal_sale(
+            &tx,
+            JournalKind::Reversal,
+            reversal_id,
+            neg_total,
+            cash_cents,
+        )?;
+
         bump_generation(&tx)?;
         tx.commit()
             .map_err(|e| format!("Transaktion konnte nicht abgeschlossen werden: {e}"))?;
@@ -1106,6 +1166,14 @@ impl Store {
             return Err("Kartenerstattung konnte nicht bestätigt werden.".into());
         }
         verify_reversal_sale(&tx, &header)?;
+        // Reine Bestätigung: kein zweiter Umsatz und keine Bargeldbewegung.
+        operations::journal_sale(
+            &tx,
+            JournalKind::CardRefund,
+            reversal_sale_id,
+            card.amount_cents,
+            0,
+        )?;
         bump_generation(&tx)?;
         tx.commit()
             .map_err(|e| format!("Transaktion konnte nicht abgeschlossen werden: {e}"))?;
@@ -1709,6 +1777,7 @@ fn build_sale_record(
     };
     let reversed_by_sale_id = reversal_header.as_ref().map(|reversal| reversal.id);
     Ok(SaleRecord {
+        business: operations::receipt_business(conn, header.id)?,
         is_reversed: reversed_by_sale_id.is_some(),
         reversed_by_sale_id,
         sale_id: header.id,
@@ -1961,6 +2030,9 @@ fn migrate_database(conn: &mut Connection) -> Result<(), String> {
         catalog::seed_once(&tx)?;
         tx.execute_batch(MIGRATION_0006)
             .map_err(|e| format!("Datenstand konnte nicht angelegt werden: {e}"))?;
+        // Schichten und Buchungsjournal; Altbestand wird genau einmal übernommen.
+        tx.execute_batch(MIGRATION_0007)
+            .map_err(|e| format!("Buchungsjournal konnte nicht angelegt werden: {e}"))?;
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
             .map_err(|e| format!("Schemaversion konnte nicht gespeichert werden: {e}"))?;
         tx.commit()
