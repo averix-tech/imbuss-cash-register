@@ -36,6 +36,34 @@ const clock = new Intl.DateTimeFormat('de-AT', {
 const time = ref(clock.format())
 let timer: ReturnType<typeof setInterval>
 let backupTimer: ReturnType<typeof setInterval>
+const mode = ref('Demomodus')
+const fiscalBlocked = ref(false)
+const hint = ref('Nur für Tests · Kein gültiger Kassenbeleg')
+async function updateFiscal() {
+  const fiscal = props.storage?.operations?.fiscal
+  if (!fiscal) return
+  try {
+    const status = await fiscal.status()
+    fiscalBlocked.value = !status.outage && (!!status.due.annual || !!status.due.monthly || (!!status.startReceipt && status.mode !== 'production'))
+    if (status.outage) {
+      mode.value = 'Signaturausfall'
+      hint.value = 'Ersatzkasse nutzen · Ausfall unter Schicht → RKSV prüfen'
+    } else if (status.mode === 'production') {
+      mode.value = 'RKSV aktiv'
+      hint.value = status.due.annual || status.due.monthly ? 'Abschluss unter Schicht → RKSV fällig' : 'Kasse ' + status.registerId
+    } else if (status.startReceipt) {
+      mode.value = 'RKSV offen'
+      hint.value = 'Startbeleg unter Schicht → RKSV prüfen'
+    } else {
+      mode.value = 'Demomodus'
+      hint.value = 'Nur für Tests · Kein gültiger Kassenbeleg'
+    }
+  } catch {
+    fiscalBlocked.value = true
+    mode.value = 'RKSV unklar'
+    hint.value = 'Kassenstatus unter Schicht → RKSV prüfen'
+  }
+}
 const backupWarning = ref('')
 const checkingBackup = ref(false)
 
@@ -429,6 +457,7 @@ function reverse(payload: StornoPayload) {
       return book()
     })
     reversals.delete(payload.saleId)
+    void updateFiscal()
     closeDialog()
     lastReceipt.value = { saleId: result.saleId, mode: 'original', kitchen: false }
     success.value = 'Verkauf Nr. ' + payload.saleId + ' storniert · Gegenbuchung Nr. ' + result.saleId
@@ -478,6 +507,7 @@ async function recover() {
     const current = props.recoverCheckout ? await props.recoverCheckout() : null
     if (props.storage?.getCatalog) catalog.value = normalizeCatalog(await bounded(props.storage.getCatalog()), true)
     if (props.storage?.operations) shiftOpen.value = !!(await props.storage.operations.getShift())
+    if (props.storage?.operations?.fiscal) await updateFiscal()
     void checkBackup()
     if (unresolvedPark) {
       await reconcilePark()
@@ -647,6 +677,11 @@ function checkout() {
     void save(active)
   } else if (!locked.value && (summary.value.itemCount || (props.storage?.operations && !shiftOpen.value))) {
     error.value = ''
+    if (fiscalBlocked.value) {
+      error.value = hint.value
+      modal.value = 'operations'
+      return
+    }
     if (props.storage?.operations && !shiftOpen.value) {
       modal.value = 'operations'
       return
@@ -669,7 +704,7 @@ function checkout() {
     <header class="topbar" :inert="!!modal">
       <img src="/stand.svg" width="40" height="40" alt="">
       <h1>Imbuss-bude</h1>
-      <span class="mode-badge">Demomodus</span>
+      <span class="mode-badge" :class="{ active: mode === 'RKSV aktiv', failure: mode === 'Signaturausfall' }" aria-live="polite">{{ mode }}</span>
       <button v-if="storage?.operations" class="nav-button operations" :disabled="locked" @click="error = ''; modal = 'operations'">
         <Store :size="19" /> Schicht<span class="shift-dot" :class="{ opened: shiftOpen }" :aria-label="shiftOpen ? 'offen' : 'geschlossen'" />
       </button>
@@ -753,7 +788,7 @@ function checkout() {
             <span v-else-if="phase === 'editing' && storage?.operations && !shiftOpen">Schicht eröffnen</span>
             <span v-else>{{ phase === 'saving' ? 'Wird gespeichert …' : 'Kassieren' }}</span>
           </button>
-          <p class="demo-hint">Nur für Tests · Kein gültiger Kassenbeleg</p>
+          <p class="demo-hint">{{ hint }}</p>
         </footer>
       </section>
 
@@ -785,8 +820,8 @@ function checkout() {
     <SettlementDialog v-if="modal === 'settlement' && reservation" :request="reservation" :recovered="recovered"
       :busy="busy || phase === 'saving'" :card-confirmed="cardConfirmed"
       @card="confirmCard" @release="release" @settle="settle" />
-    <OperationsDialog v-if="modal === 'operations' && storage?.operations" :storage="storage.operations"
-      @shift-state="shiftOpen = $event" @changed="checkBackup" @close="closeDialog" />
+    <OperationsDialog v-if="modal === 'operations' && storage?.operations" :storage="storage.operations" :initial-tab="fiscalBlocked ? 'fiscal' : undefined"
+      @shift-state="shiftOpen = $event" @changed="checkBackup(); updateFiscal()" @close="closeDialog(); updateFiscal()" />
     <ReceiptDialog v-if="preview" :sale="preview.sale" :business="preview.sale.business" :mode="preview.mode"
       @printed="markPrinted" @close="closeReceipt" />
     <SalesHistory v-if="modal === 'history'" :key="cursors.length" :sales="sales" :busy="busy" :error="error"
@@ -873,6 +908,8 @@ body { margin: 0; }
 }
 
 h1 { font-size: 1.5rem; letter-spacing: -.04em; font-weight: 800; }
+.mode-badge.active { background: #d3fbe8; color: #15583d; }
+.mode-badge.failure { background: #fee2e2; color: #991b1b; }
 .mode-badge {
   background: #ffdb8d;
   color: #573100;

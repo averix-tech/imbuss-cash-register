@@ -1,7 +1,11 @@
 # Imbuss-bude
 
-Deutschsprachige Offline-Demokasse für einen österreichischen Imbissstand.
-Alle Verkäufe sind Testbuchungen. Die Ausdrucke sind als „DEMO – KEIN FISKALBELEG“ gekennzeichnet. Die RKSV-Anbindung steht noch aus.
+Deutschsprachige Offline-Kasse für einen österreichischen Imbissstand.
+Die Kasse startet im Demomodus. Die [RKSV-Inbetriebnahme](#rksv-inbetriebnahme)
+verbindet eine lokale Signaturkarte und schaltet den Echtbetrieb erst nach
+dokumentierter Registrierung und positiver Startbelegprüfung frei.
+Die Integration wurde mit einem Kartensimulator geprüft. Der Abnahmetest am
+echten Gerät mit FinanzOnline und dem konkreten Drucker steht noch aus.
 Sortiment, Kassentasten, Parkbestellungen und Verkäufe liegen lokal in SQLite. Noch nicht geparkte
 Entwürfe bleiben bis zum Kassieren im Arbeitsspeicher. Die Steuersätze
 des Demokatalogs sind Beispielwerte.
@@ -10,7 +14,7 @@ des Demokatalogs sind Beispielwerte.
 
 Benötigt werden Node.js 22.12+ mit npm, eine aktuelle stabile Rust-Toolchain und die
 Systembibliotheken für Tauri 2. Unter Linux gehören dazu ein C/C++-Compiler,
-pkg-config, GTK 3 und die Entwicklungspakete für WebKitGTK 4.1.
+pkg-config, GTK 3 und die Entwicklungspakete für WebKitGTK 4.1 und PC/SC (libpcsclite-dev).
 SQLite wird mitkompiliert.
 
 Einmal mit Netz im Projektverzeichnis ausführen, um Abhängigkeiten für die aktuelle Plattform zu laden.
@@ -34,6 +38,100 @@ Die Befehle gelten für Linux. Der Build bettet die statische Oberfläche samt
 Schrift und Illustrationen ein. Die fertige App benötigt weder Node.js noch einen
 laufenden Server. Sie verwendet die WebView des Systems. Installationspakete
 sind in dieser Phase deaktiviert.
+
+## RKSV-Inbetriebnahme
+
+Die Einrichtung erfolgt je Kasse einmal. Vor dem Einsatz die Artikel, Steuersätze
+und Trinkgeldregelung prüfen. Die Kasse behandelt Bartrinkgeld als getrennt
+vereinnahmtes Trinkgeld für das Personal. Nur der Warenwert nach Rabatt geht
+in den Umsatzzähler ein. Die Demo bleibt bis zum Startbeleg verfügbar.
+Den Probelauf daher vorher abschließen. Alte Demobelege bleiben als solche
+gekennzeichnet und fehlen bewusst im DEP. Am Umstellungstag beginnt der
+Produktivbericht mit dem Startbeleg. Den Demobericht bei Bedarf vorher sichern.
+
+1. Aktivierte **A-Trust a.sign RK CHIP** in einen PC/SC-Leser stecken.
+   Unter Linux werden pcscd, ein passender Lesertreiber und libpcsclite benötigt.
+   Der App die Karten-PIN über die Prozessvariable `RKSV_CARD_PIN` bereitstellen.
+   Optional mit `RKSV_READER` den Leser auswählen. Die PIN weder im Projekt
+   noch in der Shell-Historie hinterlegen. Den [Gerätetest](src-tauri/rksv-signer/README.md)
+   einschließlich Kartenwechsel und Wiederverbindung vor der Inbetriebnahme durchführen.
+   Die App unterstützt eine registrierte Karte pro Kasse.
+2. Unter **Schicht → RKSV** den Betrieb mit Anschrift, Steuernummer oder UID
+   und eindeutiger Kassen-ID anlegen. Signaturgerät prüfen, AES-Schlüssel
+   erzeugen und die Demoschicht abschließen. Die Kassendatenbank und ihre
+   Sicherungen enthalten den AES-Schlüssel. Zugriff einschränken und Datenträger
+   verschlüsseln. Die Karte hält den privaten Signaturschlüssel.
+3. **Startbeleg erstellen und drucken**. Dieser erste signierte Nullbeleg legt
+   die Kassen-ID, den Belegkopf und den Schlüssel fest. Bei einem Fehler
+   die Ursache beheben und denselben Schritt wiederholen. Bis zur Freigabe
+   können keine Umsätze gebucht werden.
+4. Binnen einer Woche in [FinanzOnline](https://finanzonline.bmf.gv.at/)
+   unter Registrierkassen die Signaturerstellungseinheit mit Anbieter A-Trust
+   und Zertifikatsseriennummer (hexadezimal) sowie die Kasse mit ihrer ID
+   und dem AES-Schlüssel registrieren. Die Anzeige des Schlüssels im Assistenten
+   endet nach 60 Sekunden. Den Schlüssel gesondert sicher verwahren und den
+   Prüfwert vergleichen. Beide Meldungen bestätigen, Datum und ggf. Referenz
+   festhalten. Die Kasse übermittelt keine Meldung selbst.
+5. In FinanzOnline einen Authentifizierungscode zur Belegprüfung anfordern.
+   Unmittelbar nach der Registrierung mit der BMF-Belegcheck-App den QR-Code
+   des Startbelegs prüfen. Ergebnis, Datum und prüfende Person in der Kasse
+   protokollieren und das Prüfprotokoll mit dem Beleg aufbewahren. Bei einem
+   Fehler bleibt der Verkauf gesperrt. Ursache beheben und erneut prüfen.
+   Nur ein tatsächlich positives Ergebnis als erfolgreich bestätigen.
+6. Bei **RKSV aktiv** eine neue Schicht eröffnen. Die Kasse signiert lokal
+   auch ohne Internet. Jeder Verkauf und jedes Storno schreibt Beleg,
+   Zähler und Verkettung in derselben SQLite-Transaktion wie die Buchung.
+   Die fortlaufende Fiskalnummer umfasst auch Sonderbelege. Der Verlauf
+   verwendet die gesondert aufgedruckte Vorgangsnummer.
+
+### Sonderbelege, Datensicherung und Ausfall
+
+- Unter **Schicht → RKSV** erstellt „Training“ einen Übungsbeleg über
+  1,00 € mit 10 % USt ohne Umsatz oder Geldbewegung. „Nullbeleg“ dient der
+  Kontrolle. Sonderbelege lassen sich über die Fiskalnummer wieder öffnen.
+- Nach dem letzten Umsatz des Monats den Monatsbeleg erzeugen. Der Dezemberabschluss
+  ist der Jahresbeleg. Diesen ausdrucken, mit der BMF-Belegcheck-App prüfen,
+  das Ergebnis erfassen und beides aufbewahren. Offene Abschlüsse in zeitlicher
+  Reihenfolge vor der nächsten neuen Zahlung nachholen.
+- **DEP exportieren & prüfen** prüft Buchungsjournal, gespeicherte QR-Daten,
+  Signaturen, Reihenfolge und Umsatzzähler. Das vollständige JSON liegt in
+  `Exporte/DEP-*.json` beim lokalen Datenbankpaar. Mindestens vierteljährlich
+  auf ein separates externes Medium sichern. Die automatische lokale
+  Datensicherung und der Tagesbericht ersetzen diesen Schritt nicht.
+- **Signaturausfall**. Wenn möglich auf eine andere funktionierende Kasse
+  wechseln. Andernfalls weitergeführte Buchungen tragen den Hinweis
+  „Sicherheitseinrichtung ausgefallen“ im Druck und im Code. Bei Signaturfehler
+  einer Verkaufsbuchung wechselt die Kasse automatisch in diesen Zustand.
+  Einen bereits bekannten Defekt unter RKSV erfassen. Nach Behebung dort
+  **Wiederherstellen & Sammelbeleg erstellen** wählen. Erst die erfolgreiche
+  Signatur dieses Nullbelegs beendet den Ausfall. Alle ursprünglichen Belege
+  bleiben unverändert. Bei einem nicht nur vorübergehenden Ausfall (über
+  48 Stunden) Beginn und Ende ohne unnötigen Aufschub in FinanzOnline melden.
+- Bei Ausfall der gesamten Kasse eine Ersatzkasse nutzen. Falls keine zur
+  Verfügung steht, händische Belege mit Durchschrift ausstellen, Zweitschriften
+  aufbewahren und die Umsätze nacherfassen. Bei dauerhaftem Kartendefekt oder
+  fehlenden DEP-Einträgen den letzten Stand fachlich klären. Der Wechsel auf
+  ein anderes Zertifikat im laufenden DEP ist in dieser Version nicht unterstützt.
+  Keinesfalls einen älteren Sicherungsstand parallel weiterbetreiben.
+
+Grundlagen sind die [BMF-Detailspezifikation und Referenzdaten](https://www.bmf.gv.at/public/informationen/registrierkassen-beispiele-detailspezifikation.html),
+die [RKSV §§ 6–10, 16–17 samt Anlage](https://ris.bka.gv.at/GeltendeFassung.wxe?Abfrage=Bundesnormen&Gesetzesnummer=20009390),
+das [FinanzOnline-Handbuch](https://finanzonline.bmf.gv.at/eLearning/BMF_Handbuch_Registrierkassen.pdf)
+und der [BMF-Erlass zu vorübergehenden Ausfällen](https://findok.bmf.gv.at/findok/iwg/84/84065/84065.1.pdf#page=34).
+
+### RKSV-Integration prüfen
+
+Der Test verwendet eine nur im Testprogramm eingebundene simulierte Karte,
+eine temporäre Kasse und den [unabhängigen Node-Prüfer](tests/rksv/README.md).
+Er simuliert auch einen Schreibfehler nach Signatur, Kartenausfall und Neustart.
+Für den Produktivbetrieb ist keine Testkarte auswählbar.
+
+```sh
+cargo test --locked --manifest-path src-tauri/Cargo.toml rksv_checkout -- --nocapture
+cargo test --locked --manifest-path src-tauri/rksv-core/Cargo.toml
+cargo test --locked --manifest-path src-tauri/rksv-signer/Cargo.toml --features pcsc
+node --test tests/rksv/rksv-pruefung.test.mjs
+```
 
 ## Sortiment und Kassentasten
 
@@ -133,7 +231,7 @@ bestätigen. Ist die Bewegung noch nicht gebucht, kann sie mit derselben ID
 erneut ausgeführt oder verworfen werden. Die Schicht lässt sich erst nach
 diesem Abgleich schließen.
 
-## Probelauf
+## Probelauf im Demomodus
 
 Zuerst eine Schicht eröffnen, beispielsweise mit 100 € Wechselgeld.
 

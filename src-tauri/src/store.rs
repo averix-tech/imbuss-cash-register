@@ -22,8 +22,11 @@ const MIGRATION_0005: &str = include_str!("../migrations/0005_catalog.sql");
 const MIGRATION_0006: &str = include_str!("../migrations/0006_integrity.sql");
 const MIGRATION_0007: &str = include_str!("../migrations/0007_operations.sql");
 /// Aktuelle Schemaversion (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 8;
+pub const SCHEMA_VERSION: i64 = 9;
 
+mod fiscal;
+#[cfg(test)]
+pub(crate) use fiscal::{test_card, test_time};
 mod operations;
 pub(crate) use operations::check_journal_complete;
 #[cfg(test)]
@@ -50,6 +53,9 @@ pub(crate) fn ensure_known_schema(conn: &Connection) -> Result<i64, String> {
                 || !table_has_column(conn, "receipt_profiles", "first_sale_id")?
                 || !table_has_column(conn, "journal_entries", "tip_cents")?
                 || !table_has_column(conn, "pending_movement", "payload")?
+                || !table_has_column(conn, "fiscal_state", "config")?
+                || !table_has_column(conn, "fiscal_receipts", "receipt")?
+                || !table_has_column(conn, "fiscal_events", "event")?
                 || !table_has_column(conn, "payments", "tip_cents")?))
     {
         return Err(NEWER_SCHEMA.into());
@@ -295,6 +301,7 @@ pub struct SalesPage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaleRecord {
+    pub fiscal: Option<serde_json::Value>,
     pub business: ReceiptBusiness,
     pub sale_id: i64,
     pub request_id: String,
@@ -391,6 +398,7 @@ impl Store {
             return Err("Gespeicherte Daten verletzen die Datenbankintegrität.".into());
         }
         operations::check_journal_complete(&conn)?;
+        fiscal::verify(&conn)?;
 
         Ok(Store {
             conn: Mutex::new(conn),
@@ -758,6 +766,7 @@ impl Store {
             cash_cents,
         )?;
 
+        fiscal::book(&tx, sale_id)?;
         bump_generation(&tx)?;
         tx.commit()
             .map_err(|e| format!("Transaktion konnte nicht abgeschlossen werden: {e}"))?;
@@ -1121,6 +1130,7 @@ impl Store {
             cash_cents,
         )?;
 
+        fiscal::book(&tx, reversal_id)?;
         bump_generation(&tx)?;
         tx.commit()
             .map_err(|e| format!("Transaktion konnte nicht abgeschlossen werden: {e}"))?;
@@ -1804,6 +1814,7 @@ fn build_sale_record(
     };
     let reversed_by_sale_id = reversal_header.as_ref().map(|reversal| reversal.id);
     Ok(SaleRecord {
+        fiscal: fiscal::sale_receipt(conn, header.id)?,
         business: operations::receipt_business(conn, header.id)?,
         is_reversed: reversed_by_sale_id.is_some(),
         reversed_by_sale_id,
@@ -2073,6 +2084,8 @@ fn migrate_database(conn: &mut Connection) -> Result<(), String> {
             tx.execute_batch(include_str!("../migrations/0008_tips.sql"))
                 .map_err(|e| format!("Trinkgeldmigration fehlgeschlagen: {e}"))?;
         }
+        tx.execute_batch(include_str!("../migrations/0009_fiscal.sql"))
+            .map_err(|e| format!("RKSV-Migration fehlgeschlagen: {e}"))?;
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
             .map_err(|e| format!("Schemaversion konnte nicht gespeichert werden: {e}"))?;
         tx.commit()

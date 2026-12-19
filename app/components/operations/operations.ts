@@ -316,7 +316,7 @@ export function dailyReportCsv(report: DailyReport): string {
 
   lines.push(row(['Tagesbericht', raw(report.date)]))
   lines.push(row(['Erstellt', csvTime(report.generatedAt)]))
-  lines.push(row(['Hinweis', 'DEMO – KEIN FISKALBELEG']))
+  lines.push(row(['Hinweis', report.fiscal ? 'RKSV · Tagesbericht ab Inbetriebnahme' : 'DEMO – KEIN FISKALBELEG']))
   lines.push(row(['Beträge', 'Euro, Stornos und Entnahmen negativ']))
   blank()
 

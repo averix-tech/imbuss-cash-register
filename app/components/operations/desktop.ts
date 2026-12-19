@@ -1,3 +1,4 @@
+import { fiscal } from '../fiscal/desktop'
 import { invoke } from '@tauri-apps/api/core'
 import type { DailyReport, OperationsStorage, Shift } from './types'
 
@@ -29,7 +30,7 @@ function shift(row: StoredShift): Shift {
 
 type Gross = { count: number, grossCents: number }
 type StoredReport = Pick<DailyReport,
-  'cardRefundsConfirmedCents' | 'confirmedCardRefunds' | 'tipCents' | 'journal' | 'receipts' | 'vat' | 'openCardRefundCents' | 'depositsCents' | 'withdrawalsCents' | 'cashFlowCents'> & {
+  'fiscal' | 'cardRefundsConfirmedCents' | 'confirmedCardRefunds' | 'tipCents' | 'journal' | 'receipts' | 'vat' | 'openCardRefundCents' | 'depositsCents' | 'withdrawalsCents' | 'cashFlowCents'> & {
   sales: Gross
   reversals: Gross
   total: Gross
@@ -43,6 +44,7 @@ function book(command: string, request: object) {
 }
 
 export const operations: OperationsStorage = {
+  fiscal,
   movementJournal: {
     read: () => invoke('pending_movement'),
     prepare: request => invoke('prepare_movement', { request }),
@@ -71,6 +73,7 @@ export const operations: OperationsStorage = {
     return {
       ...row,
       date,
+      fiscal: row.fiscal,
       generatedAt: new Date().toISOString(),
       sales: { count: row.sales.count, amountCents: row.sales.grossCents },
       reversals: { count: row.reversals.count, amountCents: row.reversals.grossCents },

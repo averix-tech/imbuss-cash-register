@@ -1,0 +1,243 @@
+/* Gemeinsame Gestaltung von Beleg- und Sonderbelegdialog (scoped eingebunden). */
+.receipt-backdrop {
+  position: fixed;
+  inset: 0;
+  z-index: 80;
+  display: grid;
+  place-items: center;
+  padding: 12px;
+  background: rgb(18 40 64 / .55);
+}
+.receipt-dialog {
+  width: min(560px, 100%);
+  max-height: calc(100dvh - 24px);
+  overflow: hidden;
+  display: flex;
+  flex-direction: column;
+  border-radius: 18px;
+  background: white;
+  color: #122840;
+  box-shadow: 0 20px 60px rgb(18 40 64 / .32);
+  font-family: 'DM Sans Variable', system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  outline: none;
+}
+.receipt-dialog * { box-sizing: border-box; }
+.receipt-dialog :is(h2, p, dl, dd, ul) { margin: 0; }
+.receipt-dialog-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 16px 20px 12px;
+  border-bottom: 1px solid #dde4ed;
+}
+.receipt-head-title { display: flex; align-items: center; gap: 10px; min-width: 0; }
+.receipt-head-title svg { color: #175cd3; }
+.receipt-eyebrow {
+  color: #53687f;
+  font-size: .8rem;
+  font-weight: 750;
+  letter-spacing: .04em;
+  text-transform: uppercase;
+}
+h2 { font-size: 1.25rem; letter-spacing: -.03em; }
+button { font: inherit; color: inherit; cursor: pointer; touch-action: manipulation; }
+button:focus-visible { outline: 3px solid #175cd3; outline-offset: 2px; }
+.receipt-icon-button {
+  display: grid;
+  place-items: center;
+  min-width: 46px;
+  min-height: 46px;
+  border: 1px solid #d5e0ed;
+  border-radius: 12px;
+  background: #f5f8fc;
+}
+.receipt-preview {
+  flex: 1 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+  padding: 18px;
+  background: #eef2f7;
+}
+.receipt-paper {
+  width: min(340px, 100%);
+  min-width: 0;
+  /* Lange Namen ohne Leerzeichen dürfen nie über den Papierrand ragen. */
+  overflow-wrap: anywhere;
+  word-break: normal;
+  margin: 0 auto;
+  padding: 16px 16px 20px;
+  border-radius: 4px;
+  background: white;
+  box-shadow: 0 2px 10px rgb(18 40 64 / .14);
+  color: #111;
+  font-size: 13.5px;
+  line-height: 1.38;
+}
+.receipt-paper p,
+.receipt-paper dl,
+.receipt-paper ul { margin: 0; }
+.receipt-center { text-align: center; }
+.receipt-block { padding: 8px 0; border-bottom: 1px dashed #9aa6b4; }
+.receipt-small { font-size: 12px; color: #333; }
+.receipt-demo {
+  padding: 5px 4px;
+  border: 2px solid #111;
+  font-weight: 800;
+  text-align: center;
+  letter-spacing: .02em;
+}
+.receipt-demo--footer { margin-top: 10px !important; }
+.receipt-copy {
+  margin-top: 6px !important;
+  padding: 3px;
+  background: #111;
+  color: white;
+  font-size: 18px;
+  font-weight: 800;
+  letter-spacing: .3em;
+  text-align: center;
+}
+.receipt-business { font-size: 17px; font-weight: 800; }
+.receipt-paper :is(p, dt, dd, span, bdi, strong, li) { min-width: 0; overflow-wrap: anywhere; }
+.receipt-address { white-space: pre-line; }
+.receipt-meta div,
+.receipt-sums div,
+.receipt-payments div,
+.receipt-row {
+  display: flex;
+  justify-content: space-between;
+  gap: 10px;
+}
+.receipt-meta dt,
+.receipt-payments dt { color: #333; }
+.receipt-meta dd,
+.receipt-payments dd,
+.receipt-sums dd,
+.receipt-amount { flex: none; font-weight: 700; white-space: nowrap; }
+.receipt-meta dt,
+.receipt-payments dt,
+.receipt-sums dt,
+.receipt-row > span:first-child { flex: 1 1 auto; }
+.receipt-reason { flex-direction: column; gap: 0 !important; }
+.receipt-reason dd { font-weight: 600; white-space: normal; overflow-wrap: anywhere; }
+.receipt-flag {
+  margin-top: 8px !important;
+  padding: 4px;
+  border: 1px solid #111;
+  font-weight: 800;
+  text-align: center;
+}
+.receipt-lines {
+  list-style: none;
+  padding: 4px 0;
+  border-bottom: 1px dashed #9aa6b4;
+}
+.receipt-line { padding: 5px 0; break-inside: avoid; page-break-inside: avoid; }
+.receipt-row > span { overflow-wrap: anywhere; }
+.receipt-extra { padding-left: 10px; overflow-wrap: anywhere; }
+.receipt-total { font-size: 17px; font-weight: 800; padding-top: 4px; }
+.receipt-vat {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 12px;
+}
+.receipt-vat caption { text-align: left; font-weight: 700; padding-bottom: 3px; }
+.receipt-vat :is(th, td) { padding: 1px 0; text-align: right; font-weight: 500; }
+.receipt-vat :is(th, td):first-child { text-align: left; }
+.receipt-vat thead th { font-weight: 700; }
+.receipt-kind { font-weight: 800; letter-spacing: .12em; margin-top: 6px !important; }
+.receipt-big-number { font-size: 30px; font-weight: 800; line-height: 1.1; }
+.receipt-kitchen-lines { font-size: 17px; }
+.receipt-kitchen-item { display: flex; gap: 8px; font-weight: 700; }
+.receipt-kitchen-item bdi { flex: 1 1 auto; }
+.receipt-qty { flex: none; min-width: 2.4em; }
+.receipt-kitchen-extra { padding-left: 2.9em; font-size: 15px; font-weight: 600; }
+.receipt-kitchen-reprint { margin: 6px 0 2px !important; }
+.receipt-reprint-hint { font-weight: 700; }
+.receipt-kitchen-note {
+  margin-top: 3px !important;
+  padding: 3px 6px;
+  border-left: 4px solid #111;
+  font-size: 15px;
+  font-weight: 700;
+  overflow-wrap: anywhere;
+}
+.receipt-order-note { margin: 6px 0 !important; border-bottom: none; }
+.receipt-dialog-actions {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  align-items: center;
+  gap: 8px;
+  padding: 12px 20px 16px;
+  border-top: 1px solid #dde4ed;
+}
+.receipt-error {
+  flex: 1 1 100%;
+  padding: 9px 11px;
+  border-radius: 10px;
+  background: #ffebeb;
+  color: #942627;
+  font-weight: 600;
+}
+.receipt-secondary,
+.receipt-primary {
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  min-height: 52px;
+  padding: 0 18px;
+  border-radius: 12px;
+  font-weight: 750;
+  font-size: 1rem;
+}
+.receipt-secondary { border: 1px solid #cfdbea; background: white; }
+.receipt-primary { border: none; background: #175cd3; color: white; }
+
+/* Fiskalteil (RKSV) */
+.fiscal-outage {
+  margin: 8px 0 4px !important;
+  padding: 6px 4px;
+  border: 3px solid #000;
+  color: #000;
+  font-size: 15px;
+  font-weight: 900;
+  letter-spacing: .02em;
+  text-align: center;
+}
+.fiscal-outage--code { margin: 6px 0 0 !important; font-size: 13px; border-width: 2px; }
+.fiscal-training { font-size: 14px; }
+.fiscal-kind { text-transform: none; }
+.fiscal-receipt-id,
+.fiscal-register-id { white-space: normal !important; overflow-wrap: anywhere; text-align: right; }
+.fiscal-code {
+  margin: 0;
+  display: flex;
+  flex-direction: column;
+  align-items: center;
+  border-bottom: none;
+}
+/* Mindestens 45 mm breit, damit Module auf 203-dpi-Thermodruckern ≥ 0,5 mm sind. */
+.fiscal-code :deep(.fiscal-qr),
+.fiscal-code > svg { width: 220px; max-width: 100%; }
+.receipt-blocked {
+  display: flex;
+  gap: 10px;
+  max-width: 440px;
+  margin: 0 auto;
+  padding: 14px;
+  border: 2px solid #d92d20;
+  border-radius: 14px;
+  background: #fff6f5;
+  color: #942627;
+  line-height: 1.4;
+}
+.receipt-blocked svg { flex: none; margin-top: 2px; }
+.receipt-blocked strong { font-size: 1.05rem; }
+.receipt-blocked p, .receipt-blocked ul { margin: 6px 0 0; }
+.receipt-blocked ul { padding-left: 18px; font-weight: 650; }
+.receipt-primary:disabled { opacity: .5; cursor: not-allowed; }
+.receipt-kitchen-hint { font-weight: 700; }

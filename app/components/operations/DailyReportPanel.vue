@@ -100,7 +100,7 @@ function step(days: number): void {
 
     <template v-if="report">
       <h3 class="report-title">Tagesbericht {{ formatIsoDate(report.date) }}</h3>
-      <p class="muted">Erstellt {{ formatViennaDateTime(report.generatedAt) }} · DEMO – KEIN FISKALBELEG</p>
+      <p class="muted">Erstellt {{ formatViennaDateTime(report.generatedAt) }} · {{ report.fiscal ? 'RKSV · ab Inbetriebnahme' : 'DEMO – KEIN FISKALBELEG' }}</p>
 
       <p v-if="empty" class="empty-report" role="status">An diesem Tag gibt es keine Buchungen.</p>
 

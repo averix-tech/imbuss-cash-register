@@ -1,5 +1,5 @@
 import type { OperationsStorage } from '../operations/types'
-import type { ReceiptBusiness, HistorySearch } from '../receipts/receipt'
+import type { FiscalReceipt, ReceiptBusiness, HistorySearch } from '../receipts/receipt'
 import type { Catalog } from '../../domain/catalog'
 import type { ParkedOrder, Payment, ProductExtra, SaleLine, SaleRequest, SaleResult, VatBreakdown } from '../../domain/register'
 
@@ -54,6 +54,8 @@ export type SaleRecord = Omit<SaleHistoryEntry, 'timestamp' | 'reversed' | 'reve
   reversalReason: string | null
   reversedBySaleId: number | null
   reversal?: SaleReversal | null
+  /** Signierter RKSV-Beleg. Fehlt bei Demo-Altbelegen aus der Zeit vor der Inbetriebnahme. */
+  fiscal?: FiscalReceipt | null
 }
 
 export type SalePage = {

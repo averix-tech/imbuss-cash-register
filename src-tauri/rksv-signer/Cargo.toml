@@ -1,0 +1,30 @@
+[package]
+name = "rksv-signer"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "Offline-Signatur über die A-Trust a.sign RK CHIP (PC/SC, ES256) für die Imbuss-Bude-Kasse"
+
+[features]
+default = []
+# Echte Kartenleser über PC/SC (Windows: WinSCard, macOS: PCSC.framework,
+# Linux: pcsc-lite inkl. libpcsclite-dev zum Bauen).
+pcsc = ["dep:pcsc"]
+
+[dependencies]
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std", "pem"] }
+sha2 = { version = "0.10", features = ["oid"] }
+x509-cert = { version = "0.2", default-features = false, features = ["std", "builder"] }
+der = { version = "0.7", features = ["std"] }
+spki = { version = "0.7", features = ["std"] }
+zeroize = "1"
+getrandom = "0.3"
+pcsc = { version = "2", optional = true }
+
+[[example]]
+name = "hardware_check"
+required-features = ["pcsc"]
+
+[dev-dependencies]
+rksv-core = { path = "../rksv-core" }
+base64 = "0.22"

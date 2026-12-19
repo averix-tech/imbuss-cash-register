@@ -284,6 +284,7 @@ pub struct ConfirmedCardRefund {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DailyReport {
+    pub fiscal: bool,
     pub tip_cents: i64,
     pub shifts: Vec<Shift>,
     pub from: String,
@@ -422,7 +423,7 @@ fn stored_instant(conn: &Connection, value: &str) -> Result<String, String> {
 /// Werteabgleich des gesamten Bestands für Sicherungen (nur lesend):
 /// Beträge, Zeitpunkte, Baranteile und Zuordnung jeder Schicht-, Bewegungs-,
 /// Beleg- und Kartenerstattungszeile sowie gespeicherter Sollbestände.
-fn check_journal_values(conn: &Connection) -> Result<(), String> {
+pub(super) fn check_journal_values(conn: &Connection) -> Result<(), String> {
     check_journal_complete(conn)?;
     const AT: &str = "COALESCE(strftime('%Y-%m-%dT%H:%M:%fZ', {}), {})";
     let sale_at = AT.replace("{}", "s.created_at");
@@ -888,6 +889,7 @@ pub(super) fn ensure_request_unused(conn: &Connection, request_id: &str) -> Resu
     let used: bool = conn
         .query_row(
             "SELECT EXISTS(SELECT 1 FROM sales WHERE request_id = ?1) \
+             OR EXISTS(SELECT 1 FROM fiscal_receipts WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM shifts WHERE open_request_id = ?1 OR close_request_id = ?1) \
              OR EXISTS(SELECT 1 FROM cash_movements WHERE request_id = ?1)",
             [request_id],
@@ -1271,6 +1273,7 @@ impl Store {
     /// Prüft eine Sicherungskopie der Verkaufsdatei ausschließlich lesend
     /// gegen ihr Buchungsjournal. Ein widersprüchlicher Bestand schlägt fehl.
     pub(crate) fn verify_journal(conn: &Connection) -> Result<(), String> {
+        super::fiscal::verify(conn)?;
         pending_movement(conn)?;
         check_journal_values(conn)
     }
@@ -1306,6 +1309,7 @@ impl Store {
         self.write_once(
             |tx| Ok((receipt_business(tx, i64::MAX)? == business).then_some(())),
             |tx| {
+                super::fiscal::require_demo(tx)?;
                 tx.execute(
                     "INSERT INTO receipt_profiles VALUES ((SELECT COALESCE(MAX(id),0)+1 FROM sales),?1,?2,?3)
                      ON CONFLICT(first_sale_id) DO UPDATE SET name=excluded.name,address=excluded.address,register_id=excluded.register_id",
@@ -1651,6 +1655,11 @@ impl Store {
             return Err("Der Berichtszeitraum ist leer.".into());
         }
         let conn = self.lock()?;
+        let start = super::fiscal::report_start(&conn)?
+            .map(format_utc)
+            .filter(|at| at < &to);
+        let fiscal = start.is_some();
+        let from = start.map_or_else(|| from.clone(), |at| at.max(from.clone()));
         let journal = load_journal(&conn, "created_at >= ?1 AND created_at < ?2", &[&from, &to])?;
         let cash_movements =
             load_movements(&conn, "created_at >= ?1 AND created_at < ?2", &[&from, &to])?;
@@ -1827,6 +1836,7 @@ impl Store {
             })
             .collect::<Result<Vec<_>, String>>()?;
         Ok(DailyReport {
+            fiscal,
             tip_cents,
             shifts,
             from,

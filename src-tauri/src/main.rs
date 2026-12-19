@@ -246,6 +246,31 @@ fn search_sales(
 }
 
 #[tauri::command(async)]
+fn fiscal(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    request: serde_json::Value,
+) -> Result<serde_json::Value, String> {
+    let status = request["action"] == "status";
+    let result = register.fiscal(&data_dir(&app)?, request)?;
+    if status {
+        if let Some(window) = app.get_webview_window("main") {
+            let mode = if !result["outage"].is_null() {
+                "Signaturausfall"
+            } else if result["mode"] == "production" {
+                "RKSV aktiv"
+            } else if !result["startReceipt"].is_null() {
+                "Inbetriebnahme"
+            } else {
+                "Demomodus"
+            };
+            let _ = window.set_title(&format!("Imbuss-bude · {mode}"));
+        }
+    }
+    Ok(result)
+}
+
+#[tauri::command(async)]
 fn business(
     app: tauri::AppHandle,
     register: State<'_, Register>,
@@ -363,6 +388,7 @@ fn main() {
             close_shift,
             get_receipt,
             search_sales,
+            fiscal,
             business,
             save_business,
             daily_report,

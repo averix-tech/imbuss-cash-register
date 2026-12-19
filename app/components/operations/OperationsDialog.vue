@@ -1,5 +1,9 @@
 <script setup lang="ts">
-import { ArrowLeftRight, Building2, ClipboardList, Store, Wallet, X } from '@lucide/vue'
+import FiscalPanel from '../fiscal/FiscalPanel.vue'
+import SpecialReceiptDialog from '../receipts/SpecialReceiptDialog.vue'
+import type { FiscalReceipt } from '../fiscal/types'
+import type { FiscalReceipt as PrintReceipt } from '../receipts/receipt'
+import { ShieldCheck, ArrowLeftRight, Building2, ClipboardList, Store, Wallet, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import DailyReportPanel from './DailyReportPanel.vue'
 import MovementPanel from './MovementPanel.vue'
@@ -37,13 +41,35 @@ if (props.storage.business && props.storage.saveBusiness) {
   TABS.push({ id: 'business', label: 'Belegkopf', icon: Building2 })
 }
 
+if (props.storage.fiscal) TABS.push({ id: 'fiscal', label: 'RKSV', icon: ShieldCheck })
+const fiscalBusy = ref(false)
+const printing = ref(false)
+const special = ref<PrintReceipt>()
+async function printSpecial(receipt: FiscalReceipt) {
+  if (!props.storage.business || printing.value || special.value) return
+  printing.value = true
+  try {
+    profile.value = await props.storage.business()
+    const { kind, receiptNumber, createdAt, qrPayload, signatureFailed } = receipt
+    if (kind === 'normal' || kind === 'cancellation') throw new Error('Verkaufsbeleg bitte im Verlauf öffnen.')
+    special.value = { kind: kind === 'collective' ? 'recovery' : kind, receiptId: receiptNumber,
+      registerId: profile.value.registerId, issuedAt: createdAt, qrPayload, signatureFailed }
+  } catch (cause) {
+    error.value = errorText(cause, 'Sonderbeleg konnte nicht geöffnet werden.')
+  } finally {
+    printing.value = false
+  }
+}
+
 const profile = ref({ name: '', address: '', registerId: '' })
 const loaded = ref(false)
+const profileLocked = ref(false)
 async function loadProfile() {
   if (!props.storage.business || loaded.value) return
   busy.value = true
   try {
     profile.value = await props.storage.business()
+    profileLocked.value = !!(await props.storage.fiscal?.status())?.startReceipt
     loaded.value = true
   } catch (cause) {
     error.value = errorText(cause, 'Belegkopf konnte nicht geladen werden.')
@@ -69,7 +95,7 @@ async function saveProfile() {
 
 const dialog = ref<HTMLElement>()
 const tab = ref<OperationsTab>(props.initialTab ?? 'shift')
-const locked = computed(() => busy.value)
+const locked = computed(() => busy.value || fiscalBusy.value || printing.value || !!special.value)
 
 function select(next: OperationsTab): void {
   if (locked.value || tab.value === next) return
@@ -196,12 +222,15 @@ onUnmounted(() => {
         <!-- KeepAlive: Eingaben bleiben beim Wechsel der Bereiche erhalten. -->
         <form v-if="tab === 'business'" class="card profile" @submit.prevent="saveProfile">
           <h3>Betriebsdaten für neue Belege</h3>
-          <p class="muted">Bereits gebuchte Belege behalten ihren bisherigen Belegkopf.</p>
-          <label class="field">Betriebsname<input v-model.trim="profile.name" required maxlength="80" :disabled="busy || !loaded"></label>
-          <label class="field">Anschrift<input v-model.trim="profile.address" required maxlength="160" :disabled="busy || !loaded"></label>
-          <label class="field">Kassennummer<input v-model.trim="profile.registerId" required maxlength="30" :disabled="busy || !loaded"></label>
-          <button type="submit" class="primary-button" :disabled="busy || !loaded">Belegkopf speichern</button>
+          <p v-if="profileLocked" class="muted">Der Belegkopf ist seit dem RKSV-Startbeleg festgeschrieben.</p>
+          <p v-else class="muted">Bereits gebuchte Belege behalten ihren bisherigen Belegkopf.</p>
+          <label class="field">Betriebsname<input v-model.trim="profile.name" required maxlength="80" :disabled="profileLocked || busy || !loaded"></label>
+          <label class="field">Anschrift<input v-model.trim="profile.address" required maxlength="160" :disabled="profileLocked || busy || !loaded"></label>
+          <label class="field">Kassennummer<input v-model.trim="profile.registerId" required :maxlength="profileLocked ? 40 : 30" :disabled="profileLocked || busy || !loaded"></label>
+          <button type="submit" class="primary-button" :disabled="profileLocked || busy || !loaded">Belegkopf speichern</button>
         </form>
+        <FiscalPanel v-if="tab === 'fiscal' && storage.fiscal" :storage="storage.fiscal"
+          @busy="fiscalBusy = $event" @print="printSpecial" @changed="loaded = false; emit('changed')" />
         <KeepAlive v-if="!(shiftError || recovery) || tab === 'report' || tab === 'business'">
           <ShiftPanel v-if="tab === 'shift'" :ops="ops" @movement="select('movement')" />
           <MovementPanel v-else-if="tab === 'movement'" :ops="ops" @open-shift="select('shift')" />
@@ -214,6 +243,7 @@ onUnmounted(() => {
       </footer>
     </section>
   </div>
+  <SpecialReceiptDialog v-if="special" :business="profile" :fiscal="special" @close="special = undefined" />
 </template>
 
 <style scoped src="./operations.css"></style>

@@ -1,0 +1,18 @@
+[package]
+name = "rksv-core"
+version = "0.1.0"
+edition = "2021"
+publish = false
+description = "RKSV-Beleglogik (R1): Belegaufbereitung, Verkettung, Umsatzzähler und DEP für die Imbuss-Bude-Kasse"
+
+[dependencies]
+aes = "0.8"
+ctr = "0.9"
+sha2 = "0.10"
+p256 = { version = "0.13", default-features = false, features = ["ecdsa", "std"] }
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+jiff = { version = "0.2", default-features = false, features = ["std", "tzdb-bundle-always"] }
+getrandom = "0.3"
+zeroize = "1"

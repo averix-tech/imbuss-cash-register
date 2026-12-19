@@ -13,6 +13,10 @@ serde = { version = "1", features = ["derive"] }
 rusqlite = { version = "0.37", features = ["bundled"] }
 serde_json = "1"
 regex = "1"
+rksv-core = { path = "rksv-core" }
+rksv-signer = { path = "rksv-signer", features = ["pcsc"] }
+base64 = "0.22"
+jiff = "0.2"
 
 [profile.dev]
 debug = 0

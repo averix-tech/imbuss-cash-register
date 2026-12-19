@@ -267,6 +267,25 @@ impl Register {
         })
     }
 
+    pub fn fiscal(
+        &self,
+        dir: &Path,
+        request: serde_json::Value,
+    ) -> Result<serde_json::Value, String> {
+        let read = matches!(
+            request["action"].as_str(),
+            Some("status" | "reveal" | "findSpecial")
+        );
+        self.with_session(dir, !read, |session| {
+            session.check_pair()?;
+            if read {
+                session.store.fiscal(dir, request)
+            } else {
+                session.ledger_change(|store| store.fiscal(dir, request))
+            }
+        })
+    }
+
     pub fn business(&self, dir: &Path) -> Result<crate::store::ReceiptBusiness, String> {
         self.with_session(dir, false, |s| s.store.business())
     }
@@ -1115,6 +1134,7 @@ impl Session {
         if self.store.status(&planned(&request))?.is_some() {
             return Err(UNKNOWN.into());
         }
+        self.store.allow_payment()?;
         // Neue Zahlungen nur in offener Schicht; bestehende bleiben abschließbar.
         if !self.store.has_open_shift().map_err(storage_error)? {
             return Err(NO_OPEN_SHIFT.into());
@@ -1386,6 +1406,8 @@ mod tests {
         }
     }
 
+    #[path = "fiscal_test.rs"]
+    mod fiscal_test;
     fn bosna(id: &str) -> SaleRequest {
         let product = catalog::product("bosna").unwrap();
         SaleRequest {
