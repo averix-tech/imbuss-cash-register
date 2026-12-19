@@ -132,7 +132,10 @@ export type DailyReport = {
   sales: ReportAmounts
   reversals: ReportAmounts
   /** Umsatz = sales.amountCents + reversals.amountCents. */
-  netCents: number
+  revenueCents: number
+  depositsCents: number
+  withdrawalsCents: number
+  cashFlowCents: number
   payments: PaymentTotal[]
   vat: VatTotal[]
   receipts: ReportReceipt[]

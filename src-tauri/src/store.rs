@@ -1165,7 +1165,6 @@ impl Store {
         if updated != 1 {
             return Err("Kartenerstattung konnte nicht bestätigt werden.".into());
         }
-        verify_reversal_sale(&tx, &header)?;
         // Reine Bestätigung: kein zweiter Umsatz und keine Bargeldbewegung.
         operations::journal_sale(
             &tx,
@@ -1174,6 +1173,7 @@ impl Store {
             card.amount_cents,
             0,
         )?;
+        verify_reversal_sale(&tx, &header)?;
         bump_generation(&tx)?;
         tx.commit()
             .map_err(|e| format!("Transaktion konnte nicht abgeschlossen werden: {e}"))?;
@@ -1579,12 +1579,15 @@ fn verify_original_sale(conn: &Connection, header: &SaleHeader) -> Result<Verifi
     if sum != header.total_cents || change_sum != header.change_cents {
         return Err("Gespeicherter Verkauf ist inkonsistent und für Buchungen gesperrt.".into());
     }
-    Ok(VerifiedSale {
-        header: header.clone(),
-        lines,
-        payments,
-        vat,
-    })
+    operations::check_record(
+        conn,
+        VerifiedSale {
+            header: header.clone(),
+            lines,
+            payments,
+            vat,
+        },
+    )
 }
 
 fn verify_reversal_sale(conn: &Connection, header: &SaleHeader) -> Result<VerifiedSale, String> {
@@ -1723,12 +1726,15 @@ fn verify_reversal_sale(conn: &Connection, header: &SaleHeader) -> Result<Verifi
             }
         }
     }
-    Ok(VerifiedSale {
-        header: header.clone(),
-        lines,
-        payments,
-        vat,
-    })
+    operations::check_record(
+        conn,
+        VerifiedSale {
+            header: header.clone(),
+            lines,
+            payments,
+            vat,
+        },
+    )
 }
 
 /// Baut den Anzeige-Datensatz eines Verkaufs inklusive optionaler Gegenbuchung.
@@ -1782,7 +1788,7 @@ fn build_sale_record(
         reversed_by_sale_id,
         sale_id: header.id,
         request_id: header.request_id,
-        created_at: header.created_at,
+        created_at: verified.header.created_at,
         is_demo_bar_sale: header.is_demo_bar_sale,
         note: header.note,
         discount_cents: header.discount_cents,
@@ -1802,7 +1808,8 @@ fn build_sale_record(
 /// Zusammenfassung einer Gegenbuchung. `card_refund_cents` ist der positive
 /// Erstattungsbetrag; bestätigt ist er nur mit gespeichertem Zeitpunkt.
 fn reversal_info(conn: &Connection, reversal: &SaleHeader) -> Result<ReversalInfo, String> {
-    let payments = verify_reversal_sale(conn, reversal)?.payments;
+    let verified = verify_reversal_sale(conn, reversal)?;
+    let payments = verified.payments;
     let mut card_refund_cents: i64 = 0;
     let mut card_refund_confirmed = false;
     for payment in payments
@@ -1819,7 +1826,7 @@ fn reversal_info(conn: &Connection, reversal: &SaleHeader) -> Result<ReversalInf
     }
     Ok(ReversalInfo {
         sale_id: reversal.id,
-        created_at: reversal.created_at.clone(),
+        created_at: verified.header.created_at,
         total_cents: reversal.total_cents,
         reason: reversal
             .reversal_reason

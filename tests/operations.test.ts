@@ -106,7 +106,7 @@ function emptyReport(date = '2026-12-19'): DailyReport {
     generatedAt: '2026-12-19T19:00:00.000Z',
     sales: { count: 0, amountCents: 0 },
     reversals: { count: 0, amountCents: 0 },
-    netCents: 0,
+    revenueCents: 0, depositsCents: 0, withdrawalsCents: 0, cashFlowCents: 0,
     payments: [
       { method: 'cash', salesCents: 0, reversalCents: 0, totalCents: 0 },
       { method: 'card', salesCents: 0, reversalCents: 0, totalCents: 0 },

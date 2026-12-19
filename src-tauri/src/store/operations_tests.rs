@@ -265,6 +265,10 @@ fn phase_one_sales_are_journaled_on_migration() {
     let report = store
         .daily_report("2025-12-31T23:00:00.000Z", "2026-01-01T23:00:00Z")
         .unwrap();
+    assert_eq!(
+        store.get_receipt(1).unwrap().created_at,
+        "2026-01-01T10:00:00.000Z"
+    );
     assert_eq!(report.sales.gross_cents, price("bosna"));
     assert_eq!(report.payments[0].total_cents, price("bosna"));
     // Ohne Journalzeile wird die Datei nicht geöffnet.
@@ -739,4 +743,47 @@ fn receipt_header_is_stable_across_edits_and_restarts() {
         "Stand West"
     );
     assert_eq!(store.get_receipt(second.sale_id).unwrap().business, profile);
+}
+
+#[test]
+fn matching_total_does_not_hide_swapped_cash_movements() {
+    let db = TempDb::new("movement-match");
+    let store = Store::open(&db.path).unwrap();
+    let shift = open(&store, "open", 10000);
+    store
+        .cash_movement(&movement("a", CashMovementKind::Deposit, 500))
+        .unwrap();
+    store
+        .cash_movement(&movement("b", CashMovementKind::Deposit, 600))
+        .unwrap();
+    db.exec(
+        "DROP TRIGGER cash_movements_no_update;
+             UPDATE cash_movements SET amount_cents = 1100 - amount_cents;",
+    );
+    let (from, to) = now_bounds(&db);
+    assert_eq!(store.daily_report(&from, &to).unwrap_err(), INCONSISTENT);
+    assert_eq!(
+        store
+            .close_shift(&close("close", shift.shift_id, 11100))
+            .unwrap_err(),
+        INCONSISTENT
+    );
+    assert_eq!(
+        db.count("SELECT COUNT(*) FROM shifts WHERE open_slot = 1"),
+        1
+    );
+}
+
+#[test]
+fn inconsistent_cash_split_blocks_receipt_and_reversal() {
+    let db = TempDb::new("split-match");
+    let store = Store::open(&db.path).unwrap();
+    open(&store, "open", 10000);
+    let sale = store.save_demo_sale(sale_request("one", 300, 300)).unwrap();
+    db.exec("UPDATE payments SET amount_cents = amount_cents + CASE method WHEN 'cash' THEN 1 ELSE -1 END,
+             tendered_cents = tendered_cents + CASE method WHEN 'cash' THEN 1 ELSE -1 END;");
+    assert_eq!(store.get_receipt(sale.sale_id).unwrap_err(), INCONSISTENT);
+    assert!(store.search_sales(&SalesQuery::default()).is_err());
+    assert!(reverse(&store, "cancel", sale.sale_id).is_err());
+    assert_eq!(db.count("SELECT COUNT(*) FROM sales"), 1);
 }

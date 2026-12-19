@@ -481,6 +481,64 @@ fn verified_split(verified: &VerifiedSale) -> Result<(i64, i64), String> {
     Ok((cash, card))
 }
 
+/// Auch Verlauf, Nachdruck und Storno müssen dieselben Beträge und den
+/// gleichen Zeitpunkt verwenden wie das Journal. SQLite normalisiert
+/// Zeitstempel älterer Belege ohne Zeitzonenangabe auf UTC.
+pub(super) fn check_record(
+    conn: &Connection,
+    mut sale: VerifiedSale,
+) -> Result<VerifiedSale, String> {
+    let (cash, _) = verified_split(&sale)?;
+    let kind = if sale.header.is_reversal {
+        "reversal"
+    } else {
+        "sale"
+    };
+    let confirmed = sale
+        .payments
+        .iter()
+        .find(|p| p.refund_status == REFUND_CONFIRMED);
+    let at = conn.query_row(
+        "SELECT j.created_at FROM journal_entries j
+         LEFT JOIN journal_entries refund ON refund.sale_id = j.sale_id AND refund.kind = 'card_refund'
+         WHERE j.kind = ?1 AND j.sale_id = ?2 AND j.amount_cents = ?3 AND j.cash_cents = ?4
+           AND j.created_at = strftime('%Y-%m-%dT%H:%M:%fZ', ?5)
+           AND refund.amount_cents IS ?6
+           AND refund.created_at IS strftime('%Y-%m-%dT%H:%M:%fZ', ?7)",
+        params![kind, sale.header.id, sale.header.total_cents, cash, sale.header.created_at,
+            confirmed.map(|p| p.amount_cents), confirmed.and_then(|p| p.refund_confirmed_at.as_deref())],
+        |r| r.get(0),
+    ).optional().map_err(sql("Beleg konnte nicht mit dem Journal abgeglichen werden"))?;
+    sale.header.created_at = at.ok_or(INCONSISTENT)?;
+    Ok(sale)
+}
+
+/// Bewegungen und Journal sind getrennt nach ihrer fortlaufenden ID sortiert.
+/// Jede Bewegung wurde mit ihrer Journalzeile in einer Transaktion erzeugt.
+fn check_movements(entries: &[JournalEntry], movements: &[CashMovement]) -> Result<(), String> {
+    let mut rows = entries.iter().filter(|e| e.movement_id.is_some());
+    for movement in movements {
+        let entry = rows.next().ok_or(INCONSISTENT)?;
+        let signed = match movement.kind {
+            CashMovementKind::Deposit => movement.amount_cents,
+            CashMovementKind::Withdrawal => -movement.amount_cents,
+        };
+        if entry.movement_id != Some(movement.movement_id)
+            || entry.shift_id != Some(movement.shift_id)
+            || entry.created_at != movement.created_at
+            || entry.kind.as_str() != movement.kind.as_str()
+            || entry.amount_cents != signed
+            || entry.cash_cents != signed
+        {
+            return Err(INCONSISTENT.into());
+        }
+    }
+    if rows.next().is_some() {
+        return Err(INCONSISTENT.into());
+    }
+    Ok(())
+}
+
 /// Prüft einen Beleg vollständig und gleicht ihn mit seiner Journalzeile ab.
 fn verify_with_journal(
     conn: &Connection,
@@ -576,6 +634,7 @@ fn summarize_shift(conn: &Connection, row: ShiftRow, verify: bool) -> Result<Shi
         movements,
     };
     let mut opened = 0;
+    let mut closed = 0;
     for entry in &entries {
         match entry.kind {
             JournalKind::Sale | JournalKind::Reversal => {
@@ -615,45 +674,26 @@ fn summarize_shift(conn: &Connection, row: ShiftRow, verify: bool) -> Result<Shi
             }
             JournalKind::ShiftOpen => {
                 opened += 1;
-                if entry.amount_cents != shift.opening_cents {
+                if entry.amount_cents != shift.opening_cents || entry.created_at != shift.opened_at
+                {
                     return Err(INCONSISTENT.into());
                 }
             }
             JournalKind::ShiftClose => {
-                if Some(entry.amount_cents) != shift.counted_cents {
+                closed += 1;
+                if Some(entry.amount_cents) != shift.counted_cents
+                    || Some(&entry.created_at) != shift.closed_at.as_ref()
+                {
                     return Err(INCONSISTENT.into());
                 }
             }
             JournalKind::CardRefund => {}
         }
     }
-    if opened != 1 {
+    if opened != 1 || closed != i32::from(!shift.is_open) {
         return Err(INCONSISTENT.into());
     }
-    // Bewegungen und Journal müssen sich decken.
-    let journal_moves = entries
-        .iter()
-        .filter(|e| matches!(e.kind, JournalKind::Deposit | JournalKind::Withdrawal))
-        .count();
-    if journal_moves != shift.movements.len() {
-        return Err(INCONSISTENT.into());
-    }
-    let mut movement_deposits = 0i64;
-    let mut movement_withdrawals = 0i64;
-    for movement in &shift.movements {
-        match movement.kind {
-            CashMovementKind::Deposit => {
-                movement_deposits = add(movement_deposits, movement.amount_cents)?
-            }
-            CashMovementKind::Withdrawal => {
-                movement_withdrawals = add(movement_withdrawals, movement.amount_cents)?
-            }
-        }
-    }
-    if movement_deposits != shift.deposits_cents || movement_withdrawals != shift.withdrawals_cents
-    {
-        return Err(INCONSISTENT.into());
-    }
+    check_movements(&entries, &shift.movements)?;
     shift.expected_cents = add(
         sub(
             add(shift.opening_cents, shift.deposits_cents)?,
@@ -1255,12 +1295,9 @@ impl Store {
         }
         let conn = self.lock()?;
         let journal = load_journal(&conn, "created_at >= ?1 AND created_at < ?2", &[&from, &to])?;
-        let cash_movements = load_movements(
-            &conn,
-            "id IN (SELECT movement_id FROM journal_entries WHERE created_at >= ?1 \
-             AND created_at < ?2 AND movement_id IS NOT NULL)",
-            &[&from, &to],
-        )?;
+        let cash_movements =
+            load_movements(&conn, "created_at >= ?1 AND created_at < ?2", &[&from, &to])?;
+        check_movements(&journal, &cash_movements)?;
 
         let mut sales = ReportAmounts::default();
         let mut reversals = ReportAmounts::default();
@@ -1329,6 +1366,10 @@ impl Store {
                     });
                 }
                 JournalKind::CardRefund => {
+                    // Erstattung kann an einem späteren Tag als das Storno bestätigt werden.
+                    let id = entry.sale_id.ok_or(INCONSISTENT)?;
+                    let header = load_sale_header_by_id(&conn, id)?.ok_or(INCONSISTENT)?;
+                    verify_reversal_sale(&conn, &header)?;
                     card_refunds_confirmed_cents =
                         sub(card_refunds_confirmed_cents, entry.amount_cents)?;
                 }
@@ -1352,16 +1393,6 @@ impl Store {
         if stored != sales.count + reversals.count {
             return Err(INCONSISTENT.into());
         }
-        let movement_total = cash_movements.iter().try_fold((0i64, 0i64), |acc, m| {
-            Ok::<_, String>(match m.kind {
-                CashMovementKind::Deposit => (add(acc.0, m.amount_cents)?, acc.1),
-                CashMovementKind::Withdrawal => (acc.0, add(acc.1, m.amount_cents)?),
-            })
-        })?;
-        if movement_total != (deposits_cents, withdrawals_cents) {
-            return Err(INCONSISTENT.into());
-        }
-
         let total = ReportAmounts {
             count: sales.count + reversals.count,
             gross_cents: add(sales.gross_cents, reversals.gross_cents)?,

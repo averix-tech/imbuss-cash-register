@@ -130,40 +130,58 @@ export type ReportCheck = { ok: boolean, label: string, expectedCents: number, a
 export function reportChecks(report: DailyReport): ReportCheck[] {
   const sum = (values: number[]) => values.reduce((total, value) => total + value, 0)
   const revenueJournal = report.journal.filter(entry => entry.kind === 'sale' || entry.kind === 'reversal')
-  const checks: Array<Omit<ReportCheck, 'ok'>> = [
-    {
-      label: 'Verkäufe + Stornos = Umsatz',
-      expectedCents: report.netCents,
-      actualCents: report.sales.amountCents + report.reversals.amountCents,
-    },
-    {
-      label: 'Zahlungsarten = Umsatz',
-      expectedCents: report.netCents,
-      actualCents: sum(report.payments.map(payment => payment.totalCents)),
-    },
-    {
-      label: 'USt-Gruppen brutto = Umsatz',
-      expectedCents: report.netCents,
-      actualCents: sum(report.vat.map(group => group.total.grossCents)),
-    },
-    {
-      label: 'Belege = Umsatz',
-      expectedCents: report.netCents,
-      actualCents: sum(report.receipts.map(receipt => receipt.totalCents)),
-    },
-    {
-      label: 'Journal (Verkäufe und Stornos) = Umsatz',
-      expectedCents: report.netCents,
-      actualCents: sum(revenueJournal.map(entry => entry.amountCents)),
-    },
-    {
-      label: 'Anzahl Belege im Journal',
-      expectedCents: report.sales.count + report.reversals.count,
-      actualCents: revenueJournal.length,
-      count: true,
-    },
-  ]
-  return checks.map(check => ({ ...check, ok: check.expectedCents === check.actualCents }))
+  const checks: ReportCheck[] = []
+  function compare(label: string, expectedCents: number, actualCents: number, count = false) {
+    const ok = Number.isSafeInteger(expectedCents) && expectedCents === actualCents
+    checks.push({ label, expectedCents, actualCents, ok, count })
+  }
+  compare('Verkäufe + Stornos = Umsatz', report.revenueCents, report.sales.amountCents + report.reversals.amountCents)
+  compare('Zahlungsarten = Umsatz', report.revenueCents, sum(report.payments.map(p => p.totalCents)))
+  compare('USt-Gruppen brutto = Umsatz', report.revenueCents, sum(report.vat.map(v => v.total.grossCents)))
+  compare('Belege = Umsatz', report.revenueCents, sum(report.receipts.map(r => r.totalCents)))
+  compare('Journal (Verkäufe und Stornos) = Umsatz', report.revenueCents, sum(revenueJournal.map(e => e.amountCents)))
+  compare('Anzahl Belege im Journal', report.sales.count + report.reversals.count, revenueJournal.length, true)
+
+  // Eine Differenz bei Bar darf weder durch Karte noch durch ein Storno verdeckt werden.
+  for (const kind of ['sale', 'reversal'] as const) {
+    const reversal = kind === 'reversal'
+    const label = reversal ? 'Stornos' : 'Verkäufe'
+    const totals = reversal ? report.reversals : report.sales
+    const entries = revenueJournal.filter(e => e.kind === kind)
+    const receipts = report.receipts.filter(r => r.isReversal === reversal)
+    compare(label + ' · Anzahl', totals.count, entries.length, true)
+    compare(label + ' · Journal', totals.amountCents, sum(entries.map(e => e.amountCents)))
+    compare(label + ' · USt-Gruppen', totals.amountCents,
+      sum(report.vat.map(v => (reversal ? v.reversals : v.sales).grossCents)))
+    for (const method of ['cash', 'card'] as const) {
+      const payment = report.payments.find(p => p.method === method)
+      const amount = (reversal ? payment?.reversalCents : payment?.salesCents) ?? 0
+      const part = label + ' · ' + PAYMENT_LABELS[method]
+      compare(part + ' laut Belegen', amount, sum(receipts.map(r => method === 'cash' ? r.cashCents : r.cardCents)))
+      compare(part + ' laut Journal', amount, sum(entries.map(e => method === 'cash' ? e.cashCents : e.amountCents - e.cashCents)))
+    }
+  }
+  for (const p of report.payments) {
+    compare(PAYMENT_LABELS[p.method] + ' · Saldo', p.salesCents + p.reversalCents, p.totalCents)
+  }
+  for (const group of report.vat) {
+    const label = formatVatRate(group.vatRate)
+    for (const [part, title] of [['sales', 'Verkäufe'], ['reversals', 'Stornos'], ['total', 'Saldo']] as const) {
+      const v = group[part]
+      compare(label + ' · ' + title, v.grossCents, v.netCents + v.vatCents)
+    }
+    compare(label + ' · Brutto', group.total.grossCents, group.sales.grossCents + group.reversals.grossCents)
+    compare(label + ' · USt', group.total.vatCents, group.sales.vatCents + group.reversals.vatCents)
+  }
+  for (const kind of ['deposit', 'withdrawal'] as const) {
+    const expected = kind === 'deposit' ? report.depositsCents : -report.withdrawalsCents
+    compare(MOVEMENT_LABELS[kind] + ' laut Journal', expected, sum(report.journal.filter(e => e.kind === kind).map(e => e.cashCents)))
+    compare(MOVEMENT_LABELS[kind] + ' laut Liste', expected, sum(report.movements.filter(m => m.kind === kind).map(movementSignedCents)))
+  }
+  const cash = report.payments.find(p => p.method === 'cash')?.totalCents ?? 0
+  compare('Bargeldänderung', report.cashFlowCents, cash + report.depositsCents - report.withdrawalsCents)
+  compare('Bargeldänderung laut Journal', report.cashFlowCents, sum(report.journal.map(e => e.cashCents)))
+  return checks
 }
 
 // ---------------------------------------------------------------------------
@@ -237,7 +255,7 @@ export function dailyReportCsv(report: DailyReport): string {
   lines.push(row(['Übersicht', 'Anzahl', 'Betrag']))
   lines.push(row(['Verkäufe', raw(report.sales.count), amount(report.sales.amountCents)]))
   lines.push(row(['Stornos', raw(report.reversals.count), amount(report.reversals.amountCents)]))
-  lines.push(row(['Umsatz', raw(''), amount(report.netCents)]))
+  lines.push(row(['Umsatz', raw(''), amount(report.revenueCents)]))
   if (report.openCardRefundCents) lines.push(row(['Kartenerstattungen offen', raw(''), amount(report.openCardRefundCents)]))
   blank()
 
@@ -311,6 +329,13 @@ export function dailyReportCsv(report: DailyReport): string {
       movement.requestId,
     ]))
   }
+  blank()
+
+  lines.push(row(['Bargeld', 'Betrag']))
+  lines.push(row(['Barumsatz nach Stornos', amount(report.payments.find(p => p.method === 'cash')?.totalCents ?? 0)]))
+  lines.push(row(['Einlagen', amount(report.depositsCents)]))
+  lines.push(row(['Entnahmen', amount(-report.withdrawalsCents)]))
+  lines.push(row(['Bargeldänderung', amount(report.cashFlowCents)]))
   blank()
 
   lines.push(row(['Schichten']))

@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { CheckCircle2, ChevronLeft, ChevronRight, Download, RefreshCw, TriangleAlert } from '@lucide/vue'
-import { computed, ref, watch } from 'vue'
+import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { formatEuro } from '../../domain/register'
 import {
   formatIsoDate,
@@ -18,6 +18,7 @@ import {
   shiftDate,
   viennaDate,
 } from './operations'
+import ShiftTable from './ShiftTable.vue'
 import type { Operations } from './useOperations'
 
 const props = defineProps<{ ops: Operations }>()
@@ -27,7 +28,12 @@ const { report, reportDate, reportLoading, reportError, busy } = props.ops
 const dateText = ref(reportDate.value)
 watch(reportDate, (value) => { dateText.value = value })
 
-const today = computed(() => viennaDate())
+const today = ref(viennaDate())
+let timer: ReturnType<typeof setInterval>
+onMounted(() => {
+  timer = setInterval(() => { today.value = viennaDate() }, 1000)
+})
+onUnmounted(() => clearInterval(timer))
 const checks = computed(() => report.value ? reportChecks(report.value) : [])
 const failedChecks = computed(() => checks.value.filter(check => !check.ok))
 const empty = computed(() => !!report.value && report.value.journal.length === 0
@@ -84,7 +90,7 @@ function step(days: number): void {
       <button type="button" class="secondary-button icon-text reload-report" :disabled="locked" @click="load(reportDate)">
         <RefreshCw :size="18" aria-hidden="true" /> Aktualisieren
       </button>
-      <button type="button" class="primary-button icon-text export-csv" :disabled="locked || !report" @click="ops.exportReport()">
+      <button type="button" class="primary-button icon-text export-csv" :disabled="locked || !report || failedChecks.length > 0" @click="ops.exportReport()">
         <Download :size="19" aria-hidden="true" /> CSV exportieren
       </button>
     </div>
@@ -109,7 +115,7 @@ function step(days: number): void {
         </div>
         <div class="kpi kpi-net">
           <span>Umsatz</span>
-          <strong>{{ formatEuro(report.netCents) }}</strong>
+          <strong>{{ formatEuro(report.revenueCents) }}</strong>
         </div>
       </div>
 
@@ -119,7 +125,7 @@ function step(days: number): void {
       <div v-else class="check check--fail" role="alert">
         <TriangleAlert :size="17" aria-hidden="true" />
         <div>
-          <strong>Abweichung zwischen Bericht und Journal:</strong>
+          <strong>Abweichung zwischen Bericht und Journal. CSV-Export gesperrt.</strong>
           <ul>
             <li v-for="check in failedChecks" :key="check.label">
               {{ check.label }}: erwartet {{ check.count ? check.expectedCents : formatEuro(check.expectedCents) }}, gefunden {{ check.count ? check.actualCents : formatEuro(check.actualCents) }}
@@ -175,6 +181,22 @@ function step(days: number): void {
           </table>
         </section>
       </div>
+
+      <section v-if="!empty" class="card" aria-labelledby="report-cash">
+        <h4 id="report-cash">Bargeld am Berichtstag</h4>
+        <dl class="cash-summary">
+          <div><dt>Bar nach Stornos</dt><dd>{{ formatEuro(report.payments.find(p => p.method === 'cash')?.totalCents ?? 0) }}</dd></div>
+          <div><dt>Einlagen</dt><dd>{{ formatSignedEuro(report.depositsCents) }}</dd></div>
+          <div><dt>Entnahmen</dt><dd>{{ formatEuro(-report.withdrawalsCents) }}</dd></div>
+          <div><dt>Veränderung</dt><dd>{{ formatSignedEuro(report.cashFlowCents) }}</dd></div>
+        </dl>
+      </section>
+
+      <section v-if="report.shifts.length" class="card" aria-labelledby="report-shifts">
+        <h4 id="report-shifts">Am Berichtstag eröffnete oder abgeschlossene Schichten</h4>
+        <p class="muted">Soll und Ist beziehen sich jeweils auf die gesamte Schicht.</p>
+        <ShiftTable :shifts="report.shifts" />
+      </section>
 
       <section class="card" aria-labelledby="report-receipts">
         <h4 id="report-receipts">Belege</h4>

@@ -1297,6 +1297,21 @@ fn historical_sales_are_verified_with_stored_prices_and_rates() {
             .unwrap();
         }
     }
+    // Nachträgliche Änderungen an Beleg und Zahlungen widersprechen dem Journal.
+    {
+        let store = Store::open(&db.path).unwrap();
+        assert!(store.list_sales().is_err());
+        assert!(store
+            .reverse_sale(&ReverseSaleRequest {
+                request_id: "rev-mismatch".into(),
+                sale_id: 1,
+                reason: "Reklamation".into(),
+            })
+            .is_err());
+    }
+    // Ein echter Altbestand ohne Journal erhält dagegen bei der Migration
+    // den zum historischen Preis passenden Eintrag.
+    exec(&db, "DROP TABLE journal_entries; PRAGMA user_version=6;");
     let store = Store::open(&db.path).unwrap();
     let rev = store
         .reverse_sale(&ReverseSaleRequest {

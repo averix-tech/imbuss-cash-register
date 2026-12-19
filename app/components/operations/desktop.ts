@@ -26,7 +26,8 @@ function shift(row: StoredShift): Shift {
 }
 
 type Gross = { count: number, grossCents: number }
-type StoredReport = Pick<DailyReport, 'journal' | 'receipts' | 'vat' | 'openCardRefundCents'> & {
+type StoredReport = Pick<DailyReport,
+  'journal' | 'receipts' | 'vat' | 'openCardRefundCents' | 'depositsCents' | 'withdrawalsCents' | 'cashFlowCents'> & {
   sales: Gross
   reversals: Gross
   total: Gross
@@ -66,7 +67,7 @@ export const operations: OperationsStorage = {
       generatedAt: new Date().toISOString(),
       sales: { count: row.sales.count, amountCents: row.sales.grossCents },
       reversals: { count: row.reversals.count, amountCents: row.reversals.grossCents },
-      netCents: row.total.grossCents,
+      revenueCents: row.total.grossCents,
       payments: row.payments.map(p => ({ ...p, reversalCents: p.reversalsCents })),
       movements: row.cashMovements,
       shifts: row.shifts.map(shift),

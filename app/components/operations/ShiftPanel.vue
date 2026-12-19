@@ -13,6 +13,7 @@ import {
   movementSignedCents,
   ref as reference,
 } from './operations'
+import ShiftTable from './ShiftTable.vue'
 import type { Operations } from './useOperations'
 
 const props = defineProps<{ ops: Operations }>()
@@ -222,37 +223,7 @@ async function close(): Promise<void> {
       <h3 id="history-title">Frühere Abschlüsse</h3>
       <p v-if="!historyLoaded" class="muted">Wird geladen …</p>
       <p v-else-if="history.length === 0" class="muted">Noch keine abgeschlossenen Schichten.</p>
-      <div v-else class="table-wrap">
-        <table class="data-table history-table">
-          <thead>
-            <tr>
-              <th scope="col">Schicht</th>
-              <th scope="col">Eröffnet</th>
-              <th scope="col">Abgeschlossen</th>
-              <th scope="col" class="num">Anfang</th>
-              <th scope="col" class="num">Soll</th>
-              <th scope="col" class="num">Ist</th>
-              <th scope="col" class="num">Differenz</th>
-            </tr>
-          </thead>
-          <tbody>
-            <tr v-for="entry in history" :key="entry.shiftId" :data-shift-id="entry.shiftId">
-              <th scope="row">{{ reference.shift(entry.shiftId) }}</th>
-              <td>{{ formatViennaDateTime(entry.openedAt) }}</td>
-              <td>{{ entry.closedAt ? formatViennaDateTime(entry.closedAt) : 'offen' }}</td>
-              <td class="num">{{ formatEuro(entry.openingCents) }}</td>
-              <td class="num">{{ entry.expectedCents === null ? '–' : formatEuro(entry.expectedCents) }}</td>
-              <td class="num">{{ entry.countedCents === null ? '–' : formatEuro(entry.countedCents) }}</td>
-              <td
-                class="num diff-cell"
-                :class="entry.differenceCents === null ? '' : `difference--${differenceKind(entry.differenceCents)}`"
-              >
-                {{ entry.differenceCents === null ? '–' : formatSignedEuro(entry.differenceCents) }}
-              </td>
-            </tr>
-          </tbody>
-        </table>
-      </div>
+      <ShiftTable v-else :shifts="history" />
     </section>
   </div>
 </template>

@@ -94,9 +94,15 @@ Zugriff auf den lokalen Kassenspeicher.
 6. Unter „Tagesbericht“ einen Wiener Kalendertag wählen. Die Umsätze
    umfassen alle Schichten dieses Tages. Ein späteres Storno zählt am
    Stornotag. Offene Kartenerstattungen werden separat ausgewiesen.
-   „CSV exportieren“ speichert im Unterordner `Exporte` der lokalen
-   Kassendaten und zeigt den Pfad an. Bestehende Dateien bleiben erhalten.
-   Die CSV verwendet UTF-8, Semikolon und Dezimalkomma.
+   „Bargeld am Berichtstag“ zeigt die Veränderung der Lade ohne Anfangsbestand.
+   Die Tabelle darunter zeigt alle an diesem Tag eröffneten oder abgeschlossenen
+   Schichten. Bei einer Schicht über Mitternacht gelten Soll und Ist für die
+   gesamte Schicht.
+7. „CSV exportieren“ speichert den angezeigten Bericht im Unterordner
+   `Exporte` der lokalen Kassendaten und zeigt den Pfad an. Bestehende Dateien
+   bleiben erhalten. Die CSV verwendet UTF-8, Semikolon und Dezimalkomma.
+   Bei Abweichungen zwischen Belegen, Zahlungsarten, USt, Kassenbewegungen
+   und Journal bleibt der Export gesperrt. Den Bestand prüfen lassen.
 
 SQLite speichert Verkäufe, Stornos, Bestätigungen von Kartenerstattungen,
 Schichtbeginn, Kassenbewegungen und Abschluss jeweils zusammen mit einem

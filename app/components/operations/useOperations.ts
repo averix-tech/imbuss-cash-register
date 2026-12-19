@@ -1,6 +1,6 @@
 import { ref, shallowRef } from 'vue'
 import { createRequestId } from '../../domain/register'
-import { dailyReportCsv, isIsoDate, reportFilename, viennaDate } from './operations'
+import { dailyReportCsv, isIsoDate, reportChecks, reportFilename, viennaDate } from './operations'
 import type { CashMovementKind, DailyReport, OperationsStorage, Shift } from './types'
 
 type ActionKind = 'open' | 'movement' | 'close'
@@ -194,17 +194,19 @@ export function useOperations(
 
   let reportToken = 0
   async function loadReport(date: string = reportDate.value): Promise<boolean> {
-    if (!isIsoDate(date)) {
+    if (!isIsoDate(date) || date > viennaDate()) {
       reportError.value = 'Bitte ein gültiges Datum wählen.'
       return false
     }
     reportDate.value = date
     const token = ++reportToken
     reportLoading.value = true
-    reportError.value = ''
+    report.value = null
+    notice.value = reportError.value = ''
     try {
       const loaded = await storage.dailyReport(date)
       if (token !== reportToken) return false
+      if (loaded.date !== date) throw new Error('Das Berichtsdatum stimmt nicht mit der Auswahl überein.')
       report.value = loaded
       return true
     } catch (cause) {
@@ -219,7 +221,11 @@ export function useOperations(
 
   async function exportReport(): Promise<boolean> {
     const current = report.value
-    if (!current || busy.value) return false
+    if (!current || busy.value || reportLoading.value || current.date !== reportDate.value) return false
+    if (reportChecks(current).some(check => !check.ok)) {
+      reportError.value = 'Export gesperrt. Bitte Abweichungen im Journal prüfen.'
+      return false
+    }
     busy.value = true
     reportError.value = ''
     notice.value = ''

@@ -33,7 +33,7 @@ function emptyReport(date = '2026-12-19'): DailyReport {
     generatedAt: '2026-12-19T19:00:00.000Z',
     sales: { count: 0, amountCents: 0 },
     reversals: { count: 0, amountCents: 0 },
-    netCents: 0,
+    revenueCents: 0, depositsCents: 0, withdrawalsCents: 0, cashFlowCents: 0,
     payments: [
       { method: 'cash', salesCents: 0, reversalCents: 0, totalCents: 0 },
       { method: 'card', salesCents: 0, reversalCents: 0, totalCents: 0 },
@@ -57,7 +57,7 @@ function busyReport(): DailyReport {
     generatedAt: '2026-12-19T19:00:00.000Z',
     sales: { count: 3, amountCents: 3350 },
     reversals: { count: 1, amountCents: -2010 },
-    netCents: 1340,
+    revenueCents: 1340, depositsCents: 2000, withdrawalsCents: 5000, cashFlowCents: -2550,
     payments: [
       { method: 'cash', salesCents: 1460, reversalCents: -1010, totalCents: 450 },
       { method: 'card', salesCents: 1890, reversalCents: -1000, totalCents: 890 },
@@ -212,7 +212,7 @@ it('CSV-Summen entsprechen den gelieferten Berichtswerten und dem Journal', () =
   expect(vat.map(row => row[0])).toEqual(['20', '10', '4,9', 'Summe'])
   expect(vat[2]).toEqual(['4,9', '1,33', '0,07', '1,40', '-1,33', '-0,07', '-1,40', '0,00', '0,00', '0,00'])
   const vatSum = vat.at(-1)!
-  expect(toCents(vatSum[9]!)).toBe(report.netCents)
+  expect(toCents(vatSum[9]!)).toBe(report.revenueCents)
   expect(toCents(vatSum[7]!) + toCents(vatSum[8]!)).toBe(toCents(vatSum[9]!))
   for (const row of vat.slice(0, -1)) {
     expect(toCents(row[3]!) + toCents(row[6]!)).toBe(toCents(row[9]!))
@@ -221,7 +221,7 @@ it('CSV-Summen entsprechen den gelieferten Berichtswerten und dem Journal', () =
   const receipts = section(csv, 'Referenz;Zeitpunkt;Art;Bezug')
   expect(receipts.map(row => row[0])).toEqual(['V-41', 'V-42', 'V-43', 'S-44'])
   expect(receipts[3]).toEqual(['S-44', '19.12.2026 12:42:00', 'Storno', 'V-41', '-20,10', '-10,10', '-10,00'])
-  expect(receipts.reduce((sum, row) => sum + toCents(row[4]!), 0)).toBe(report.netCents)
+  expect(receipts.reduce((sum, row) => sum + toCents(row[4]!), 0)).toBe(report.revenueCents)
   // Splitzahlung: Bar- und Kartenanteil ergeben den Belegbetrag.
   for (const row of receipts) expect(toCents(row[5]!) + toCents(row[6]!)).toBe(toCents(row[4]!))
 
@@ -245,7 +245,7 @@ it('CSV-Summen entsprechen den gelieferten Berichtswerten und dem Journal', () =
     ['Summe Bargeldbewegung', '', ''],
   ])
   const revenueRow = journal.at(-2)!
-  expect(toCents(revenueRow[5]!)).toBe(report.netCents)
+  expect(toCents(revenueRow[5]!)).toBe(report.revenueCents)
   // Bar im Journal (Verkäufe/Stornos) = Bar-Saldo der Zahlungsarten.
   expect(toCents(revenueRow[6]!)).toBe(toCents(payments[0]![3]!))
   // Gesamte Bargeldbewegung = Bar-Saldo + Einlagen − Entnahmen.
@@ -266,7 +266,11 @@ it('gleicht Bericht und Journal ab und meldet Abweichungen', () => {
   const broken = busyReport()
   broken.journal = broken.journal.filter(entry => entry.entryId !== 14)
   const failed = reportChecks(broken).filter(check => !check.ok).map(check => check.label)
-  expect(failed).toEqual(['Journal (Verkäufe und Stornos) = Umsatz', 'Anzahl Belege im Journal'])
+  expect(failed).toEqual([
+    'Journal (Verkäufe und Stornos) = Umsatz', 'Anzahl Belege im Journal',
+    'Stornos · Anzahl', 'Stornos · Journal', 'Stornos · Bar laut Journal',
+    'Stornos · Karte/Bankomat laut Journal', 'Bargeldänderung laut Journal',
+  ])
 })
 
 it('zeigt Verkäufe, getrennte Stornos, Zahlungsarten, USt und Journal im Tagesbericht', async () => {
@@ -370,4 +374,91 @@ it('meldet Ladefehler und Abweichungen sichtbar', async () => {
   await flushPromises()
   const warning = normalize(wrapper.get('.check--fail').text())
   expect(warning).toContain('Zahlungsarten = Umsatz: erwartet € 13,40, gefunden € 13,50')
+})
+
+it('sperrt den Export bei gegensätzlichen Abweichungen zwischen Bar und Karte', async () => {
+  const report = busyReport()
+  const [cash, card] = report.payments
+  cash!.salesCents++
+  cash!.totalCents++
+  card!.salesCents--
+  card!.totalCents--
+  expect(cash!.totalCents + card!.totalCents).toBe(report.revenueCents)
+  const storage = reportStorage(() => report)
+  const wrapper = mount(OperationsDialog, { props: { storage, initialTab: 'report' } })
+  await flushPromises()
+  expect(wrapper.get('.check--fail').text()).toContain('Verkäufe · Bar laut Journal')
+  expect(wrapper.get('.check--fail').text()).toContain('Verkäufe · Karte/Bankomat laut Journal')
+  expect(wrapper.get('.export-csv').attributes('disabled')).toBeDefined()
+  await wrapper.get('.export-csv').trigger('click')
+  expect(storage.exportCsv).not.toHaveBeenCalled()
+})
+
+it('erkennt falsche USt und ausgeglichene Fehler bei Einlagen und Entnahmen', () => {
+  const report = busyReport()
+  report.vat[0]!.total.vatCents++
+  report.vat[0]!.total.netCents--
+  report.movements[0]!.amountCents++
+  report.movements[1]!.amountCents++
+  expect(reportChecks(report).filter(check => !check.ok).map(check => check.label)).toEqual([
+    '20 % · USt', 'Einlage laut Liste', 'Entnahme laut Liste',
+  ])
+})
+
+it('gleicht die Bargeldänderung und den Schichtabschluss mit der CSV ab', async () => {
+  const report = busyReport()
+  report.shifts = [{
+    shiftId: 2, status: 'closed', openRequestId: 'begin', closeRequestId: 'end',
+    openedAt: '2026-12-19T06:00:00.000Z', closedAt: '2026-12-19T18:00:00.000Z',
+    openingCents: 15000, expectedCents: 12450, countedCents: 12400, differenceCents: -50,
+    totals: {
+      openingCents: 15000, depositCents: 2000, withdrawalCents: 5000,
+      cashSalesCents: 1460, cashRefundCents: 1010, expectedCents: 12450,
+    },
+    movements: report.movements,
+  }]
+  report.journal.push({
+    entryId: 18, createdAt: '2026-12-19T18:00:00.000Z', kind: 'shift_close', shiftId: 2,
+    saleId: null, movementId: null, amountCents: 12400, cashCents: 0,
+  })
+  const storage = reportStorage(() => report)
+  const wrapper = mount(OperationsDialog, { props: { storage, initialTab: 'report' } })
+  await flushPromises()
+  expect(normalize(wrapper.get('.cash-summary').text())).toContain('Veränderung-€ 25,50')
+  expect(normalize(wrapper.get('.diff-cell').text())).toBe('-€ 0,50')
+  await wrapper.get('.export-csv').trigger('click')
+  await flushPromises()
+  const csv = storage.exportCsv.mock.calls[0]![1]
+  expect(section(csv, 'Bargeld;Betrag')).toEqual([
+    ['Barumsatz nach Stornos', '4,50'], ['Einlagen', '20,00'],
+    ['Entnahmen', '-50,00'], ['Bargeldänderung', '-25,50'],
+  ])
+  expect(csv).toContain(';150,00;124,50;124,00;-0,50')
+})
+
+it('hält den letzten Bericht beim Datumswechsel nicht zum Export bereit', async () => {
+  const storage = reportStorage(() => busyReport())
+  const wrapper = mount(OperationsDialog, { props: { storage, initialTab: 'report' } })
+  await flushPromises()
+  await wrapper.get('.prev-day').trigger('click')
+  await flushPromises()
+  expect(wrapper.get('.report-error').text()).toContain('Berichtsdatum')
+  expect(wrapper.find('.report-title').exists()).toBe(false)
+  expect(wrapper.get('.export-csv').attributes('disabled')).toBeDefined()
+})
+
+it('erlaubt nach Mitternacht in Wien den neuen Tag ohne Neustart', async () => {
+  vi.useRealTimers()
+  vi.useFakeTimers({ toFake: ['Date', 'setInterval', 'clearInterval'] })
+  vi.setSystemTime(new Date('2026-12-19T22:59:59.500Z'))
+  const storage = reportStorage(emptyReport)
+  const wrapper = mount(OperationsDialog, { props: { storage, initialTab: 'report' } })
+  await flushPromises()
+  expect(wrapper.get('.today-button').attributes('disabled')).toBeDefined()
+  await vi.advanceTimersByTimeAsync(1000)
+  await wrapper.get('.today-button').trigger('click')
+  await flushPromises()
+  expect(storage.dailyReport).toHaveBeenLastCalledWith('2026-12-20')
+  expect(wrapper.get('.report-title').text()).toContain('20.12.2026')
+  wrapper.unmount()
 })
