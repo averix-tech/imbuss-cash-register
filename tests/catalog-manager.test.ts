@@ -297,3 +297,155 @@ it('warnt vor dem Bearbeiten von Artikeln der offenen Bestellung und sperrt dere
   expect(wrapper.find('.blocked-notice').exists()).toBe(false)
   expect(wrapper.get('#cm-price').attributes('disabled')).toBeUndefined()
 })
+
+function previewArt(wrapper: VueWrapper): string | undefined {
+  return wrapper.get('.preview-tile svg[data-art]').attributes('data-art')
+}
+
+function symbol(wrapper: VueWrapper, art: string) {
+  return wrapper.get(`.gallery button[role="radio"][data-art="${art}"]`)
+}
+
+async function openGallery(wrapper: VueWrapper) {
+  await button(wrapper, 'Symbol ändern').trigger('click')
+  expect(wrapper.find('.gallery[role="dialog"]').exists()).toBe(true)
+}
+
+it('wählt für einen bestehenden Artikel ein Symbol aus der Galerie und speichert es', async () => {
+  const { wrapper, catalog } = setup()
+  await wrapper.vm.$nextTick()
+  expect(selected(wrapper)).toBe('Käsekrainer')
+  expect(previewArt(wrapper)).toBe('kaesekrainer')
+  expect(wrapper.get('.symbol-summary').text()).toBe('Symbol: Automatisch (Käsekrainer)')
+
+  await openGallery(wrapper)
+  const radios = wrapper.findAll('.gallery [role="radio"]')
+  expect(radios).toHaveLength(17)
+  expect(radios[0]!.text()).toContain('Automatisch')
+  expect(radios.filter(radio => radio.attributes('aria-checked') === 'true').map(radio => radio.attributes('data-art'))).toEqual(['auto'])
+  expect(document.activeElement).toBe(radios[0]!.element)
+
+  await symbol(wrapper, 'pommes').trigger('click')
+  expect(symbol(wrapper, 'pommes').attributes('aria-checked')).toBe('true')
+  expect(symbol(wrapper, 'auto').attributes('aria-checked')).toBe('false')
+  expect(wrapper.get('.gallery-preview svg').attributes('data-art')).toBe('pommes')
+  expect(previewArt(wrapper)).toBe('pommes')
+
+  await button(wrapper, 'Übernehmen').trigger('click')
+  expect(wrapper.find('.gallery').exists()).toBe(false)
+  expect(wrapper.get('.symbol-summary').text()).toBe('Symbol: Pommes')
+  expect(wrapper.get('.status').text()).toBe('Ungespeicherte Änderungen')
+  await wrapper.get('.save-button').trigger('click')
+  const result = saved(wrapper)
+  expect(result.products.find(product => product.productId === 'kaesekrainer')!.buttonArt).toBe('pommes')
+  expect(result.products.filter(product => product.productId !== 'kaesekrainer').every(product => product.buttonArt === 'auto')).toBe(true)
+  expect(catalog.products[0]!.buttonArt).toBe('auto')
+})
+
+it('gibt neuen Artikeln ein Symbol und behält es beim Umbenennen', async () => {
+  const { wrapper } = setup()
+  await wrapper.vm.$nextTick()
+  await button(wrapper, 'Artikel').trigger('click')
+  await wrapper.get('#cm-name').setValue('Zuckerl')
+  await wrapper.get('#cm-price').setValue('1,5')
+  expect(previewArt(wrapper)).toBe('monogram')
+
+  await openGallery(wrapper)
+  expect(symbol(wrapper, 'auto').text()).toContain('Anfangsbuchstabe')
+  await symbol(wrapper, 'apfelstrudel').trigger('click')
+  await button(wrapper, 'Übernehmen').trigger('click')
+  expect(previewArt(wrapper)).toBe('apfelstrudel')
+
+  await wrapper.get('#cm-name').setValue('Melange')
+  expect(previewArt(wrapper)).toBe('apfelstrudel')
+  await wrapper.get('.save-button').trigger('click')
+  const created = saved(wrapper).products.find(product => product.name === 'Melange')!
+  expect(created.buttonArt).toBe('apfelstrudel')
+})
+
+it('behält ein gespeichertes Symbol nach Umbenennung und setzt es mit „Automatisch“ zurück', async () => {
+  const catalog = { ...createDefaultCatalog(), revision: 3 }
+  catalog.products[1]!.buttonArt = 'radler'
+  const { wrapper } = setup(catalog)
+  await wrapper.vm.$nextTick()
+  await wrapper.findAll('.product-select')[1]!.trigger('click')
+  expect(selected(wrapper)).toBe('Bosna')
+  expect(previewArt(wrapper)).toBe('radler')
+
+  await wrapper.get('#cm-name').setValue('Bosna groß')
+  expect(previewArt(wrapper)).toBe('radler')
+  await openGallery(wrapper)
+  expect(symbol(wrapper, 'radler').attributes('aria-checked')).toBe('true')
+  expect(symbol(wrapper, 'auto').text()).toContain('nach Name: Bosna')
+  await symbol(wrapper, 'auto').trigger('click')
+  await button(wrapper, 'Übernehmen').trigger('click')
+  expect(previewArt(wrapper)).toBe('bosna')
+  expect(wrapper.get('.symbol-summary').text()).toBe('Symbol: Automatisch (Bosna)')
+  await wrapper.get('.save-button').trigger('click')
+  expect(saved(wrapper).products[1]).toMatchObject({ name: 'Bosna groß', buttonArt: 'auto' })
+})
+
+it('bricht die Galerie mit Abbrechen oder Escape ab, ohne den Editor zu schließen', async () => {
+  const { wrapper } = setup()
+  await wrapper.vm.$nextTick()
+  await openGallery(wrapper)
+  await symbol(wrapper, 'cola').trigger('click')
+  expect(previewArt(wrapper)).toBe('cola')
+  await button(wrapper, 'Abbrechen').trigger('click')
+  expect(wrapper.find('.gallery').exists()).toBe(false)
+  expect(previewArt(wrapper)).toBe('kaesekrainer')
+  expect(wrapper.get('.status').text()).toBe('Alles gespeichert')
+  expect(document.activeElement).toBe(wrapper.get('.symbol-button').element)
+
+  await openGallery(wrapper)
+  await symbol(wrapper, 'kaffee').trigger('click')
+  wrapper.get('.gallery').element.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+  await wrapper.vm.$nextTick()
+  expect(wrapper.find('.gallery').exists()).toBe(false)
+  expect(previewArt(wrapper)).toBe('kaesekrainer')
+  expect(wrapper.emitted('cancel')).toBeUndefined()
+  expect(wrapper.find('.confirm').exists()).toBe(false)
+})
+
+it('bedient die Galerie mit Pfeiltasten, Pos1 und Ende', async () => {
+  const { wrapper } = setup()
+  await wrapper.vm.$nextTick()
+  await openGallery(wrapper)
+  const grid = wrapper.get('.symbol-grid')
+  await grid.trigger('keydown', { key: 'ArrowRight' })
+  expect(symbol(wrapper, 'kaesekrainer').attributes('aria-checked')).toBe('true')
+  expect(document.activeElement).toBe(symbol(wrapper, 'kaesekrainer').element)
+  await grid.trigger('keydown', { key: 'ArrowRight' })
+  expect(symbol(wrapper, 'bosna').attributes('tabindex')).toBe('0')
+  expect(symbol(wrapper, 'auto').attributes('tabindex')).toBe('-1')
+  await grid.trigger('keydown', { key: 'End' })
+  expect(symbol(wrapper, 'kaffee').attributes('aria-checked')).toBe('true')
+  await grid.trigger('keydown', { key: 'Home' })
+  expect(symbol(wrapper, 'auto').attributes('aria-checked')).toBe('true')
+  expect(previewArt(wrapper)).toBe('kaesekrainer')
+})
+
+it('verwirft ein gewähltes, nicht gespeichertes Symbol', async () => {
+  const { wrapper, catalog } = setup()
+  await wrapper.vm.$nextTick()
+  await openGallery(wrapper)
+  await symbol(wrapper, 'ayran').trigger('click')
+  await button(wrapper, 'Übernehmen').trigger('click')
+  await button(wrapper, 'Schließen').trigger('click')
+  expect(wrapper.get('.confirm').text()).toContain('Änderungen verwerfen?')
+  await wrapper.get('.discard-button').trigger('click')
+  expect(wrapper.emitted('cancel')).toHaveLength(1)
+  expect(wrapper.emitted('save')).toBeUndefined()
+  expect(catalog.products[0]!.buttonArt).toBe('auto')
+})
+
+it('erlaubt die Symbolwahl auch für Artikel in der offenen Bestellung', async () => {
+  const { wrapper } = setup(undefined, { blockedProductIds: ['kaesekrainer'] })
+  await wrapper.vm.$nextTick()
+  expect(wrapper.get('#cm-name').attributes('disabled')).toBeDefined()
+  await openGallery(wrapper)
+  await symbol(wrapper, 'bosna').trigger('click')
+  await button(wrapper, 'Übernehmen').trigger('click')
+  await wrapper.get('.save-button').trigger('click')
+  expect(saved(wrapper).products[0]!.buttonArt).toBe('bosna')
+})

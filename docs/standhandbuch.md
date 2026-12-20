@@ -123,6 +123,11 @@ verwirft alle ungespeicherten Änderungen.
   Bruttopreis, **USt-Satz** und **Tastenbeschriftung** eintragen und eine
   **Tastenfarbe** wählen. Pfeile verschieben die Taste in der Gruppe, das
   Augensymbol blendet sie aus oder ein.
+- **Symbol ändern** öffnet neben der Vorschau eine Galerie mit 16 Bildern.
+  Ein Bild antippen, die Vorschau prüfen und **Übernehmen** wählen.
+  **Abbrechen** verwirft die Auswahl in der Galerie. Nach **Speichern**
+  bleibt das Bild auch beim Umbenennen und nach einem Neustart erhalten.
+  Für die bisherige Zuordnung **Automatisch** wählen, übernehmen und speichern.
 - **Extras & Beilagen**: mit der Schaltfläche **Extra** (mit Plus) Namen und Aufpreis anlegen
   (auch 0,00 € für „scharf“ oder „ohne Zwiebel“). **USt-Satz mit Extras**
   gilt für die ganze Position, sobald ein Extra gewählt ist.

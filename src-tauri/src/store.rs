@@ -21,8 +21,9 @@ const MIGRATION_0003: &str = include_str!("../migrations/0003_integrity.sql");
 const MIGRATION_0005: &str = include_str!("../migrations/0005_catalog.sql");
 const MIGRATION_0006: &str = include_str!("../migrations/0006_integrity.sql");
 const MIGRATION_0007: &str = include_str!("../migrations/0007_operations.sql");
+const MIGRATION_0010: &str = include_str!("../migrations/0010_button_art.sql");
 /// Aktuelle Schemaversion (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 9;
+pub const SCHEMA_VERSION: i64 = 10;
 
 mod fiscal;
 #[cfg(test)]
@@ -48,7 +49,7 @@ pub(crate) fn ensure_known_schema(conn: &Connection) -> Result<i64, String> {
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|e| format!("Schemaversion konnte nicht gelesen werden: {e}"))?;
     if version > SCHEMA_VERSION
-        || (version == SCHEMA_VERSION
+        || (version >= 9
             && (!table_has_column(conn, "ledger_generation", "generation")?
                 || !table_has_column(conn, "receipt_profiles", "first_sale_id")?
                 || !table_has_column(conn, "journal_entries", "tip_cents")?
@@ -57,6 +58,7 @@ pub(crate) fn ensure_known_schema(conn: &Connection) -> Result<i64, String> {
                 || !table_has_column(conn, "fiscal_receipts", "receipt")?
                 || !table_has_column(conn, "fiscal_events", "event")?
                 || !table_has_column(conn, "payments", "tip_cents")?))
+        || (version >= 10 && !table_has_column(conn, "catalog_products", "button_art")?)
     {
         return Err(NEWER_SCHEMA.into());
     }
@@ -556,7 +558,7 @@ impl Store {
         // Der Katalog wird komplett ersetzt. Auch bei einer gleich nummerierten
         // Schema-Erweiterung dürfen keine unbekannten Spalten verloren gehen.
         for (table, count) in [
-            ("catalog_products", 11),
+            ("catalog_products", 12),
             ("catalog_categories", 3),
             ("catalog_extras", 5),
         ] {
@@ -2125,44 +2127,19 @@ fn migrate_database(conn: &mut Connection) -> Result<(), String> {
         let tx = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)
             .map_err(|e| format!("Migration konnte nicht gestartet werden: {e}"))?;
-        let legacy = !table_has_column(&tx, "sales", "is_reversal")?;
-        if legacy {
-            tx.execute_batch(MIGRATION_0002)
-                .map_err(|e| format!("Datenbankmigration konnte nicht angewendet werden: {e}"))?;
+        // Bei Schema 9 nur die Symbolspalte hinzufügen. Eine erneute Übernahme
+        // alter Verkäufe (0007) würde die Journalnummern weiterzählen.
+        if version < 9 {
+            migrate_through_v9(&tx)?;
         }
-        if !table_has_column(&tx, "payments", "refund_status")? {
-            tx.execute_batch(MIGRATION_0003)
-                .map_err(|e| format!("Integritätsmigration konnte nicht angewendet werden: {e}"))?;
+        // Tastensymbol vor der Erstbefüllung, die die Spalte bereits schreibt.
+        if !table_has_column(&tx, "catalog_products", "button_art")? {
+            tx.execute_batch(MIGRATION_0010)
+                .map_err(|e| format!("Tastensymbole konnten nicht migriert werden: {e}"))?;
         }
-        if !table_has_column(&tx, "sale_vat", "vat_permille")? {
-            tx.execute_batch(include_str!("../migrations/0004_rates.sql"))
-                .map_err(|e| format!("Steuersätze konnten nicht migriert werden: {e}"))?;
+        if version < 9 {
+            catalog::seed_once(&tx)?;
         }
-        if legacy {
-            backfill_legacy_sales(&tx)?;
-        }
-        tx.execute_batch(MIGRATION_0005)
-            .map_err(|e| format!("Artikelkatalog konnte nicht angelegt werden: {e}"))?;
-        // Einmalige Erstbefüllung; ein vorhandener Katalog bleibt unverändert.
-        catalog::seed_once(&tx)?;
-        tx.execute_batch(MIGRATION_0006)
-            .map_err(|e| format!("Datenstand konnte nicht angelegt werden: {e}"))?;
-        // Schichten und Buchungsjournal; Altbestand wird genau einmal übernommen.
-        tx.execute_batch(MIGRATION_0007)
-            .map_err(|e| format!("Buchungsjournal konnte nicht angelegt werden: {e}"))?;
-        if !table_has_column(&tx, "payments", "tip_cents")? {
-            tx.execute_batch(
-                "ALTER TABLE payments ADD COLUMN tip_cents INTEGER NOT NULL DEFAULT 0
-                CHECK (tip_cents = 0 OR method = 'cash')",
-            )
-            .map_err(|e| format!("Trinkgeldmigration fehlgeschlagen: {e}"))?;
-        }
-        if !table_has_column(&tx, "journal_entries", "tip_cents")? {
-            tx.execute_batch(include_str!("../migrations/0008_tips.sql"))
-                .map_err(|e| format!("Trinkgeldmigration fehlgeschlagen: {e}"))?;
-        }
-        tx.execute_batch(include_str!("../migrations/0009_fiscal.sql"))
-            .map_err(|e| format!("RKSV-Migration fehlgeschlagen: {e}"))?;
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
             .map_err(|e| format!("Schemaversion konnte nicht gespeichert werden: {e}"))?;
         tx.commit()
@@ -2171,6 +2148,46 @@ fn migrate_database(conn: &mut Connection) -> Result<(), String> {
     let restore = conn.pragma_update(None, "foreign_keys", "ON");
     result?;
     restore.map_err(|e| format!("foreign_keys konnten nicht aktiviert werden: {e}"))?;
+    Ok(())
+}
+
+fn migrate_through_v9(tx: &Transaction<'_>) -> Result<(), String> {
+    let legacy = !table_has_column(tx, "sales", "is_reversal")?;
+    if legacy {
+        tx.execute_batch(MIGRATION_0002)
+            .map_err(|e| format!("Datenbankmigration konnte nicht angewendet werden: {e}"))?;
+    }
+    if !table_has_column(tx, "payments", "refund_status")? {
+        tx.execute_batch(MIGRATION_0003)
+            .map_err(|e| format!("Integritätsmigration konnte nicht angewendet werden: {e}"))?;
+    }
+    if !table_has_column(tx, "sale_vat", "vat_permille")? {
+        tx.execute_batch(include_str!("../migrations/0004_rates.sql"))
+            .map_err(|e| format!("Steuersätze konnten nicht migriert werden: {e}"))?;
+    }
+    if legacy {
+        backfill_legacy_sales(tx)?;
+    }
+    tx.execute_batch(MIGRATION_0005)
+        .map_err(|e| format!("Artikelkatalog konnte nicht angelegt werden: {e}"))?;
+    tx.execute_batch(MIGRATION_0006)
+        .map_err(|e| format!("Datenstand konnte nicht angelegt werden: {e}"))?;
+    // Schichten und Buchungsjournal; Altbestand wird genau einmal übernommen.
+    tx.execute_batch(MIGRATION_0007)
+        .map_err(|e| format!("Buchungsjournal konnte nicht angelegt werden: {e}"))?;
+    if !table_has_column(tx, "payments", "tip_cents")? {
+        tx.execute_batch(
+            "ALTER TABLE payments ADD COLUMN tip_cents INTEGER NOT NULL DEFAULT 0
+            CHECK (tip_cents = 0 OR method = 'cash')",
+        )
+        .map_err(|e| format!("Trinkgeldmigration fehlgeschlagen: {e}"))?;
+    }
+    if !table_has_column(tx, "journal_entries", "tip_cents")? {
+        tx.execute_batch(include_str!("../migrations/0008_tips.sql"))
+            .map_err(|e| format!("Trinkgeldmigration fehlgeschlagen: {e}"))?;
+    }
+    tx.execute_batch(include_str!("../migrations/0009_fiscal.sql"))
+        .map_err(|e| format!("RKSV-Migration fehlgeschlagen: {e}"))?;
     Ok(())
 }
 

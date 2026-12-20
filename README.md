@@ -212,8 +212,14 @@ node --test tests/rksv/rksv-pruefung.test.mjs
    er wiederhergestellt werden. Auch archivierte Artikel belegen ihre Gruppe.
    Nur leere Gruppen lassen sich löschen.
 
-Vor Änderungen an Artikeln einer offenen Bestellung diese zuerst parken oder
-kassieren. Bei abweichenden Konditionen bleiben in einer Parkbestellung
+Für ein eigenes Tastensymbol einen bestehenden oder neuen Artikel auswählen
+und neben der Vorschau „Symbol ändern“ antippen. Die 16 Illustrationen sind
+offline verfügbar. Die Vorschau reagiert sofort. „Übernehmen“ und danach
+„Speichern“ antippen. Die Wahl bleibt beim Umbenennen und nach einem Neustart erhalten.
+„Automatisch“ stellt die bisherige Zuordnung anhand des Artikelnamens wieder her.
+
+Für Änderungen an Name, Preis, Steuersätzen oder Extras einer offenen Bestellung
+diese zuerst parken oder kassieren. Bei abweichenden Konditionen bleiben in einer Parkbestellung
 Name, Preis, gewählte Extras und USt erhalten. Die Menge kann sinken. Für
 weitere Stücke die aktuelle Kassentaste verwenden. Gebuchte Verkäufe und
 Zahlungen bleiben unverändert.

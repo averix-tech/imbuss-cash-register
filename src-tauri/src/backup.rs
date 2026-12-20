@@ -410,6 +410,7 @@ mod tests {
         assert!(!maintain_at(&reg, &dir, now).unwrap().failed);
         let mut catalog = reg.get_catalog(&dir).unwrap();
         catalog.products[0].visible = false;
+        catalog.products[0].button_art = "kaffee".into();
         let saved = reg.save_catalog(&dir, catalog).unwrap();
         let later = now + Duration::from_secs(1);
         assert!(!maintain_at(&reg, &dir, later).unwrap().failed);
@@ -419,6 +420,7 @@ mod tests {
         let work = dir.join("test");
         trial_restore(&set, &work).unwrap();
         assert_eq!(Register::default().get_catalog(&work).unwrap(), saved);
+        assert_eq!(saved.products[0].button_art, "kaffee");
         let due = later + MAX_AGE;
         let blocker = root.join(format!(
             ".neu-{}",

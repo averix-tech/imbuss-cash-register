@@ -600,6 +600,31 @@ fn rewrap(source: &Path, target: &Path, name: &str, change: &str) {
     .unwrap();
 }
 
+#[test]
+fn schema_nine_archive_restores_with_automatic_symbols() {
+    let live = Temp::new("symbol-upgrade");
+    let dir = live.0.join("kasse");
+    let reg = demo_register(&dir);
+    let file = live.0.join("kasse.imbuss");
+    let summary = export_protected(&reg, &dir, &file, PASSWORD).unwrap();
+    let previous = live.0.join("vorher.imbuss");
+    rewrap(
+        &file,
+        &previous,
+        "demo.sqlite3",
+        "ALTER TABLE catalog_products DROP COLUMN button_art; PRAGMA user_version=9;",
+    );
+    let target = live.0.join("ziel");
+    assert_eq!(inspect_protected(&previous, PASSWORD).unwrap(), summary);
+    assert_eq!(
+        restore_protected(&previous, &target, PASSWORD).unwrap(),
+        summary
+    );
+    let copy = Register::default();
+    copy.recover(&target).unwrap();
+    assert_eq!(view(&copy, &target), view(&reg, &dir));
+}
+
 /// Befund f-mxv51drp9kov: Ein korrekt geschütztes Archiv mit neuerer
 /// SQLite-Schemaversion ist zu neu, nicht beschädigt.
 #[test]

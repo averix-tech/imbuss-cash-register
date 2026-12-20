@@ -652,6 +652,46 @@ def catalog_limit():
     print("Sortiment bei 1 und 4096 Byte Dateigrenze ohne Neustart erneut gespeichert.")
 
 
+def catalog_symbols():
+    home = tmp / "symbole"
+    db = home / APP_ID / "demo.sqlite3"
+    query = "SELECT name,button_art FROM catalog_products WHERE product_id='kaesekrainer'"
+
+    def fries(rgb):
+        # Rote Pommes-Schachtel auf der ersten Kassentaste.
+        return region(rgb, 554, 189).count(bytes.fromhex("f35136")) > 200
+
+    step("Sortiment: manuelles Symbol wählen, speichern und Artikel umbenennen")
+    with launch(home) as proc:
+        main_window(proc)
+        tap(554, 32, ready=True)
+        tap(858, 176)
+        tap(832, 265)  # Pommes
+        tap(805, 615)  # Übernehmen
+        tap(945, 33)
+        wait_screen(proc, fries, "Gewähltes Symbol fehlt auf der Kassentaste")
+        tap(554, 32, ready=True)
+        enter(proc, 690, 354, "Bosna Spezial")
+        tap(945, 33)
+        with closing(sqlite3.connect(db)) as conn:
+            expect_rows(proc, conn, query, [("Bosna Spezial", "pommes")])
+
+    step("Sortiment: Symbol nach Neustart prüfen und Automatik wiederherstellen")
+    with launch(home) as proc:
+        main_window(proc)
+        wait_screen(proc, fries, "Manuelles Symbol nach Neustart verloren")
+        tap(554, 32, ready=True)
+        tap(858, 176)
+        tap(182, 260)  # Automatisch
+        tap(805, 615)
+        tap(945, 33)
+        with closing(sqlite3.connect(db)) as conn:
+            expect_rows(proc, conn, query, [("Bosna Spezial", "auto")])
+        wait_screen(proc, lambda rgb: region(rgb, 554, 176).count(bytes.fromhex("cb4321")) > 40,
+                    "Automatisches Bosna-Symbol fehlt")
+    print("Manuelles Symbol nach Umbenennen und Neustart sowie Rückkehr zur Automatik geprüft.")
+
+
 def catalog_and_archive():
     home = tmp / "catalog"
     db = home / APP_ID / "demo.sqlite3"
@@ -661,12 +701,15 @@ def catalog_and_archive():
         open_shift(proc, home)
         tap(554, 32, ready=True)
         tap(485, 121)
-        enter(proc, 680, 294, "Grillteller")
-        enter(proc, 700, 378, "8,90")
-        enter(proc, 846, 378, "Grillmix")
-        tap(926, 711)  # Violett
-        tap(958, 540)  # 20 % mit Extras
+        enter(proc, 680, 354, "Grillteller")
+        enter(proc, 700, 436, "8,90")
+        enter(proc, 846, 436, "Grillmix")
+        tap(858, 176)
+        tap(445, 265)  # Bosna
+        tap(805, 615)
+        tap(958, 597)  # 20 % mit Extras
         xdo("mousemove", 865, 626, "click", "--repeat", 5, 5)
+        tap(926, 555)  # Violett
         tap(945, 673)
         enter(proc, 668, 725, "Mais")
         enter(proc, 809, 726, "1,10")
@@ -674,9 +717,9 @@ def catalog_and_archive():
         tap(437, 239)  # Bosna ausblenden
         tap(945, 33)
         with closing(sqlite3.connect(db)) as conn:
-            expect_rows(proc, conn, """SELECT name,unit_price_cents,button_color,position,
+            expect_rows(proc, conn, """SELECT name,unit_price_cents,button_color,button_art,position,
                 vat_permille,vat_permille_with_extras FROM catalog_products WHERE button_label='Grillmix'""",
-                [("Grillteller", 890, "violet", 5, 100, 200)])
+                [("Grillteller", 890, "violet", "bosna", 5, 100, 200)])
             expect_rows(proc, conn, "SELECT visible FROM catalog_products WHERE name='Bosna'", [(0,)])
         step("Sortiment: Sofortverkauf und Parken")
         for park in [False, True]:
@@ -702,7 +745,7 @@ def catalog_and_archive():
         wait_screen(proc, lambda rgb: rgb.count(bytes.fromhex("ece7ff")) > 10000, "Violette Taste fehlt")
         tap(554, 33)
         tap(335, 490)
-        enter(proc, 696, 378, "12,50")
+        enter(proc, 696, 436, "12,50")
         tap(898, 123)
         tap(945, 33)
         with closing(sqlite3.connect(db)) as conn:
@@ -1123,6 +1166,7 @@ if __name__ == "__main__":
             if group != "payments":
                 dialog_transitions()
                 catalog_limit()
+                catalog_symbols()
                 catalog_and_archive()
             if group != "catalog":
                 phase_two_payments()

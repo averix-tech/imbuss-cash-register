@@ -40,10 +40,33 @@ export const BUTTON_COLORS: readonly ButtonColor[] = ['auto', 'orange', 'blue', 
 /** Farben, die „auto“ je nach Position der Warengruppe annimmt. */
 export const AUTO_CATEGORY_COLORS: readonly Exclude<ButtonColor, 'auto'>[] = ['orange', 'blue', 'green', 'rose', 'violet', 'yellow']
 
+/** Schlüssel der 16 lokal gezeichneten Artikelsymbole (siehe ProductArt.vue). */
+export const BUTTON_ART_KEYS = [
+  'kaesekrainer', 'bosna', 'duerum', 'falafel-duerum', 'pommes', 'leberkaes-semmel',
+  'ayran', 'mineralwasser', 'almdudler', 'cola', 'apfelsaft-gespritzt', 'radler',
+  'kornspitz', 'apfelstrudel', 'erdaepfelsalat', 'kaffee',
+] as const
+
+export type ButtonArtKey = typeof BUTTON_ART_KEYS[number]
+
+/** Symbol der Kassentaste: 'auto' wählt es anhand von Artikelname und ID. */
+export type ButtonArt = 'auto' | ButtonArtKey
+
+export function isButtonArt(value: unknown): value is ButtonArt {
+  return value === 'auto' || (BUTTON_ART_KEYS as readonly unknown[]).includes(value)
+}
+
+/** Fehlende oder unbekannte Werte bedeuten 'auto'. */
+export function buttonArtOf(product: { buttonArt?: unknown }): ButtonArt {
+  return isButtonArt(product.buttonArt) ? product.buttonArt : 'auto'
+}
+
 export type CatalogProduct = Product & {
   /** Beschriftung der Kassentaste; leer bedeutet Artikelname. */
   buttonLabel: string
   buttonColor: ButtonColor
+  /** Manuell gewähltes Symbol; 'auto' bzw. fehlend nutzt die automatische Zuordnung. */
+  buttonArt: ButtonArt
   visible: boolean
   archived: boolean
   vatRateWithExtras: VatRate
@@ -145,6 +168,7 @@ export function createDefaultCatalog(): Catalog {
       vatRateWithExtras: product.vatRateWithExtras ?? product.vatRate,
       buttonLabel: '',
       buttonColor: 'auto',
+      buttonArt: 'auto',
       visible: true,
       archived: false,
     })),
@@ -171,6 +195,7 @@ export function cloneCatalogProduct(product: CatalogProduct): CatalogProduct {
     extras: product.extras.map(extra => ({ id: extra.id, name: extra.name, priceCents: extra.priceCents })),
     buttonLabel: product.buttonLabel,
     buttonColor: product.buttonColor,
+    buttonArt: buttonArtOf(product),
     visible: product.visible,
     archived: product.archived,
   }
@@ -204,7 +229,7 @@ export class CatalogValidationError extends Error {
 
 export const issueKey = {
   category: (id: string, field: 'label' | 'id') => `category:${id}:${field}`,
-  product: (id: string, field: 'name' | 'price' | 'category' | 'vat' | 'vatWithExtras' | 'buttonLabel' | 'buttonColor' | 'extras' | 'id' | 'flags') =>
+  product: (id: string, field: 'name' | 'price' | 'category' | 'vat' | 'vatWithExtras' | 'buttonLabel' | 'buttonColor' | 'buttonArt' | 'extras' | 'id' | 'flags') =>
     `product:${id}:${field}`,
   extra: (productId: string, extraId: string, field: 'name' | 'price' | 'id') => `product:${productId}:extra:${extraId}:${field}`,
 }
@@ -298,6 +323,11 @@ export function validateCatalog(catalog: Catalog, readingLegacy = false): Catalo
       add(issueKey.product(pid, 'buttonLabel'), `Tastenbeschriftung ist zu lang (höchstens ${MAX_NAME_BYTES} Byte).`)
     }
     if (!BUTTON_COLORS.includes(product.buttonColor)) add(issueKey.product(pid, 'buttonColor'), 'Bitte eine Tastenfarbe wählen.')
+    // Fehlend bedeutet 'auto' (ältere Stände). Beim Lesen gespeicherter Stände
+    // fällt ein unbekanntes Symbol auf 'auto' zurück, statt die Kasse zu sperren.
+    if (product.buttonArt !== undefined && !isButtonArt(product.buttonArt) && !readingLegacy) {
+      add(issueKey.product(pid, 'buttonArt'), 'Bitte ein Symbol aus der Galerie wählen.')
+    }
     if (typeof product.visible !== 'boolean' || typeof product.archived !== 'boolean') {
       add(issueKey.product(pid, 'flags'), 'Sichtbarkeit ist ungültig.')
     }

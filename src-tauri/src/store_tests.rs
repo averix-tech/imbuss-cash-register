@@ -1970,6 +1970,7 @@ fn langos() -> catalog::CatalogProduct {
         ],
         button_label: "Lángos 🔥".into(),
         button_color: "rose".into(),
+        button_art: "auto".into(),
         visible: true,
         archived: false,
         vat_rate_with_extras: 200,
@@ -2776,4 +2777,207 @@ fn interrupted_bosna_card_reservation_books_exactly_once() {
     let mut damaged = stored_value(&order);
     damaged.as_object_mut().unwrap().remove("parkedOrderId");
     assert!(parse_reservation_request(&damaged.to_string()).is_err());
+}
+
+/// Auch der interne AUTOINCREMENT-Stand muss beim Symbol-Upgrade gleich bleiben.
+fn non_catalog_dump(db: &TempDb) -> Vec<String> {
+    let conn = Connection::open(&db.path).unwrap();
+    let tables: Vec<String> = conn
+        .prepare(
+            "SELECT name FROM sqlite_master WHERE type = 'table' \
+             AND name NOT LIKE 'catalog_%' AND name <> 'ledger_generation' \
+             ORDER BY name",
+        )
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    assert!(tables.iter().any(|t| t == "fiscal_receipts"));
+    let mut dump = Vec::new();
+    for table in tables {
+        let mut stmt = conn.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
+        let columns = stmt.column_count();
+        let mut rows: Vec<String> = stmt
+            .query_map([], |row| {
+                (0..columns)
+                    .map(|i| row.get::<_, rusqlite::types::Value>(i))
+                    .collect::<Result<Vec<_>, _>>()
+                    .map(|values| format!("{table}: {values:?}"))
+            })
+            .unwrap()
+            .collect::<Result<_, _>>()
+            .unwrap();
+        rows.sort();
+        dump.extend(rows);
+    }
+    dump
+}
+
+fn art_of<'a>(catalog: &'a catalog::Catalog, id: &str) -> &'a str {
+    &catalog
+        .products
+        .iter()
+        .find(|product| product.product_id == id)
+        .unwrap()
+        .button_art
+}
+
+/// Phase 11: Ein Schema-9-Katalog erhält `button_art = 'auto'`, ohne dass
+/// sich Artikel, Reihenfolge, Verkäufe oder Parkbestellungen ändern.
+#[test]
+fn schema_nine_catalog_migrates_to_automatic_button_art() {
+    let db = TempDb::new("button-art-migrate");
+    let customized = {
+        let store = Store::open(&db.path).unwrap();
+        store.save_demo_sale(sample_request("vorher")).unwrap();
+        store.park_order(&parked("p", "Tisch 3")).unwrap();
+        let mut catalog = store.get_catalog().unwrap();
+        catalog.products.swap(0, 3);
+        catalog.categories.swap(0, 1);
+        let cola = find(&mut catalog, "cola");
+        cola.name = "Coca-Cola 0,5 l".into();
+        cola.button_color = "blue".into();
+        cola.button_label = "Coke".into();
+        catalog.products.push(langos());
+        store.save_catalog(catalog).unwrap()
+    };
+    // Zustand einer Programmversion mit Schema 9 nachbilden.
+    exec(
+        &db,
+        "ALTER TABLE catalog_products DROP COLUMN button_art; PRAGMA user_version = 9;",
+    );
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM pragma_table_info('catalog_products') WHERE name = 'button_art'"
+        ),
+        0
+    );
+    let before = non_catalog_dump(&db);
+    let generation_before = generation(&db);
+
+    let store = Store::open(&db.path).unwrap();
+    assert_eq!(count(&db, "PRAGMA user_version"), SCHEMA_VERSION);
+    assert_eq!(SCHEMA_VERSION, 10);
+    let migrated = store.get_catalog().unwrap();
+    // Gleiche Daten, Reihenfolge und Revision; jedes Symbol auf Automatik.
+    assert_eq!(migrated, customized);
+    assert!(migrated.products.iter().all(|p| p.button_art == "auto"));
+    assert_eq!(
+        count(
+            &db,
+            "SELECT COUNT(*) FROM catalog_products WHERE button_art <> 'auto'"
+        ),
+        0
+    );
+    assert_eq!(non_catalog_dump(&db), before);
+    assert_eq!(generation(&db), generation_before);
+    assert_eq!(
+        store.get_parked_order("p").unwrap().unwrap(),
+        parked("p", "Tisch 3")
+    );
+    // Erneutes Öffnen migriert nicht doppelt.
+    drop(store);
+    assert_eq!(
+        Store::open(&db.path).unwrap().get_catalog().unwrap(),
+        customized
+    );
+}
+
+/// Phase 11: Manuelle Symbole bleiben nach Umbenennen und vollständigem
+/// Neustart erhalten, „Automatisch“ setzt dauerhaft zurück, unbekannte
+/// Schlüssel werden abgelehnt und Verkaufs-, Park- sowie Fiskaldaten bleiben
+/// unberührt.
+#[test]
+fn manual_button_art_survives_rename_and_restart_and_resets_to_auto() {
+    let db = TempDb::new("button-art");
+    {
+        let store = Store::open(&db.path).unwrap();
+        store.save_demo_sale(sample_request("verkauf")).unwrap();
+        store.park_order(&parked("p", "Otto")).unwrap();
+        let catalog = store.get_catalog().unwrap();
+        assert!(catalog.products.iter().all(|p| p.button_art == "auto"));
+    }
+    let history = non_catalog_dump(&db);
+
+    // Manuelle Wahl für einen bestehenden und einen neuen Artikel.
+    {
+        let store = Store::open(&db.path).unwrap();
+        let mut catalog = store.get_catalog().unwrap();
+        find(&mut catalog, "cola").button_art = "almdudler".into();
+        let mut product = langos();
+        product.button_art = "kornspitz".into();
+        catalog.products.push(product);
+        let saved = store.save_catalog(catalog).unwrap();
+        assert_eq!(art_of(&saved, "cola"), "almdudler");
+        assert_eq!(art_of(&saved, "langos"), "kornspitz");
+        assert_eq!(art_of(&saved, "bosna"), "auto");
+    }
+    // Umbenennen nach dem Neustart; das Symbol bleibt unverändert.
+    {
+        let store = Store::open(&db.path).unwrap();
+        let mut catalog = store.get_catalog().unwrap();
+        assert_eq!(art_of(&catalog, "cola"), "almdudler");
+        find(&mut catalog, "cola").name = "Hauslimonade".into();
+        find(&mut catalog, "langos").name = "Brotfladen".into();
+        let saved = store.save_catalog(catalog).unwrap();
+        assert_eq!(art_of(&saved, "cola"), "almdudler");
+    }
+    let renamed = {
+        let store = Store::open(&db.path).unwrap();
+        let catalog = store.get_catalog().unwrap();
+        assert_eq!(find(&mut catalog.clone(), "cola").name, "Hauslimonade");
+        assert_eq!(art_of(&catalog, "cola"), "almdudler");
+        assert_eq!(art_of(&catalog, "langos"), "kornspitz");
+        catalog
+    };
+
+    // Unbekannte Schlüssel ändern nichts, auch nicht am Datenstand.
+    {
+        let store = Store::open(&db.path).unwrap();
+        let generation_before = generation(&db);
+        for bad in ["pizza", "monogram", "Cola", "", " kaffee"] {
+            let mut catalog = store.get_catalog().unwrap();
+            find(&mut catalog, "cola").button_art = bad.into();
+            let error = store.save_catalog(catalog).unwrap_err();
+            assert!(error.contains("Tastensymbol"), "{bad}: {error}");
+        }
+        assert_eq!(generation(&db), generation_before);
+        assert_eq!(store.get_catalog().unwrap(), renamed);
+    }
+    // Auch die Datenbank selbst lässt keinen unbekannten Schlüssel zu.
+    assert!(Connection::open(&db.path)
+        .unwrap()
+        .execute_batch("UPDATE catalog_products SET button_art = 'pizza' WHERE product_id = 'cola'")
+        .is_err());
+
+    // „Automatisch“ dauerhaft wiederherstellen.
+    {
+        let store = Store::open(&db.path).unwrap();
+        let mut catalog = store.get_catalog().unwrap();
+        find(&mut catalog, "cola").button_art = "auto".into();
+        store.save_catalog(catalog).unwrap();
+    }
+    for _ in 0..2 {
+        let store = Store::open(&db.path).unwrap();
+        let catalog = store.get_catalog().unwrap();
+        assert_eq!(art_of(&catalog, "cola"), "auto");
+        assert_eq!(art_of(&catalog, "langos"), "kornspitz");
+    }
+    assert_eq!(non_catalog_dump(&db), history);
+}
+
+/// Eine Datenbank mit Schema 10, aber ohne Symbolspalte, stammt nicht von
+/// dieser Version und wird nicht beschrieben.
+#[test]
+fn schema_ten_without_button_art_is_rejected_unchanged() {
+    let db = TempDb::new("button-art-missing");
+    {
+        Store::open(&db.path).unwrap();
+    }
+    exec(&db, "ALTER TABLE catalog_products DROP COLUMN button_art;");
+    let before = fs::read(&db.path).unwrap();
+    assert_eq!(Store::open(&db.path).err().unwrap(), NEWER_SCHEMA);
+    assert_eq!(fs::read(&db.path).unwrap(), before);
 }

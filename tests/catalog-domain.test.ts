@@ -21,7 +21,8 @@ import {
   type CatalogProduct,
 } from '../app/domain/catalog'
 import { addProduct, calculateTotalCents } from '../app/domain/register'
-import { resolveArtKey, monogramOf } from '../app/components/catalog/productArt'
+import { ART_LABELS, resolveArtKey, resolveButtonArt, monogramOf } from '../app/components/catalog/productArt'
+import { BUTTON_ART_KEYS, buttonArtOf, isButtonArt } from '../app/domain/catalog'
 import { categoryTone, resolveTone } from '../app/components/catalog/palette'
 
 function makeProduct(overrides: Partial<CatalogProduct> = {}): CatalogProduct {
@@ -35,6 +36,7 @@ function makeProduct(overrides: Partial<CatalogProduct> = {}): CatalogProduct {
     extras: [{ id: 'extra-1', name: 'Extra Fleisch', priceCents: 200 }],
     buttonLabel: '',
     buttonColor: 'auto',
+    buttonArt: 'auto',
     visible: true,
     archived: false,
     ...overrides,
@@ -264,4 +266,63 @@ it('weist gemischten Text mit Richtungszeichen in allen bearbeitbaren Feldern zu
     expect(() => normalizeCatalog(catalog)).toThrow()
     expect(normalizeCatalog(catalog, true).products[0]!.name).toBe(invalid)
   }
+})
+
+describe('manuelle Artikelsymbole', () => {
+  it('kennt genau die 16 gezeichneten Symbole mit deutschen Bezeichnungen', () => {
+    expect(BUTTON_ART_KEYS).toHaveLength(16)
+    expect(new Set(BUTTON_ART_KEYS).size).toBe(16)
+    for (const key of BUTTON_ART_KEYS) {
+      expect(isButtonArt(key)).toBe(true)
+      expect(ART_LABELS[key]).toMatch(/\S/)
+    }
+    expect(isButtonArt('auto')).toBe(true)
+    expect(isButtonArt('monogram')).toBe(false)
+    expect(isButtonArt('<svg>')).toBe(false)
+  })
+
+  it('setzt fehlende Symbole beim Klonen, Normalisieren und im Startsortiment auf auto', () => {
+    expect(createDefaultCatalog().products.every(product => product.buttonArt === 'auto')).toBe(true)
+    const legacy = { revision: 1, categories: [...PRODUCT_CATEGORIES], products: [makeProduct()] } as Catalog
+    delete (legacy.products[0] as Partial<CatalogProduct>).buttonArt
+    expect(validateCatalog(legacy)).toEqual([])
+    expect(cloneCatalog(legacy).products[0]!.buttonArt).toBe('auto')
+    expect(normalizeCatalog(legacy).products[0]!.buttonArt).toBe('auto')
+    expect(buttonArtOf({})).toBe('auto')
+  })
+
+  it('übernimmt ein gewähltes Symbol in Kopien und lehnt unbekannte Symbole beim Speichern ab', () => {
+    const catalog: Catalog = { revision: 1, categories: [...PRODUCT_CATEGORIES], products: [makeProduct({ buttonArt: 'pommes' })] }
+    const copy = cloneCatalog(catalog)
+    expect(copy.products[0]!.buttonArt).toBe('pommes')
+    expect(normalizeCatalog(catalog).products[0]!.buttonArt).toBe('pommes')
+
+    const broken = cloneCatalog(catalog)
+    ;(broken.products[0] as { buttonArt: string }).buttonArt = 'rakete'
+    expect(validateCatalog(broken)).toEqual([
+      { key: issueKey.product('artikel-test', 'buttonArt'), message: 'Bitte ein Symbol aus der Galerie wählen.' },
+    ])
+    expect(() => normalizeCatalog(broken)).toThrow(CatalogValidationError)
+    // Gespeicherte Stände sperren die Kasse nicht, sondern fallen auf Automatik zurück.
+    expect(normalizeCatalog(broken, true).products[0]!.buttonArt).toBe('auto')
+  })
+
+  it('bevorzugt das manuelle Symbol vor Name und ID, auch nach Umbenennung', () => {
+    expect(resolveButtonArt('artikel-1', 'Kebab Box', 'kaffee')).toBe('kaffee')
+    expect(resolveButtonArt('artikel-1', 'Hausgemachter Eistee', 'kaffee')).toBe('kaffee')
+    expect(resolveButtonArt('bosna', 'Bosna', 'radler')).toBe('radler')
+    expect(resolveButtonArt('artikel-1', 'Zuckerl', 'apfelstrudel')).toBe('apfelstrudel')
+  })
+
+  it('nutzt bei auto oder fehlendem Wert unverändert die bisherige Zuordnung', () => {
+    const cases: [string, string | undefined][] = [
+      ['kaesekrainer', 'Käsekrainer'], ['kaesekrainer', 'Melange'], ['artikel-1', 'Kebab Box Pepsi'],
+      ['artikel-5', 'Zuckerl'], ['bosna', undefined], ['artikel-2', ''],
+    ]
+    for (const [id, name] of cases) {
+      expect(resolveButtonArt(id, name, 'auto')).toBe(resolveArtKey(id, name))
+      expect(resolveButtonArt(id, name)).toBe(resolveArtKey(id, name))
+      expect(resolveButtonArt(id, name, 'unbekannt')).toBe(resolveArtKey(id, name))
+    }
+  })
 })

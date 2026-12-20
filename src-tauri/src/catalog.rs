@@ -19,6 +19,28 @@ const ALLOWED_VAT: [i64; 3] = [49, 100, 200];
 pub const BUTTON_COLORS: [&str; 7] = [
     "auto", "orange", "blue", "green", "rose", "violet", "yellow",
 ];
+/// Manuell wählbare Tastensymbole: `auto` (automatische Zuordnung) und
+/// exakt die Illustrationsschlüssel aus `app/components/catalog/productArt.ts`
+/// (`KNOWN`, gebildet aus `BUTTON_ART_KEYS` in `app/domain/catalog.ts`).
+pub const BUTTON_ARTS: [&str; 17] = [
+    "auto",
+    "kaesekrainer",
+    "bosna",
+    "duerum",
+    "falafel-duerum",
+    "pommes",
+    "leberkaes-semmel",
+    "ayran",
+    "mineralwasser",
+    "almdudler",
+    "cola",
+    "apfelsaft-gespritzt",
+    "radler",
+    "kornspitz",
+    "apfelstrudel",
+    "erdaepfelsalat",
+    "kaffee",
+];
 // Grenzen entsprechen den Positionsgrenzen der Verkaufsablage und der Oberfläche.
 const MAX_CATEGORIES: usize = 100;
 const MAX_PRODUCTS: usize = 2000;
@@ -61,7 +83,7 @@ fn missing_rate() -> i64 {
     -1
 }
 
-fn auto_color() -> String {
+fn automatic_button_setting() -> String {
     "auto".into()
 }
 
@@ -100,8 +122,11 @@ pub struct CatalogProduct {
     pub extras: Vec<CatalogExtra>,
     #[serde(default)]
     pub button_label: String,
-    #[serde(default = "auto_color")]
+    #[serde(default = "automatic_button_setting")]
     pub button_color: String,
+    /// Manuell gewähltes Symbol oder `auto` für die automatische Zuordnung.
+    #[serde(default = "automatic_button_setting")]
+    pub button_art: String,
     #[serde(default = "yes")]
     pub visible: bool,
     #[serde(default)]
@@ -180,7 +205,8 @@ static SEED: LazyLock<Catalog> = LazyLock::new(|| {
                 vat_rate: p.vat_rate,
                 extras: p.extras,
                 button_label: String::new(),
-                button_color: auto_color(),
+                button_color: automatic_button_setting(),
+                button_art: automatic_button_setting(),
                 visible: true,
                 archived: false,
             })
@@ -318,8 +344,8 @@ pub(crate) fn load(conn: &Connection) -> Result<Catalog, String> {
         let mut stmt = conn
             .prepare(
                 "SELECT product_id, name, unit_price_cents, category_id, vat_permille, \
-                 vat_permille_with_extras, button_label, button_color, visible, archived \
-                 FROM catalog_products ORDER BY position ASC",
+                 vat_permille_with_extras, button_label, button_color, visible, archived, \
+                 button_art FROM catalog_products ORDER BY position ASC",
             )
             .map_err(db_error)?;
         let rows = stmt
@@ -335,6 +361,7 @@ pub(crate) fn load(conn: &Connection) -> Result<Catalog, String> {
                     button_color: row.get(7)?,
                     visible: row.get::<_, i64>(8)? != 0,
                     archived: row.get::<_, i64>(9)? != 0,
+                    button_art: row.get(10)?,
                     extras: Vec::new(),
                 })
             })
@@ -410,8 +437,9 @@ fn write(conn: &Connection, catalog: &Catalog) -> Result<(), String> {
         .prepare(
             "INSERT INTO catalog_products \
              (product_id, name, unit_price_cents, category_id, vat_permille, \
-              vat_permille_with_extras, button_label, button_color, visible, archived, position) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11)",
+              vat_permille_with_extras, button_label, button_color, visible, archived, position, \
+              button_art) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
         )
         .map_err(write_error)?;
     let mut extra = conn
@@ -434,6 +462,7 @@ fn write(conn: &Connection, catalog: &Catalog) -> Result<(), String> {
                 entry.visible,
                 entry.archived,
                 index as i64,
+                entry.button_art,
             ])
             .map_err(write_error)?;
         for (position, item) in entry.extras.iter().enumerate() {
@@ -601,6 +630,12 @@ fn validate(catalog: &mut Catalog, existing: &[String]) -> Result<(), String> {
                 product.button_color
             ));
         }
+        if !BUTTON_ARTS.contains(&product.button_art.as_str()) {
+            return Err(format!(
+                "„{name}“: Das Tastensymbol „{}“ ist nicht verfügbar.",
+                product.button_art
+            ));
+        }
         clean_text(
             &mut product.button_label,
             MAX_TEXT_BYTES,
@@ -766,6 +801,39 @@ mod tests {
         }
     }
 
+    /// `BUTTON_ARTS` muss exakt `auto` plus den Illustrationsschlüsseln der
+    /// Oberfläche (`BUTTON_ART_KEYS`) und der CHECK-Liste der Migration entsprechen.
+    #[test]
+    fn button_arts_match_frontend_illustrations_and_migration() {
+        fn quoted(text: &str) -> Vec<String> {
+            text.split('\'')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_owned)
+                .collect()
+        }
+        // `KNOWN` in productArt.ts wird aus dieser Liste gebildet.
+        let source = include_str!("../../app/domain/catalog.ts");
+        let start = source
+            .find("export const BUTTON_ART_KEYS = [")
+            .expect("BUTTON_ART_KEYS fehlt");
+        let block = &source[start..];
+        let block = &block[..block.find("] as const").expect("Listenende fehlt")];
+        let mut expected = vec!["auto".to_string()];
+        expected.extend(quoted(block));
+        assert_eq!(expected.len(), 17);
+        assert_eq!(BUTTON_ARTS.to_vec(), expected);
+
+        let migration = include_str!("../migrations/0010_button_art.sql");
+        let check = &migration[migration.find("IN (").unwrap()..];
+        assert_eq!(quoted(check), expected);
+        for art in BUTTON_ARTS {
+            let mut catalog = seed();
+            catalog.products[0].button_art = art.into();
+            validate(&mut catalog, &[]).unwrap();
+        }
+    }
+
     #[test]
     fn seed_matches_embedded_catalog_with_defaults() {
         let mut seed = seed();
@@ -781,8 +849,12 @@ mod tests {
             assert_eq!(product.vat_rate, product.vat_rate_with_extras);
             assert!(product.visible && !product.archived);
             assert_eq!(
-                (product.button_label.as_str(), product.button_color.as_str()),
-                ("", "auto")
+                (
+                    product.button_label.as_str(),
+                    product.button_color.as_str(),
+                    product.button_art.as_str()
+                ),
+                ("", "auto", "auto")
             );
         }
         assert_eq!(legacy_vat_rate("ayran"), 100);
@@ -807,6 +879,7 @@ mod tests {
         assert_eq!(product["vatRate"], serde_json::json!(4.9));
         assert_eq!(product["vatRateWithExtras"], serde_json::json!(4.9));
         assert_eq!(product["buttonColor"], "auto");
+        assert_eq!(product["buttonArt"], "auto");
         assert_eq!(product["buttonLabel"], "");
         assert_eq!(product["visible"], true);
         assert_eq!(product["archived"], false);
@@ -874,6 +947,22 @@ mod tests {
             (
                 Box::new(|c| c.products[0].button_color = "red".into()),
                 "Tastenfarbe",
+            ),
+            (
+                Box::new(|c| c.products[0].button_art = "pizza".into()),
+                "Tastensymbol „pizza“",
+            ),
+            (
+                Box::new(|c| c.products[0].button_art = "monogram".into()),
+                "Tastensymbol",
+            ),
+            (
+                Box::new(|c| c.products[0].button_art = "Cola".into()),
+                "Tastensymbol",
+            ),
+            (
+                Box::new(|c| c.products[0].button_art = String::new()),
+                "Tastensymbol",
             ),
             (
                 Box::new(|c| c.products[0].button_label = "\u{feff}".into()),

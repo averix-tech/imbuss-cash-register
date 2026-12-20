@@ -1,16 +1,30 @@
-import { PRODUCTS } from '../../domain/catalog'
+import { BUTTON_ART_KEYS, buttonArtOf, PRODUCTS, type ButtonArtKey } from '../../domain/catalog'
 
 /** Illustrationen, die ProductArt zeichnen kann. */
-export type ArtKey =
-  | 'kaesekrainer' | 'bosna' | 'duerum' | 'falafel-duerum' | 'pommes' | 'leberkaes-semmel'
-  | 'ayran' | 'mineralwasser' | 'almdudler' | 'cola' | 'apfelsaft-gespritzt' | 'radler'
-  | 'kornspitz' | 'apfelstrudel' | 'erdaepfelsalat' | 'kaffee' | 'monogram'
+export type ArtKey = ButtonArtKey | 'monogram'
 
-const KNOWN = new Set<ArtKey>([
-  'kaesekrainer', 'bosna', 'duerum', 'falafel-duerum', 'pommes', 'leberkaes-semmel',
-  'ayran', 'mineralwasser', 'almdudler', 'cola', 'apfelsaft-gespritzt', 'radler',
-  'kornspitz', 'apfelstrudel', 'erdaepfelsalat', 'kaffee',
-])
+const KNOWN = new Set<ArtKey>(BUTTON_ART_KEYS)
+
+/** Deutsche Bezeichnungen der Symbole in Galerie-Reihenfolge. */
+export const ART_LABELS: Readonly<Record<ArtKey, string>> = {
+  'kaesekrainer': 'Käsekrainer',
+  'bosna': 'Bosna',
+  'duerum': 'Dürüm',
+  'falafel-duerum': 'Falafel-Dürüm',
+  'pommes': 'Pommes',
+  'leberkaes-semmel': 'Leberkäs-Semmel',
+  'ayran': 'Ayran',
+  'mineralwasser': 'Mineralwasser',
+  'almdudler': 'Kräuterlimo',
+  'cola': 'Cola',
+  'apfelsaft-gespritzt': 'Apfelsaft gespritzt',
+  'radler': 'Bier & Radler',
+  'kornspitz': 'Gebäck',
+  'apfelstrudel': 'Strudel & Süßes',
+  'erdaepfelsalat': 'Salat',
+  'kaffee': 'Kaffee & Tee',
+  'monogram': 'Anfangsbuchstabe',
+}
 
 /** Stichworte im Artikelnamen → passende Ersatzillustration (erste Übereinstimmung gewinnt). */
 const KEYWORDS: readonly [RegExp, ArtKey][] = [
@@ -57,6 +71,15 @@ export function resolveArtKey(productId: string, name?: string): ArtKey {
   if (name === undefined || name.trim() === '') return known ?? fromKeywords(productId) ?? 'monogram'
   if (known && ORIGINAL_NAMES.get(productId) === normalizeName(name)) return known
   return fromKeywords(name) ?? 'monogram'
+}
+
+/**
+ * Symbol einer Kassentaste: Ein manuell gewähltes Symbol hat Vorrang vor
+ * Artikelname und ID. 'auto' (oder fehlend) nutzt unverändert resolveArtKey.
+ */
+export function resolveButtonArt(productId: string, name?: string, buttonArt?: string): ArtKey {
+  const manual = buttonArtOf({ buttonArt })
+  return manual === 'auto' ? resolveArtKey(productId, name) : manual
 }
 
 /** Erstes sichtbares Zeichen (Graphem) des Namens in Großschrift für das Monogramm. */

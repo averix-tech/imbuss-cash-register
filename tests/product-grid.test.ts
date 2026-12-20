@@ -73,3 +73,22 @@ it('kürzt lange Warengruppennamen nur in der Überschrift und behält alle Tast
   expect(label.attributes('title')).toBe(longLabel)
   expect(wrapper.findAll('.category-group')[0]!.findAll('.product-button')).toHaveLength(6)
 })
+
+it('zeigt manuell gewählte Symbole auf der Kassentaste, sonst die automatische Zuordnung', () => {
+  const catalog = createDefaultCatalog()
+  const products = catalog.products.map(product =>
+    product.productId === 'bosna' ? { ...product, name: 'Bosna scharf', buttonArt: 'kaffee' as const }
+      : product.productId === 'pommes' ? { ...product, buttonArt: 'auto' as const }
+        : product,
+  )
+  const legacy = { ...products.find(product => product.productId === 'ayran')! } as Partial<CatalogProduct>
+  delete legacy.buttonArt
+  const wrapper = mount(ProductGrid, {
+    props: { products: products.map(product => product.productId === 'ayran' ? legacy as CatalogProduct : product), categories: catalog.categories },
+  })
+  const art = (label: string) => wrapper.get(`[aria-label^="${label} hinzufügen"] svg[data-art]`).attributes('data-art')
+  expect(art('Bosna scharf')).toBe('kaffee')
+  expect(art('Pommes')).toBe('pommes')
+  expect(art('Ayran')).toBe('ayran')
+  expect(art('Käsekrainer')).toBe('kaesekrainer')
+})

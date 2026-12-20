@@ -1420,7 +1420,9 @@ pub fn verify_backup(dir: &Path) -> Result<i64, String> {
             return Err(INVALID.into());
         }
     }
-    if ensure_known_schema(&ledger)? != SCHEMA_VERSION {
+    // Schema 9 hat dasselbe Journal und dieselben Fiskaldaten. Die neue
+    // Symbolspalte ergänzt erst die Probeöffnung auf einer separaten Kopie.
+    if !matches!(ensure_known_schema(&ledger)?, 9 | SCHEMA_VERSION) {
         return Err(INVALID.into());
     }
     check_journal_complete(&ledger).map_err(classified)?;

@@ -10,6 +10,7 @@ import { categoryTone, resolveTone, toneStyle } from '../catalog/palette'
 type GridProduct = Product & {
   buttonLabel?: string
   buttonColor?: Parameters<typeof resolveTone>[0]
+  buttonArt?: string
   visible?: boolean
   archived?: boolean
 }
@@ -92,7 +93,7 @@ const gridRows = computed(() =>
         >
           <span class="product-name">{{ entry.label }}</span>
           <span class="product-price">{{ formatEuro(entry.product.unitPriceCents) }}</span>
-          <ProductArt class="art" :product-id="entry.product.productId" :name="entry.product.name" />
+          <ProductArt class="art" :product-id="entry.product.productId" :name="entry.product.name" :art="entry.product.buttonArt" />
         </button>
       </div>
     </section>

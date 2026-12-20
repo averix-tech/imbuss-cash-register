@@ -135,7 +135,10 @@ Der Test prüft folgende Abläufe.
   auf ein Byte und in einem weiteren Lauf auf 4096 Byte. Er hebt das Limit
   nach der Fehlermeldung auf, prüft den Datenstand und speichert den
   erhaltenen Entwurf im selben Prozess erneut.
-- Über „Sortiment“ legt der Test einen Grillteller mit Extra und eigener
+- Der Test wählt „Pommes“ als Symbol und benennt die Käsekrainer in „Bosna
+  Spezial“ um. Nach dem Neustart prüft er das Pommes-Symbol auf der Kassentaste
+  und nach dem Wechsel auf „Automatisch“ das Bosna-Symbol.
+- Über „Sortiment“ legt der Test einen Grillteller mit Extra, Symbol und eigener
   Tastenbeschriftung an. Er ändert Tastenfarbe, Position und Sichtbarkeit,
   verkauft und parkt je eine Portion mit Mais. Nach einem Neustart ändert
   er den Preis und archiviert den Artikel. Nach einem weiteren Neustart

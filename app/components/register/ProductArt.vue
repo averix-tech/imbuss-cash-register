@@ -1,15 +1,16 @@
 <script setup lang="ts">
 import { computed } from 'vue'
-import { monogramOf, resolveArtKey } from '../catalog/productArt'
+import { monogramOf, resolveButtonArt } from '../catalog/productArt'
 
-const props = defineProps<{ productId: string, name?: string }>()
+/** art: manuell gewähltes Symbol oder 'auto'; fehlt es, gilt die automatische Zuordnung. */
+const props = defineProps<{ productId: string, name?: string, art?: string }>()
 
-const art = computed(() => resolveArtKey(props.productId, props.name))
+const art = computed(() => resolveButtonArt(props.productId, props.name, props.art))
 const initial = computed(() => monogramOf(props.name ?? props.productId))
 </script>
 
 <template>
-  <svg viewBox="0 0 64 64" aria-hidden="true" fill="none" stroke="#74381f" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
+  <svg viewBox="0 0 64 64" :data-art="art" aria-hidden="true" fill="none" stroke="#74381f" stroke-width="2" stroke-linejoin="round" stroke-linecap="round">
     <g v-if="art === 'kaesekrainer'" transform="rotate(-32 32 32)">
       <path d="M8 27 3 19l9 1m40 0 9-1-5 8" fill="#db6437"/>
       <path d="M8 36C-2 23 10 14 19 22Q32 33 45 22C54 14 66 23 56 36Q32 56 8 36Z" fill="#d9502c"/>

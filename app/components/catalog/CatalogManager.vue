@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import {
-  Archive, ArchiveRestore, ArrowDown, ArrowUp, Check, Eye, EyeOff, FolderPlus, Plus, Trash2, TriangleAlert, X,
+  Archive, ArchiveRestore, ArrowDown, ArrowUp, Check, Eye, EyeOff, FolderPlus, ImagePlus, Plus, Trash2, TriangleAlert, X,
 } from '@lucide/vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
@@ -18,6 +18,7 @@ import {
   normalizeCatalog,
   validateCatalog,
   VAT_RATES,
+  type ButtonArt,
   type ButtonColor,
   type Catalog,
   type CatalogIssue,
@@ -28,6 +29,8 @@ import { formatEuro } from '../../domain/register'
 import { centsToEuroInput, parseEuroToCents } from '../register/euro'
 import ProductArt from '../register/ProductArt.vue'
 import { categoryTone, COLOR_LABELS, resolveTone, toneStyle } from './palette'
+import { ART_LABELS, resolveArtKey } from './productArt'
+import SymbolGallery from './SymbolGallery.vue'
 
 const ARCHIVE = '__archiv__'
 
@@ -63,6 +66,8 @@ const touched = ref(new Set<string>())
 const submitted = ref(false)
 const newProductIds = ref(new Set<string>())
 const confirmDiscard = ref(false)
+/** Artikel, dessen Symbolgalerie gerade offen ist. */
+const galleryProductId = ref<string | null>(null)
 const notice = ref<{ text: string, undoProductId?: string } | null>(null)
 
 const destructiveLocked = ref(false)
@@ -96,6 +101,7 @@ function reset(): void {
   submitted.value = false
   newProductIds.value = new Set()
   confirmDiscard.value = false
+  galleryProductId.value = null
   notice.value = null
   if (!draft.value.categories.some(category => category.id === selectedCategoryId.value)) {
     selectedCategoryId.value = draft.value.categories[0]?.id ?? ARCHIVE
@@ -247,6 +253,7 @@ function addProduct(): void {
     extras: [],
     buttonLabel: '',
     buttonColor: 'auto',
+    buttonArt: 'auto',
     visible: true,
     archived: false,
   })
@@ -332,6 +339,28 @@ function setVatRate(rate: VatRate): void {
 
 function setColor(color: ButtonColor): void {
   if (product.value) product.value.buttonColor = color
+}
+
+const galleryProduct = computed(() => draft.value.products.find(entry => entry.productId === galleryProductId.value))
+
+function openGallery(): void {
+  if (product.value && !props.busy) galleryProductId.value = product.value.productId
+}
+
+function closeGallery(): void {
+  galleryProductId.value = null
+  nextTick(() => dialog.value?.querySelector<HTMLButtonElement>('.symbol-button')?.focus())
+}
+
+/** Setzt das Symbol des Artikels in der offenen Galerie (wirkt sofort auf die Vorschau). */
+function setArt(art: ButtonArt): void {
+  if (galleryProduct.value) galleryProduct.value.buttonArt = art
+}
+
+function artSummary(entry: CatalogProduct): string {
+  if (entry.buttonArt !== 'auto') return ART_LABELS[entry.buttonArt]
+  const auto = resolveArtKey(entry.productId, entry.name)
+  return `Automatisch (${ART_LABELS[auto]})`
 }
 
 function priceText(key: string, cents: number): string {
@@ -431,7 +460,8 @@ function discard(): void {
 }
 
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key !== 'Escape') return
+  // Die offene Galerie verarbeitet Escape selbst.
+  if (event.key !== 'Escape' || galleryProductId.value) return
   event.stopPropagation()
   if (confirmDiscard.value) confirmDiscard.value = false
   else requestCancel()
@@ -462,7 +492,7 @@ onUnmounted(() => {
     aria-labelledby="catalog-manager-title"
     tabindex="-1"
   >
-    <header class="cm-head" :inert="confirmDiscard">
+    <header class="cm-head" :inert="confirmDiscard || !!galleryProduct">
       <div>
         <p class="eyebrow">Einstellungen</p>
         <h2 id="catalog-manager-title">Sortiment &amp; Kassentasten</h2>
@@ -494,7 +524,7 @@ onUnmounted(() => {
       </button>
     </p>
 
-    <fieldset class="cm-body" :disabled="busy || confirmDiscard">
+    <fieldset class="cm-body" :disabled="busy || confirmDiscard" :inert="!!galleryProduct">
       <legend class="sr-only">Sortiment bearbeiten</legend>
 
       <!-- Warengruppen -->
@@ -696,7 +726,7 @@ onUnmounted(() => {
           <span>
             <strong>Steht in der offenen Bestellung.</strong>
             Name, Preis, Steuersätze, Extras und Archivieren sind gesperrt, bis Sie die Bestellung parken oder kassieren.
-            Schließen Sie dazu die Sortimentsverwaltung. Tastenfarbe, Beschriftung, Position und Sichtbarkeit bleiben änderbar.
+            Schließen Sie dazu die Sortimentsverwaltung. Symbol, Tastenfarbe, Beschriftung, Position und Sichtbarkeit bleiben änderbar.
           </span>
         </p>
         <p v-if="product.archived" class="banner banner--muted archived-notice">
@@ -708,20 +738,32 @@ onUnmounted(() => {
           <div class="preview-tile" :style="toneFor(product)" aria-hidden="true">
             <span class="preview-name">{{ displayName(product) }}</span>
             <span class="preview-price">{{ formatEuro(product.unitPriceCents) }}</span>
-            <ProductArt class="preview-art" :product-id="product.productId" :name="product.name" />
+            <ProductArt class="preview-art" :product-id="product.productId" :name="product.name" :art="product.buttonArt" />
           </div>
-          <button
-            v-if="!product.archived"
-            type="button"
-            class="toggle"
-            :class="{ on: product.visible }"
-            role="switch"
-            :aria-checked="product.visible"
-            @click="toggleVisible(product)"
-          >
-            <span class="knob" aria-hidden="true" />
-            {{ product.visible ? 'In der Kasse sichtbar' : 'Ausgeblendet' }}
-          </button>
+          <div class="preview-actions">
+            <button
+              type="button"
+              class="secondary-button symbol-button"
+              aria-haspopup="dialog"
+              aria-describedby="cm-symbol-summary"
+              @click="openGallery"
+            >
+              <ImagePlus :size="19" aria-hidden="true" /> Symbol ändern
+            </button>
+            <span id="cm-symbol-summary" class="symbol-summary">Symbol: {{ artSummary(product) }}</span>
+            <button
+              v-if="!product.archived"
+              type="button"
+              class="toggle"
+              :class="{ on: product.visible }"
+              role="switch"
+              :aria-checked="product.visible"
+              @click="toggleVisible(product)"
+            >
+              <span class="knob" aria-hidden="true" />
+              {{ product.visible ? 'In der Kasse sichtbar' : 'Ausgeblendet' }}
+            </button>
+          </div>
         </div>
 
         <div class="field">
@@ -934,6 +976,19 @@ onUnmounted(() => {
         <p>Wählen Sie links einen Artikel oder legen Sie einen neuen an.</p>
       </section>
     </fieldset>
+
+    <SymbolGallery
+      v-if="galleryProduct && !confirmDiscard"
+      :key="galleryProduct.productId"
+      :product-id="galleryProduct.productId"
+      :name="galleryProduct.name"
+      :label="displayName(galleryProduct)"
+      :price-cents="galleryProduct.unitPriceCents"
+      :model-value="galleryProduct.buttonArt"
+      :tone-style="toneFor(galleryProduct)"
+      @update:model-value="setArt"
+      @close="closeGallery"
+    />
 
     <div v-if="confirmDiscard" class="confirm-backdrop">
       <section class="confirm" role="alertdialog" aria-modal="true" aria-labelledby="cm-discard-title" aria-describedby="cm-discard-text">
@@ -1164,6 +1219,8 @@ input[aria-invalid="true"] { border-color: #d24b42; background: #fff6f5; }
 .money.small input { padding-left: 38px; }
 
 .preview-wrap { display: flex; align-items: center; gap: 14px; }
+.preview-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; flex: 1 0 52%; }
+.symbol-summary { color: var(--muted); font-size: .85rem; font-weight: 650; overflow-wrap: anywhere; line-height: 17px; min-height: 34px; }
 .preview-tile {
   position: relative;
   display: flex;
@@ -1194,6 +1251,7 @@ input[aria-invalid="true"] { border-color: #d24b42; background: #fff6f5; }
 }
 .knob {
   position: relative;
+  flex-shrink: 0;
   width: 44px;
   height: 26px;
   border-radius: 999px;
