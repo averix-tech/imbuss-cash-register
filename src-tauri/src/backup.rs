@@ -35,18 +35,53 @@ pub(crate) struct Probe {
     pub parked: usize,
 }
 
+/// Fehler einer Probe-Wiederherstellung.
+#[derive(Debug)]
+pub(crate) enum ProbeFailure {
+    /// Lokaler Speicher-, Kopier-, Berechtigungs- oder E/A-Fehler beim
+    /// Anlegen der Probekopie. Über den geprüften Bestand sagt er nichts aus.
+    Local(std::io::Error),
+    /// Meldung der Kasse beim Öffnen oder Prüfen der Probekopie.
+    Check(String),
+}
+
+impl From<String> for ProbeFailure {
+    fn from(message: String) -> Self {
+        ProbeFailure::Check(message)
+    }
+}
+
+impl From<&str> for ProbeFailure {
+    fn from(message: &str) -> Self {
+        ProbeFailure::Check(message.to_owned())
+    }
+}
+
 fn trial_restore(source: &Path, work: &Path) -> Result<(), String> {
     probe(source, work).map(|_| ())
+}
+
+/// Wie [`probe_checked`], mit einer Meldung für die automatische Sicherung.
+pub(crate) fn probe(source: &Path, work: &Path) -> Result<Probe, String> {
+    probe_checked(source, work).map_err(|failure| match failure {
+        ProbeFailure::Local(_) => FAILED.to_owned(),
+        ProbeFailure::Check(message) => message,
+    })
 }
 
 /// Öffnet eine Kopie von `source` in `work` isoliert zur Probe
 /// ([`Register::recover_trial`]: keine Freigabe, kein Kontrollstand) und
 /// prüft Sortiment, Einstellungen, offene Vorgänge, alle Belege, Schichten,
-/// Tagesberichte und die Fiskalkette.
-pub(crate) fn probe(source: &Path, work: &Path) -> Result<Probe, String> {
-    private_directory(work).map_err(|_| FAILED)?;
+/// Tagesberichte und die Fiskalkette. Fehler beim Anlegen der Probekopie
+/// (auch beim Kopieren der zweiten Datenbank) werden als
+/// [`ProbeFailure::Local`] mit dem ursprünglichen Dateisystemfehler gemeldet.
+pub(crate) fn probe_checked(source: &Path, work: &Path) -> Result<Probe, ProbeFailure> {
+    private_directory(work).map_err(ProbeFailure::Local)?;
     for name in ["demo.sqlite3", "checkout.sqlite3"] {
-        io(fs::copy(source.join(name), work.join(name)))?;
+        if name == "checkout.sqlite3" {
+            protected::step("probe-zweite-datenbank");
+        }
+        fs::copy(source.join(name), work.join(name)).map_err(ProbeFailure::Local)?;
     }
     // Gleicher Startweg wie auf einem Ersatzgerät, ohne Zugriff auf den Live-Bestand.
     let restored = Register::default();
@@ -103,14 +138,35 @@ pub(crate) fn probe(source: &Path, work: &Path) -> Result<Probe, String> {
         before = Some(page.shifts.last().ok_or(FAILED)?.shift_id);
     }
     // Tagesbericht und Datumssuche für jeden Buchungstag. Zusammen müssen die
-    // Berichte jede Journalzeile und jeden Beleg genau einmal enthalten.
+    // Berichte jede Journalzeile und jeden Beleg genau einmal enthalten. Der
+    // reguläre Bericht des Inbetriebnahmetags beginnt mit dem Startbeleg; der
+    // Demo-Abschnitt davor wird als eigener Zeitraum `[Tagesbeginn, Start)`
+    // geprüft, für den der Bericht nicht abgeschnitten wird.
+    let start = fiscal["startReceipt"]["createdAt"]
+        .as_str()
+        .map(|at| {
+            at.parse::<jiff::Timestamp>()
+                .map(|t| {
+                    t.to_zoned(jiff::tz::TimeZone::UTC)
+                        .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+                        .to_string()
+                })
+                .map_err(|_| FAILED.to_owned())
+        })
+        .transpose()?;
     let mut entries = 0usize;
     let mut receipts = 0usize;
     for day in restored.booking_days(work)? {
         let (from, to) = vienna_day_bounds(&day)?;
-        let report = restored.daily_report(work, &from, &to)?;
-        entries += report.journal.len();
-        receipts += report.receipts.len();
+        let mut ranges = vec![(from.clone(), to.clone())];
+        if let Some(start) = start.as_ref().filter(|at| **at > from && **at < to) {
+            ranges.push((from.clone(), start.clone()));
+        }
+        for (from, to) in ranges {
+            let report = restored.daily_report(work, &from, &to)?;
+            entries += report.journal.len();
+            receipts += report.receipts.len();
+        }
         let mut query = SalesQuery {
             date: Some(day),
             ..SalesQuery::default()
@@ -282,6 +338,7 @@ fn maintain_at(register: &Register, dir: &Path, now: SystemTime) -> Result<Statu
 }
 
 mod protected;
+pub(crate) use protected::{step, write_error};
 // Schnittstelle für die Tauri-Kommandos der Projektleitung.
 pub use protected::{export_protected, inspect_protected, restore_protected, BackupSummary};
 

@@ -838,8 +838,12 @@ fn transferred_fiscal_stock_needs_last_receipt_before_booking() {
         control_state(&restored)["accepted"]["evidence"],
         "lastReceipt"
     );
+    let proof = control_state(&restored)["accepted"].clone();
+    assert_eq!(proof["fiscalCount"], 3);
+    assert!(proof["atUnix"].as_u64().unwrap() > 0);
     reserve_cash(&copy, &restored, "v3", Some("v2".into()));
     let sale = copy.save(bosna("v3"), None).unwrap();
+    assert_eq!(control_state(&restored)["accepted"], proof);
     assert_eq!(
         copy.get_receipt(&restored, sale.sale_id)
             .unwrap()
@@ -854,6 +858,7 @@ fn transferred_fiscal_stock_needs_last_receipt_before_booking() {
         copy.continuity(&restored).unwrap().mode,
         ContinuityMode::Productive
     );
+    assert_eq!(control_state(&restored)["accepted"], proof);
     drop(copy);
 
     // Abweichende Belegkette bei gleichem Paar: die Live-Kasse bucht weiter

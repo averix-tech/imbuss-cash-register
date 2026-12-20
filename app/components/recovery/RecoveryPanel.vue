@@ -1,9 +1,10 @@
 <script setup lang="ts">
 import { ArchiveRestore, CircleAlert, FileCheck2, HardDriveDownload, Info, ShieldCheck, TriangleAlert } from '@lucide/vue'
 import { computed, nextTick, onUnmounted, ref, watch } from 'vue'
+import { formatEuro } from '../../domain/register'
 import { formatViennaDateTime } from '../operations/operations'
 import { cleanPath, describeProblem, isBackupSummary, MIN_BACKUP_PASSWORD_LENGTH, passwordProblem, sameBackup } from './recovery'
-import type { BackupSummary, RecoveryAction, RecoveryProblem, RecoveryStorage } from './types'
+import type { BackupSummary, OpenDraft, RecoveryAction, RecoveryProblem, RecoveryStorage } from './types'
 
 /**
  * Schicht → Datensicherung: externe, passwortgeschützte Sicherung erstellen,
@@ -11,7 +12,13 @@ import type { BackupSummary, RecoveryAction, RecoveryProblem, RecoveryStorage } 
  * wiederherstellen. Passwörter liegen nur in den Eingabefeldern und werden
  * nach Abschluss geleert; sie werden weder gespeichert noch protokolliert.
  */
-const props = defineProps<{ storage: RecoveryStorage, draftOpen?: boolean }>()
+const props = defineProps<{
+  storage: RecoveryStorage
+  /** Offene oder geparkte Bestellung vorhanden: Wiederherstellung gesperrt. */
+  draftOpen?: boolean
+  /** Bestellung, die eine externe Sicherung nicht enthalten würde. */
+  openDraft?: OpenDraft | null
+}>()
 const emit = defineEmits<{
   /** true, solange ein Vorgang läuft (zum Sperren des umgebenden Dialogs). */
   busy: [busy: boolean]
@@ -48,9 +55,16 @@ watch([source, sourcePassword], () => {
   confirming.value = false
 })
 
+// Ein Erfolg gilt nur für das tatsächlich beschriebene Ziel.
+watch(destination, () => { exported.value = undefined })
+/** Ausdrückliche Bestätigung, ohne die offene Bestellung zu sichern; gilt nur für genau diesen Entwurf. */
+const draftAccepted = ref(false)
+watch(() => JSON.stringify(props.openDraft ?? null), () => { draftAccepted.value = false })
+const draftBlocksExport = computed(() => !!props.openDraft && !draftAccepted.value)
+
 const destinationPath = computed(() => cleanPath(destination.value))
 const exportPasswordError = computed(() => passwordProblem(exportPassword.value, exportConfirm.value))
-const canExport = computed(() => !busy.value && !!destinationPath.value && !exportPasswordError.value)
+const canExport = computed(() => !busy.value && !!destinationPath.value && !exportPasswordError.value && !draftBlocksExport.value)
 const sourcePath = computed(() => cleanPath(source.value))
 const canInspect = computed(() => !busy.value && !!sourcePath.value && sourcePassword.value.length > 0)
 const verified = computed(() => inspected.value?.version === inputVersion ? inspected.value.summary : undefined)
@@ -71,7 +85,7 @@ function problem(reason: unknown, action: RecoveryAction, password: string): Rec
 async function createBackup(): Promise<void> {
   exportTouched.value = true
   const path = destinationPath.value
-  if (busy.value || !path || exportPasswordError.value) return
+  if (busy.value || !path || exportPasswordError.value || draftBlocksExport.value) return
   const password = exportPassword.value
   busy.value = 'export'
   exported.value = undefined
@@ -79,13 +93,20 @@ async function createBackup(): Promise<void> {
   try {
     const summary = await props.storage.exportProtected(path, password)
     if (!isBackupSummary(summary)) throw new Error('Die Kasse hat keine vollständige Rückmeldung zur Sicherung geliefert. Datei nicht verwenden.')
-    exported.value = { summary, path }
+    if (destinationPath.value === path) exported.value = { summary, path }
   } catch (reason) {
     exportError.value = problem(reason, 'export', password)
   } finally {
     clearExportPasswords()
+    draftAccepted.value = false
     busy.value = null
   }
+}
+
+/** Nach behebbarer Ursache dieselbe Datei erneut prüfen: Pfad bleibt, Passwort wird neu eingegeben. */
+function retrySameFile(): void {
+  if (busy.value) return
+  sourcePasswordInput.value?.focus()
 }
 
 /** Übernimmt die eben erstellte Datei in die Prüfung. Das Passwort muss erneut eingegeben werden. */
@@ -208,6 +229,25 @@ function count(n: number, one: string, many: string): string {
           </div>
           <p v-if="(exportTouched || exportConfirm) && exportPasswordError" class="field-error export-password-error" role="alert">{{ exportPasswordError }}</p>
           <p class="muted">Ohne Passwort ist die Sicherung nicht lesbar. Passwort getrennt vom Medium aufbewahren.</p>
+          <div v-if="openDraft" class="draft-warning" role="alert">
+            <p class="warning">
+              <TriangleAlert :size="18" aria-hidden="true" />
+              <span v-if="openDraft.state === 'unparked'">
+                Die offene Bestellung ({{ count(openDraft.itemCount, 'Artikel', 'Artikel') }}, {{ formatEuro(openDraft.totalCents) }})
+                ist nicht geparkt und fehlt in dieser Sicherung. Zuerst den Schichtdialog schließen, unter „Parken &amp; öffnen“ mit Namen parken
+                und dann sichern.
+              </span>
+              <span v-else>
+                Änderungen an der geparkten Bestellung „{{ openDraft.name }}“ ({{ count(openDraft.itemCount, 'Artikel', 'Artikel') }},
+                {{ formatEuro(openDraft.totalCents) }}) sind nicht gespeichert und fehlen in dieser Sicherung. Vorher unter
+                „Parken &amp; öffnen“ mit „Aktualisieren“ speichern und dann sichern.
+              </span>
+            </p>
+            <label class="confirm-check">
+              <input v-model="draftAccepted" class="draft-ack" type="checkbox" :disabled="!!busy">
+              Trotzdem ohne {{ openDraft.state === 'unparked' ? 'die offene Bestellung' : `die Änderungen an „${openDraft.name}“` }} sichern
+            </label>
+          </div>
           <button type="submit" class="primary-button export-button" :disabled="!!busy || (exportTouched && !canExport)">
             {{ busy === 'export' ? 'Sicherung wird geschrieben …' : 'Sicherung erstellen' }}
           </button>
@@ -225,6 +265,7 @@ function count(n: number, one: string, many: string): string {
           <ShieldCheck :size="20" aria-hidden="true" />
           <div>
             <strong>Sicherung geschrieben</strong>
+            <p class="export-written-path">Datei: <bdi>{{ exported.path }}</bdi></p>
             <p>Gilt erst nach erfolgreicher Prüfung als verwendbar.</p>
             <button type="button" class="secondary-button inspect-exported" :disabled="!!busy" @click="inspectExported">Diese Datei jetzt prüfen</button>
           </div>
@@ -254,6 +295,8 @@ function count(n: number, one: string, many: string): string {
             <strong>{{ inspectError.title }}</strong>
             <p>{{ inspectError.message }}</p>
             <ol><li v-for="step in inspectError.steps" :key="step">{{ step }}</li></ol>
+            <button v-if="inspectError.retrySameFile && sourcePath" type="button" class="secondary-button retry-same-file"
+              :disabled="!!busy" @click="retrySameFile">Dieselbe Datei erneut prüfen</button>
           </div>
         </div>
 
@@ -329,6 +372,9 @@ function count(n: number, one: string, many: string): string {
 .result--done { background: #e3f6ea; color: #17603a; align-items: flex-start; }
 .result--warn { background: #fff1d6; color: #7a4100; }
 .result .secondary-button { margin-top: 8px; }
+.draft-warning { display: flex; flex-direction: column; gap: 8px; }
+.draft-warning .warning { margin: 0; }
+.export-written-path { overflow-wrap: anywhere; font-weight: 650; }
 .backup-summary dd { white-space: normal; overflow-wrap: anywhere; text-align: right; }
 .restore-zone { display: flex; flex-direction: column; gap: 10px; }
 .restore-confirm { display: flex; flex-direction: column; gap: 10px; padding: 12px; border: 2px solid #b42318; border-radius: 12px; background: #fff6f5; }

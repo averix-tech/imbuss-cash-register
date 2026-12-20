@@ -56,7 +56,9 @@ use crate::store::{
     PaymentMethod, ReverseSaleRequest, SaleRecord, SaleRequest, SaleResult, SalesPage, SalesQuery,
     Shift, ShiftsPage, Store, NEWER_SCHEMA, NO_OPEN_SHIFT, SCHEMA_VERSION,
 };
-pub use control::{assess_restore, ContinuityEvidence, Hold, RestoreVerdict};
+#[cfg(test)]
+use control::RestoreVerdict;
+pub use control::{assess_restore, ContinuityEvidence, Hold};
 use control::{Fingerprint, Mode};
 use rusqlite::{Connection, OpenFlags, OptionalExtension};
 use serde::Serialize;
@@ -67,6 +69,8 @@ use std::{
     sync::Mutex,
 };
 
+pub const NO_ACCESS: &str =
+    "Kein Zugriff auf die Datenbankkopie. Bitte die lokalen Dateirechte prüfen.";
 pub const UNAVAILABLE: &str =
     "Der lokale Speicher ist nicht verfügbar. Prüfen Sie Schreibrechte und freien Speicherplatz.";
 const UNKNOWN: &str =
@@ -110,7 +114,7 @@ struct Session {
     /// Sperre bis zum Kontinuitätsnachweis.
     hold: Cell<Option<Hold>>,
     /// Zuletzt dauerhaft geschriebener Kontrollstand.
-    persisted: RefCell<Option<Fingerprint>>,
+    persisted: RefCell<Option<control::ControlFile>>,
 }
 
 // Beim Start eines Kindprozesses kann dieser bis exec kurz eine Kopie
@@ -215,32 +219,40 @@ impl Register {
     pub(crate) fn install_clean(
         &self,
         root: &Path,
-        stage: &Path,
         target: &Path,
+        prepare: impl FnOnce(&Path) -> Result<(), String>,
     ) -> Result<(), String> {
+        // Bis zur Umschaltung darf weder eine Buchung noch ein zweiter
+        // Import zwischen Vorprüfung und Übernahme geraten.
         let mut state = self.0.lock().map_err(|_| UNAVAILABLE)?;
         let live = state.session.as_ref().ok_or(UNKNOWN)?;
         if state.blocked || live.dir != root || target.try_exists().map_err(|_| UNAVAILABLE)? {
             return Err(NOT_EMPTY.into());
         }
         live.writable()?;
-        live.check_pair()?;
+        // Ausschließlich lesen. current/check_pair könnten beim Abgleich eine
+        // vorgemerkte Generation abschließen.
         if live.store.has_records()?
-            || live.current()?.is_some()
+            || has_journal_data(&live.journal)?
+            || live.generation()? != (0, None, 0)
             || live.fingerprint()?.fiscal_count != 0
         {
-            let comparison = assess_restore(stage, Some(root))?;
-            return Err(
-                if matches!(
-                    comparison.verdict,
-                    RestoreVerdict::Stale | RestoreVerdict::Diverged
-                ) {
-                    comparison.message
-                } else {
-                    NOT_EMPTY.into()
-                },
-            );
+            return Err(NOT_EMPTY.into());
         }
+        if fs::metadata(root)
+            .map_err(|_| UNAVAILABLE)?
+            .permissions()
+            .readonly()
+            || live
+                .journal
+                .is_readonly(rusqlite::MAIN_DB)
+                .map_err(sql_error)?
+        {
+            return Err(UNAVAILABLE.into());
+        }
+        let workspace = crate::recovery::ImportWorkspace::create(root)?;
+        let stage = &workspace.staging_path();
+        prepare(stage)?;
         let assessment = assess_restore(stage, None)?;
         let trial = Register::default();
         trial.recover_trial(stage)?;
@@ -264,9 +276,16 @@ impl Register {
         control::write_marker(stage)?;
         drop(guard);
         drop(trial);
-        fs::rename(stage, target).map_err(|_| UNAVAILABLE)?;
+        fs::rename(stage, target).map_err(crate::backup::write_error)?;
         state.blocked = true;
         state.session = None;
+        crate::backup::step("bestand-umbenannt");
+        #[cfg(unix)]
+        for dir in [root, stage.parent().ok_or(UNAVAILABLE)?] {
+            File::open(dir)
+                .and_then(|d| d.sync_all())
+                .map_err(|_| crate::recovery::CHECK)?;
+        }
         Ok(())
     }
 
@@ -921,19 +940,29 @@ fn verify_legacy(journal: &Connection, store: &Store) -> Result<(), String> {
 /// bestätigte Buchung. Liefert die Generation der Sicherung.
 pub fn verify_backup(dir: &Path) -> Result<i64, String> {
     const INVALID: &str = "Die Sicherung ist unvollständig oder beschädigt.";
+    let sql_failure = |err: rusqlite::Error| -> String {
+        use rusqlite::ErrorCode::*;
+        match err.sqlite_error_code() {
+            Some(DiskFull) => FULL,
+            Some(ReadOnly | PermissionDenied) => NO_ACCESS,
+            Some(CannotOpen | SystemIoFailure | DatabaseBusy | DatabaseLocked) => IO,
+            _ => INVALID,
+        }
+        .to_owned()
+    };
     let open = |name: &str| {
         Connection::open_with_flags(
             dir.join(name),
             OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX,
         )
-        .map_err(|_| INVALID.to_string())
+        .map_err(sql_failure)
     };
     let ledger = open("demo.sqlite3")?;
     let journal = open("checkout.sqlite3")?;
     for conn in [&ledger, &journal] {
         let check: String = conn
             .query_row("PRAGMA integrity_check", [], |r| r.get(0))
-            .map_err(|_| INVALID)?;
+            .map_err(sql_failure)?;
         if check != "ok" {
             return Err(INVALID.into());
         }
@@ -941,14 +970,14 @@ pub fn verify_backup(dir: &Path) -> Result<i64, String> {
     if ensure_known_schema(&ledger)? != SCHEMA_VERSION {
         return Err(INVALID.into());
     }
-    check_journal_complete(&ledger).map_err(|_| INVALID)?;
+    check_journal_complete(&ledger).map_err(classified)?;
     // Beträge, Zeitpunkte, Baranteile und Zuordnungen müssen übereinstimmen.
-    Store::verify_journal(&ledger).map_err(|_| INVALID)?;
+    Store::verify_journal(&ledger).map_err(classified)?;
     let token = |conn: &Connection| -> Result<String, String> {
         conn.query_row("SELECT token FROM register_pair WHERE slot=1", [], |r| {
             r.get(0)
         })
-        .map_err(|_| INVALID.into())
+        .map_err(sql_failure)
     };
     if token(&ledger)? != token(&journal)? {
         return Err(PAIR.into());
@@ -959,14 +988,14 @@ pub fn verify_backup(dir: &Path) -> Result<i64, String> {
             [],
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
-        .map_err(|_| INVALID)?;
+        .map_err(sql_failure)?;
     let generation: i64 = ledger
         .query_row(
             "SELECT generation FROM ledger_generation WHERE slot=1",
             [],
             |r| r.get(0),
         )
-        .map_err(|_| INVALID)?;
+        .map_err(sql_failure)?;
     if pending.is_some() || generation != known {
         return Err(PAIR.into());
     }
@@ -977,7 +1006,7 @@ pub fn verify_backup(dir: &Path) -> Result<i64, String> {
             |r| Ok((r.get(0)?, r.get(1)?)),
         )
         .optional()
-        .map_err(|_| INVALID)?;
+        .map_err(sql_failure)?;
     if let Some((request_id, sale_id)) = confirmed {
         let present: bool = ledger
             .query_row(
@@ -985,7 +1014,7 @@ pub fn verify_backup(dir: &Path) -> Result<i64, String> {
                 rusqlite::params![sale_id, request_id],
                 |r| r.get(0),
             )
-            .map_err(|_| INVALID)?;
+            .map_err(sql_failure)?;
         if !present {
             return Err(PAIR.into());
         }
@@ -1019,6 +1048,9 @@ impl Session {
         {
             return Err("Kassenstand wurde gewechselt. Kasse bitte neu starten.".into());
         }
+        if mode == Mode::Productive {
+            crate::recovery::cleanup_imports(dir)?;
+        }
         let sales_path = dir.join("demo.sqlite3");
         let journal_path = dir.join("checkout.sqlite3");
         // Einrichtungsmarke oder Kontrollstand: beide belegen ein bestehendes Paar.
@@ -1043,12 +1075,11 @@ impl Session {
             return Err(PAIR.into());
         }
         // Store::open prüft die Schemaversion vor jedem Schreibzugriff.
-        let mut store = Store::open(&sales_path).map_err(|e| {
-            if e == NEWER_SCHEMA {
-                e
-            } else {
-                UNAVAILABLE.to_string()
-            }
+        let mut store = Store::open(&sales_path).map_err(|e| match classified(e).as_str() {
+            NEWER_SCHEMA => NEWER_SCHEMA.to_owned(),
+            FULL => FULL.to_owned(),
+            IO => IO.to_owned(),
+            _ => UNAVAILABLE.to_owned(),
         })?;
         store.require_shifts();
         let ledger_data = store.has_records().map_err(|_| UNAVAILABLE)?;
@@ -1140,18 +1171,17 @@ impl Session {
         }
         self.check_pair()?;
         let current = self.fingerprint()?;
-        let previous = self.persisted.borrow().clone();
-        if previous.as_ref() == Some(&current) {
+        let mut previous = self.persisted.borrow_mut();
+        let control = previous.as_mut().ok_or(PAIR)?;
+        if control.state == current {
             return Ok(());
         }
-        if let Some(previous) = &previous {
-            control::continues(previous, &current, &self.journal, "ledger")?;
-        }
-        control::write(
-            &self.dir,
-            &control::ControlFile::new(current.clone(), self.hold.get()),
-        )?;
-        *self.persisted.borrow_mut() = Some(current);
+        control::continues(&control.state, &current, &self.journal, "ledger")?;
+        // Der Nachweis der Freigabe gehört dauerhaft zur Installation.
+        let mut next = control.clone();
+        next.state = current;
+        control::write(&self.dir, &next)?;
+        *control = next;
         Ok(())
     }
 
@@ -1204,9 +1234,9 @@ impl Session {
         }
         let current = self.fingerprint()?;
         control::check_evidence(evidence, &current, &self.journal)?;
-        control::release(&self.dir, &current, evidence)?;
+        let released = control::release(&self.dir, &current, evidence)?;
         self.hold.set(None);
-        *self.persisted.borrow_mut() = Some(current);
+        *self.persisted.borrow_mut() = Some(released);
         Ok(())
     }
 

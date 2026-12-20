@@ -23,12 +23,31 @@ export type RecoveryStorage = {
   restoreProtected: (source: string, password: string, expected: BackupSummary) => Promise<BackupSummary>
 }
 
-export type RecoveryErrorCode = 'wrong_password' | 'corrupt' | 'missing_medium' | 'no_space' | 'access_denied' | 'continuity'
+export type RecoveryErrorCode =
+  | 'wrong_password' | 'corrupt' | 'not_backup' | 'too_large' | 'newer'
+  | 'missing_medium' | 'read_failed' | 'write_failed' | 'no_space' | 'access_denied' | 'exists' | 'path'
+  | 'not_empty' | 'changed' | 'install_incomplete' | 'local_unavailable'
+  | 'stale' | 'foreign' | 'diverged' | 'evidence_unknown' | 'hold' | 'continuity'
 
 export type RecoveryAction = 'export' | 'inspect' | 'restore'
 
 export type RecoveryProblem = {
+  code: RecoveryErrorCode | null
   title: string
   message: string
   steps: string[]
+  /** Dieselbe Datei kann nach Behebung der Ursache unverändert erneut geprüft werden. */
+  retrySameFile?: boolean
+}
+
+/**
+ * Offene Bestellung, die eine externe Sicherung nicht enthält: noch nicht
+ * geparkt oder eine geparkte Bestellung mit ungespeicherten Änderungen.
+ */
+export type OpenDraft = {
+  state: 'unparked' | 'unsaved'
+  /** Name der geparkten Bestellung; null bei ungeparktem Entwurf. */
+  name: string | null
+  itemCount: number
+  totalCents: number
 }

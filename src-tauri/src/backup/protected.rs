@@ -32,8 +32,12 @@
 //! Verzeichnis: keine Einrichtungsmarke, kein Kontrollstand. Ein Bestand mit
 //! RKSV-Belegen bleibt deshalb beim ersten produktiven Start gesperrt, bis
 //! die Kontinuität bestätigt ist ([`Register::accept_restore`]).
-use super::{probe, sync_dir, RUNNING};
-use crate::checkout::{private_directory, verify_backup, Register};
+use super::{probe_checked, sync_dir, ProbeFailure, RUNNING};
+use crate::checkout::{
+    private_directory, verify_backup, Register, FULL as STORE_FULL, IO as STORE_IO, NO_ACCESS,
+    UNAVAILABLE,
+};
+use crate::store::NEWER_SCHEMA;
 use argon2::{Algorithm, Argon2, Params, Version};
 use chacha20poly1305::{
     aead::{rand_core::RngCore, Aead, AeadCore, KeyInit, OsRng, Payload},
@@ -121,7 +125,7 @@ thread_local! {
 pub(super) fn set_hook(hook: Option<Hook>) {
     HOOK.with(|h| *h.borrow_mut() = hook);
 }
-fn step(point: &'static str) {
+pub(crate) fn step(point: &'static str) {
     #[cfg(test)]
     HOOK.with(|h| {
         if let Some(hook) = h.borrow_mut().as_mut() {
@@ -132,8 +136,28 @@ fn step(point: &'static str) {
     let _ = point;
 }
 
+/// Dateisystem- und SQLite-Fehler bei der lokalen Prüfung sagen nichts
+/// über die Gültigkeit des Archivs aus.
+fn content_error(message: &str) -> String {
+    match message {
+        NEWER_SCHEMA => NEWER,
+        STORE_FULL => FULL,
+        NO_ACCESS => READONLY,
+        STORE_IO | UNAVAILABLE => WRITE_FAILED,
+        _ => DAMAGED,
+    }
+    .into()
+}
+
+fn probe_error(failure: ProbeFailure) -> String {
+    match failure {
+        ProbeFailure::Local(error) => write_error(error),
+        ProbeFailure::Check(message) => content_error(&message),
+    }
+}
+
 /// Übersetzt Dateisystemfehler beim Schreiben in Handlungsanweisungen.
-fn write_error(error: std::io::Error) -> String {
+pub(crate) fn write_error(error: std::io::Error) -> String {
     #[cfg(unix)]
     if error.raw_os_error() == Some(28) {
         return FULL.into();
@@ -441,8 +465,8 @@ fn materialize(
     for (name, data) in files {
         write_private(&dir.join(name), data)?;
     }
-    let generation = verify_backup(dir).map_err(|_| DAMAGED)?;
-    let checked = probe(dir, probe_dir).map_err(|_| DAMAGED)?;
+    let generation = verify_backup(dir).map_err(|e| content_error(&e))?;
+    let checked = probe_checked(dir, probe_dir).map_err(probe_error)?;
     fs::remove_dir_all(probe_dir).map_err(write_error)?;
     if generation != summary.generation
         || checked.register_id != summary.register_id
@@ -493,7 +517,10 @@ pub fn export_protected(
     let stage = root.join(format!(".neu-export-{now}"));
     let stage_guard = Scratch(Some(stage.clone()));
     let generation = register.backup(dir, &stage)?;
-    let checked = probe(&stage, &stage.join("probe"))?;
+    let checked = probe_checked(&stage, &stage.join("probe")).map_err(|failure| match failure {
+        ProbeFailure::Local(error) => write_error(error),
+        ProbeFailure::Check(message) => message,
+    })?;
     let summary = BackupSummary {
         created_at: jiff::Timestamp::now().to_string(),
         generation,
@@ -538,6 +565,7 @@ pub fn export_protected(
     }
     step("archiv-veroeffentlichen");
     publish_new(&temp, destination).map_err(write_error)?;
+    step("archiv-veroeffentlicht");
     temp_guard.keep();
     sync_dir(&parent).map_err(|_| WRITE_FAILED)?;
     Ok(summary)
@@ -605,10 +633,12 @@ pub fn restore_protected(
     step("wiederherstellung-schreiben");
     materialize(&stage, &probe_dir, &summary, &files)?;
     sync_dir(&stage).map_err(|_| WRITE_FAILED)?;
+    step("wiederherstellung-veroeffentlichen");
     publish_new(&stage, target).map_err(|e| match e.kind() {
         ErrorKind::AlreadyExists => DIR_EXISTS.to_string(),
         _ => write_error(e),
     })?;
+    step("wiederherstellung-veroeffentlicht");
     guard.keep();
     sync_dir(&parent).map_err(|_| WRITE_FAILED)?;
     Ok(summary)

@@ -33,6 +33,17 @@ prüft mit den echten Vue-Komponenten die Breiten, Zeilenumbrüche und
 Trefferflächen für lange Gruppen- und Extranamen bei 940 × 640 sowie das
 Standardraster bei 1024 × 768.
 
+Mit `python3 tests/desktop/recovery-layout.py` prüft Chromium die Wiederaufnahme
+bei 940 × 640, 1024 × 720 und 1366 × 768 mit und ohne Signaturausfall.
+Der Test bedient „Erneut prüfen“, „Kopie“ und „Neue Bestellung“ über die
+sichtbare Trefferfläche. Die Meldungen bei vollem Speicher liest er direkt
+aus den Rust-Quellen. Mit `--screenshot-dir /tmp/ordner` legt er Testbilder ab.
+
+Der ergänzende Linux-Test
+`cargo test --manifest-path src-tauri/Cargo.toml --locked process_death_at_archive_and_import_boundaries`
+beendet sechs isolierte Kindprozesse mit SIGKILL. Er prüft Archivveröffentlichung,
+Probekopie, Import und den Neustart unmittelbar nach Umbenennen des Bestands.
+
 Der gerenderte Beleg-Layouttest `python3 tests/desktop/receipt-layout.py`
 rendert den echten Belegdialog mit zulässigen Höchstlängen ohne Leerzeichen
 (Betriebsname 80, Anschrift 160, Kassennummer 30 Zeichen) sowie langen

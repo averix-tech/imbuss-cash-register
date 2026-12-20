@@ -3,6 +3,7 @@ import RecoveryPanel from '../recovery/RecoveryPanel.vue'
 import FiscalPanel from '../fiscal/FiscalPanel.vue'
 import SpecialReceiptDialog from '../receipts/SpecialReceiptDialog.vue'
 import type { FiscalReceipt } from '../fiscal/types'
+import type { OpenDraft } from '../recovery/types'
 import type { FiscalReceipt as PrintReceipt } from '../receipts/receipt'
 import { HardDriveDownload, ShieldCheck, ArrowLeftRight, Building2, ClipboardList, Store, Wallet, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
@@ -18,6 +19,8 @@ const props = defineProps<{
   storage: OperationsStorage
   initialTab?: OperationsTab
   draftOpen?: boolean
+  /** Bestellung, die in einer externen Sicherung fehlen würde. */
+  openDraft?: OpenDraft | null
 }>()
 
 const emit = defineEmits<{
@@ -247,7 +250,7 @@ onUnmounted(() => {
           <label class="field">Kassennummer<input v-model.trim="profile.registerId" required :maxlength="profileLocked ? 40 : 30" :disabled="profileLocked || busy || !loaded"></label>
           <button type="submit" class="primary-button" :disabled="profileLocked || busy || !loaded">Belegkopf speichern</button>
         </form>
-        <RecoveryPanel v-if="tab === 'backup' && storage.recovery" :storage="storage.recovery" :draft-open="draftOpen"
+        <RecoveryPanel v-if="tab === 'backup' && storage.recovery" :storage="storage.recovery" :draft-open="draftOpen" :open-draft="openDraft"
           @busy="recoveryBusy = $event" @restored="emit('restored')" />
         <FiscalPanel v-if="tab === 'fiscal' && storage.fiscal" :storage="storage.fiscal"
           @busy="fiscalBusy = $event" @print="printSpecial" @changed="loaded = false; emit('changed')" />

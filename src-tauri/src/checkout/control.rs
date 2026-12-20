@@ -294,21 +294,16 @@ pub(super) fn reconcile(
     conn: &Connection,
     current: &Fingerprint,
     mode: Mode,
-) -> Result<(Option<Hold>, Option<Fingerprint>), String> {
+) -> Result<(Option<Hold>, Option<ControlFile>), String> {
     let marker = marker(dir)?;
     let (hold, persisted) = match read(dir)? {
-        Stored::Present(control) => {
+        Stored::Present(mut control) => {
             continues(&control.state, current, conn, "ledger")?;
             if mode == Mode::Productive && control.state != *current {
-                write(
-                    dir,
-                    &ControlFile {
-                        state: current.clone(),
-                        ..control.clone()
-                    },
-                )?;
+                control.state = current.clone();
+                write(dir, &control)?;
             }
-            (control.hold, Some(current.clone()))
+            (control.hold, Some(control))
         }
         stored => {
             let hold = match (&stored, marker) {
@@ -319,14 +314,15 @@ pub(super) fn reconcile(
                 (_, _) if current.fiscal_count > 0 => Some(Hold::Transfer),
                 _ => None,
             };
+            let control = ControlFile::new(current.clone(), hold);
             if mode == Mode::Productive {
                 if matches!(stored, Stored::Damaged) {
                     // Unlesbaren Stand zur Auswertung aufbewahren.
                     fs::rename(dir.join(FILE), dir.join(DAMAGED)).map_err(io_error)?;
                 }
-                write(dir, &ControlFile::new(current.clone(), hold))?;
+                write(dir, &control)?;
             }
-            (hold, (mode == Mode::Productive).then(|| current.clone()))
+            (hold, (mode == Mode::Productive).then_some(control))
         }
     };
     if mode == Mode::Productive && marker != Marker::Current {
@@ -378,7 +374,7 @@ pub(super) fn release(
     dir: &Path,
     current: &Fingerprint,
     evidence: &ContinuityEvidence,
-) -> Result<(), String> {
+) -> Result<ControlFile, String> {
     let at_unix = std::time::SystemTime::now()
         .duration_since(std::time::UNIX_EPOCH)
         .map_or(0, |d| d.as_secs());
@@ -400,7 +396,7 @@ pub(super) fn release(
     if marker(dir)? != Marker::Current {
         write_marker(dir)?;
     }
-    Ok(())
+    Ok(control)
 }
 
 /// Ergebnis von [`assess_restore`].

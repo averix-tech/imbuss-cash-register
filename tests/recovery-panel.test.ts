@@ -195,7 +195,8 @@ it('meldet Platzmangel bei der Wiederherstellung ohne Erfolg und verlangt eine n
   await flushPromises()
   expect(storage.restoreProtected).toHaveBeenCalledTimes(1)
   expect(panel.get('.inspect-error').text()).toContain('Wiederherstellung wurde nicht abgeschlossen')
-  expect(panel.get('.inspect-error').text()).toContain('Speicherplatz auf dem Kassengerät')
+  expect(panel.get('.inspect-error').text()).toContain('Auf dem Kassengerät Speicherplatz freigeben')
+  expect(panel.get('.inspect-error').text()).toContain('bisherige Stand bleibt unverändert')
   expect(panel.emitted('restored')).toBeUndefined()
   expect(panel.find('.restore-done').exists()).toBe(false)
   expect(panel.find('.restore-button').exists()).toBe(false)
@@ -286,4 +287,165 @@ it('erkennt die leere Generation und schützt einen offenen Entwurf bei der Übe
   await panel.get('.secondary-button:not(.inspect-button):not(.inspect-exported)').trigger('click')
   expect(inputValue(panel, '.inspect-password')).toBe('')
   expect(panel.find('.restore-zone').exists()).toBe(false)
+})
+
+/** Wortgleiche Backend-Meldungen aus src-tauri (protected.rs, control.rs, recovery.rs, checkout.rs). */
+const RUST = {
+  FULL: 'Der Datenträger ist voll. Es wurde nichts gespeichert. Bitte Speicherplatz freigeben oder ein anderes Ziel wählen und erneut versuchen.',
+  WRONG_PASSWORD: 'Das Passwort ist falsch. Bitte das beim Erstellen der Sicherung vergebene Passwort eingeben (Groß- und Kleinschreibung beachten).',
+  DAMAGED: 'Die Sicherungsdatei ist beschädigt oder unvollständig. Bitte eine andere Sicherungsdatei verwenden. Es wurde nichts wiederhergestellt oder verändert.',
+  NEWER: 'Die Sicherungsdatei stammt aus einer neueren Programmversion. Bitte die Kasse aktualisieren und erneut versuchen.',
+  MEDIUM: 'Das Zielmedium ist nicht verfügbar. Bitte USB-Stick oder Laufwerk anschließen, den Speicherort prüfen und erneut versuchen.',
+  SOURCE_MISSING: 'Die Sicherungsdatei wurde nicht gefunden. Bitte das Medium anschließen und den Speicherort prüfen.',
+  WRITE_FAILED: 'Schreibfehler am Ziel. Es wurde nichts gespeichert. Bitte das Medium prüfen (nicht während des Schreibens entfernen) und erneut versuchen.',
+  FILE_EXISTS: 'Am Ziel gibt es bereits eine Datei mit diesem Namen. Bitte einen neuen Dateinamen wählen; bestehende Sicherungen werden nie überschrieben.',
+  NOT_EMPTY: 'Diese Kasse enthält bereits Daten. Nur auf einer unbenutzten Ersatzkasse wiederherstellen. Vorhandene Daten bleiben erhalten.',
+  MISSING: 'Der wiederhergestellte Bestand fehlt oder ist unvollständig. Datenordner und Laufwerk prüfen. Keine neue Kasse anlegen.',
+  STALE: 'Die Kassendaten sind älter als der zuletzt bestätigte Kassenstand dieses Geräts. Vermutlich wurden ältere Dateien oder eine ältere Sicherung zurückgespielt. Bitte den neuesten Stand wiederherstellen oder eine Sicherung in ein leeres Kassenverzeichnis einspielen. Es wurde nichts gebucht.',
+  FOREIGN: 'Die Kassendaten gehören zu einer anderen Kasse als der Kontrollstand dieses Geräts. Eine Sicherung bitte in ein leeres Kassenverzeichnis wiederherstellen. Es wurde nichts gebucht.',
+  DIVERGED: 'Die Kassendaten weichen vom bestätigten Kassenstand ab (abweichende RKSV-Belegkette). Bitte den zuletzt verwendeten Stand wiederherstellen. Es wurde nichts gebucht.',
+  HOLD_LOST: 'Der Kontrollstand fehlt oder ist unlesbar. Vor dem Weiterbuchen den neuesten Stand unabhängig prüfen und bei RKSV-Betrieb den QR-Code des letzten Originalbelegs erfassen.',
+  EVIDENCE_UNKNOWN: 'Der erfasste Beleg ist in diesem Kassenstand nicht enthalten. Vermutlich ist die Sicherung älter als der letzte ausgegebene Beleg oder stammt von einer anderen Kasse. Bitte den neuesten Stand wiederherstellen. Es wurde nichts gebucht.',
+  EVIDENCE_NOT_LAST: 'Der erfasste Beleg ist in diesem Kassenstand enthalten, aber nicht der letzte. Bitte den QR-Code des zuletzt ausgegebenen Belegs erfassen.',
+  EVIDENCE_NO_FISCAL: 'Dieser Kassenstand enthält keine RKSV-Belege. Bitte bestätigen, dass kein neuerer Kassenstand existiert.',
+  EVIDENCE_FISCAL: 'Dieser Kassenstand enthält RKSV-Belege. Als Nachweis bitte den QR-Code des zuletzt ausgegebenen Belegs erfassen.',
+  CONTROL_FULL: 'Der Speicher ist voll: Der Kontrollstand der Kasse konnte nicht gespeichert werden. Bereits bestätigte Verkäufe bleiben gültig. Bitte Speicherplatz freigeben und den Buchungsstatus erneut prüfen, bevor weiter kassiert wird.',
+}
+
+it('leitet bei FULL während der Prüfung zum lokalen Freigeben und zur erneuten Prüfung derselben Datei', async () => {
+  const inspectProtected = vi.fn().mockRejectedValueOnce(RUST.FULL).mockResolvedValueOnce(summary)
+  const { storage, panel } = setup({ inspectProtected })
+  await inspect(panel)
+  const text = panel.get('.inspect-error').text()
+  expect(text).toContain('Auf dieser Kasse ist zu wenig Speicherplatz frei')
+  expect(text).toContain('Sicherungsdatei ist nicht betroffen')
+  expect(text).toContain('Auf dem Kassengerät Speicherplatz freigeben')
+  expect(text).toContain('dieselbe Datei mit Passwort erneut prüfen')
+  expect(text).not.toMatch(/anderes (Ziel|Speichermedium)|erneut erstellen/)
+  expect(inputValue(panel, '.inspect-path')).toBe(PATH)
+  expect(inputValue(panel, '.inspect-password')).toBe('')
+  await panel.get('.retry-same-file').trigger('click')
+  await panel.get('.inspect-password').setValue(PASSWORD)
+  await panel.findAll('form')[1]!.trigger('submit')
+  await flushPromises()
+  expect(inspectProtected.mock.calls).toEqual([[PATH, PASSWORD], [PATH, PASSWORD]])
+  expect(panel.find('.inspect-done').exists()).toBe(true)
+  expect(storage.exportProtected).not.toHaveBeenCalled()
+})
+
+it('behält beim Export die Anleitung für ein anderes Ziel bei FULL', () => {
+  const problem = describeProblem(RUST.FULL, 'export')
+  expect(problem.message).toContain('Auf dem Ziel ist zu wenig Speicherplatz frei')
+  expect(problem.steps.join(' ')).toContain('Anderes Speichermedium')
+  expect(problem.retrySameFile).toBeUndefined()
+})
+
+it.each([
+  ['STALE', 'stale', 'Diese Sicherung nicht erneut verwenden'],
+  ['FOREIGN', 'foreign', 'unbenutzten Ersatzkasse'],
+  ['DIVERGED', 'diverged', 'Diese Sicherung nicht erneut verwenden'],
+  ['EVIDENCE_UNKNOWN', 'evidence_unknown', 'Neueste Sicherung derselben Kasse'],
+  ['HOLD_LOST', 'hold', 'Kontinuitätsprüfung abschließen'],
+  ['EVIDENCE_NOT_LAST', 'hold', 'QR-Code des zuletzt ausgegebenen Originalbelegs'],
+  ['EVIDENCE_NO_FISCAL', 'hold', 'Kontinuitätsprüfung abschließen'],
+  ['EVIDENCE_FISCAL', 'hold', 'Kontinuitätsprüfung abschließen'],
+] as const)('ordnet die echte %s-Meldung der Kontinuität zu, nicht Medium oder Archiv', (key, code, step) => {
+  const problem = describeProblem(RUST[key], 'restore')
+  expect(classify(RUST[key])).toBe(code)
+  expect(problem.message).toBe(RUST[key])
+  const steps = problem.steps.join(' ')
+  expect(steps).toContain(step)
+  expect(steps).not.toMatch(/Speichermedium|Danach erneut versuchen|beschädigt/)
+  expect(problem.retrySameFile).toBeUndefined()
+})
+
+it.each([
+  ['WRONG_PASSWORD', 'wrong_password', 'inspect', 'Groß-/Kleinschreibung'],
+  ['DAMAGED', 'corrupt', 'inspect', 'Diese Datei nicht verwenden'],
+  ['NEWER', 'newer', 'inspect', 'Kasse auf die aktuelle Programmversion aktualisieren'],
+  ['SOURCE_MISSING', 'missing_medium', 'inspect', 'USB-Stick'],
+  ['MEDIUM', 'missing_medium', 'export', 'USB-Stick'],
+  ['WRITE_FAILED', 'write_failed', 'export', 'nicht während des Schreibens'],
+  ['FILE_EXISTS', 'exists', 'export', 'neuen Dateinamen'],
+  ['NOT_EMPTY', 'not_empty', 'restore', 'unbenutzten Ersatzkasse'],
+  ['MISSING', 'install_incomplete', 'restore', 'Keine neue Kasse anlegen'],
+  ['CONTROL_FULL', 'no_space', 'restore', 'Auf dem Kassengerät Speicherplatz freigeben'],
+] as const)('gibt zur echten %s-Meldung die passende Anweisung', (key, code, action, step) => {
+  expect(classify(RUST[key])).toBe(code)
+  const problem = describeProblem(RUST[key], action)
+  expect(problem.steps.join(' ')).toContain(step)
+})
+
+it('verwechselt den unvollständigen Kassenbestand nicht mit einer beschädigten Datei', () => {
+  const problem = describeProblem(RUST.MISSING, 'restore')
+  expect(problem.message).toBe(RUST.MISSING)
+  expect(problem.message + problem.steps.join(' ')).not.toContain('Diese Datei nicht verwenden')
+  expect(problem.steps.join(' ')).toContain('Nicht kassieren')
+})
+
+it('übernimmt Anweisungen für neuere Versionen und benutzte Kassen ohne Widerspruch', async () => {
+  const restoreProtected = vi.fn(async () => { throw RUST.NOT_EMPTY })
+  const { panel } = setup({ inspectProtected: vi.fn().mockRejectedValueOnce(RUST.NEWER).mockResolvedValue(summary), restoreProtected })
+  await inspect(panel)
+  expect(panel.get('.inspect-error').text()).toContain(RUST.NEWER)
+  expect(panel.get('.inspect-error').text()).toContain('Sicherungsdatei bleibt unverändert')
+  expect(panel.find('.retry-same-file').exists()).toBe(true)
+  await inspect(panel)
+  await panel.get('.restore-ack').setValue(true)
+  await panel.get('.restore-button').trigger('click')
+  await panel.get('.restore-confirm-button').trigger('click')
+  await flushPromises()
+  const text = panel.get('.inspect-error').text()
+  expect(text).toContain(RUST.NOT_EMPTY)
+  expect(text).toContain('Diese Kasse unverändert weiterverwenden')
+  expect(panel.find('.retry-same-file').exists()).toBe(false)
+  expect(panel.emitted('restored')).toBeUndefined()
+})
+
+it('setzt Erfolg und Prüfaktion zurück, sobald sich das Sicherungsziel ändert', async () => {
+  const { panel } = setup()
+  await fillExport(panel)
+  await panel.findAll('form')[0]!.trigger('submit')
+  await flushPromises()
+  expect(panel.get('.export-written-path').text()).toContain(PATH)
+  await panel.get('.export-path').setValue('F:\\Neu\\kasse.imbuss')
+  expect(panel.find('.export-done').exists()).toBe(false)
+  expect(panel.find('.inspect-exported').exists()).toBe(false)
+  expect(inputValue(panel, '.inspect-path')).toBe('')
+})
+
+it('warnt vor dem Export ausdrücklich vor einer ungeparkten Bestellung und verlangt Bestätigung', async () => {
+  const { storage, panel } = setup()
+  await panel.setProps({ openDraft: { state: 'unparked', name: null, itemCount: 3, totalCents: 1240 } })
+  const warning = panel.get('.draft-warning').text().replace(/\s+/g, ' ')
+  expect(warning).toContain('3 Artikel')
+  expect(warning).toContain('12,40')
+  expect(warning).toContain('nicht geparkt und fehlt in dieser Sicherung')
+  expect(warning).toContain('„Parken & öffnen“ mit Namen parken')
+  await fillExport(panel)
+  await panel.findAll('form')[0]!.trigger('submit')
+  await flushPromises()
+  expect(storage.exportProtected).not.toHaveBeenCalled()
+  expect(panel.get('.export-button').attributes('disabled')).toBeDefined()
+  await panel.get('.draft-ack').setValue(true)
+  await fillExport(panel)
+  await panel.findAll('form')[0]!.trigger('submit')
+  await flushPromises()
+  expect(storage.exportProtected).toHaveBeenCalledTimes(1)
+  expect((panel.get('.draft-ack').element as HTMLInputElement).checked).toBe(false)
+})
+
+it('benennt ungespeicherte Parkänderungen und warnt nicht bei unverändert gespeicherter Bestellung', async () => {
+  const { panel } = setup()
+  await panel.setProps({ openDraft: { state: 'unsaved', name: 'Tisch 4', itemCount: 2, totalCents: 990 } })
+  const warning = panel.get('.draft-warning').text().replace(/\s+/g, ' ')
+  expect(warning).toContain('„Tisch 4“')
+  expect(warning).toContain('nicht gespeichert und fehlen in dieser Sicherung')
+  expect(warning).toContain('„Aktualisieren“ speichern')
+  await panel.get('.draft-ack').setValue(true)
+  // Andere Änderung am Entwurf: alte Bestätigung gilt nicht mehr.
+  await panel.setProps({ openDraft: { state: 'unsaved', name: 'Tisch 4', itemCount: 3, totalCents: 1240 } })
+  expect((panel.get('.draft-ack').element as HTMLInputElement).checked).toBe(false)
+  await panel.setProps({ openDraft: null, draftOpen: true })
+  expect(panel.find('.draft-warning').exists()).toBe(false)
 })

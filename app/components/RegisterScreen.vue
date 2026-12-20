@@ -25,6 +25,7 @@ import { formatReceiptTime, type HistorySearch, type ReceiptBusiness, type Recei
 import type { FiscalOutage } from './fiscal/types'
 import type { OperationsTab } from './operations/types'
 import SalesHistory from './register/SalesHistory.vue'
+import type { OpenDraft } from './recovery/types'
 
 const emit = defineEmits<{ restored: [] }>()
 const props = defineProps<{
@@ -609,6 +610,22 @@ const heldRequest = shallowRef<SaleRequest>()
 watch(phase, next => { heldRequest.value = next === 'blocked' ? active : undefined })
 const heldSummary = computed(() => heldRequest.value && calculateOrderSummary(heldRequest.value))
 
+/**
+ * Bestellung, die eine externe Sicherung nicht enthält: ein ungeparkter
+ * Entwurf oder ungespeicherte Änderungen an einer geparkten Bestellung.
+ * Unverändert gespeicherte Parkbestellungen sind enthalten und lösen keine Warnung aus.
+ */
+const openDraft = computed<OpenDraft | null>(() => {
+  if (parked.value) {
+    return changedSincePark.value
+      ? { state: 'unsaved', name: parked.value.name, itemCount: summary.value.itemCount, totalCents: summary.value.totalCents }
+      : null
+  }
+  return draft.value.lines.length
+    ? { state: 'unparked', name: null, itemCount: summary.value.itemCount, totalCents: summary.value.totalCents }
+    : null
+})
+
 /** Bedienhilfe passend zum wiederhergestellten Zustand. */
 const recoveryHelp = computed(() => {
   if (phase.value === 'confirmed' && recoveredSale.value) {
@@ -884,23 +901,26 @@ function checkout() {
     </section>
     <div v-if="phase === 'checking'" class="storage-screen" role="status">Buchungsstatus wird geprüft …</div>
     <div v-else-if="phase === 'blocked'" class="storage-screen">
-      <section role="alertdialog" aria-modal="true" aria-labelledby="problem" aria-describedby="hint">
-        <h2 id="problem">{{ unresolvedPark ? 'Parkbestellung prüfen' : heldRequest ? 'Buchungsstatus ungeklärt' : 'Kasse nicht bereit' }}</h2>
-        <p id="hint">{{ error }}</p>
-        <template v-if="heldRequest && heldSummary">
-          <dl class="held-order" aria-label="Erhaltene Bestellung">
-            <div><dt>Bestellung</dt><dd>{{ heldRequest.lines.map(line => line.quantity + ' × ' + line.name).join(' · ') }}</dd></div>
-            <div><dt>Gesamt</dt><dd class="held-total">{{ formatEuro(heldSummary.totalCents) }}</dd></div>
-            <div><dt>Zahlung</dt><dd>{{ describePayments(heldRequest) }}</dd></div>
-          </dl>
-          <p class="held-intro">Die Bestellung bleibt erhalten. So gleichen Sie ab:</p>
-          <ol class="held-steps">
-            <li>Nicht erneut kassieren und keine neue Kartenzahlung starten.</li>
-            <li v-if="heldRequest.payments.some(p => p.method === 'card')">Am Kartenterminal die letzte Transaktion prüfen.</li>
-            <li v-if="heldRequest.payments.some(p => p.method === 'cash')">Erhaltenes Bargeld getrennt bereithalten.</li>
-            <li>Desktop-App und Speicherplatz prüfen, dann „Erneut prüfen“ tippen.</li>
-          </ol>
-        </template>
+      <section class="blocked-card" role="alertdialog" aria-modal="true" aria-labelledby="problem" aria-describedby="hint">
+        <div class="blocked-body">
+          <h2 id="problem">{{ unresolvedPark ? 'Parkbestellung prüfen' : heldRequest ? 'Buchungsstatus ungeklärt' : 'Kasse nicht bereit' }}</h2>
+          <p id="hint">{{ error }}</p>
+          <template v-if="heldRequest && heldSummary">
+            <dl class="held-order" aria-label="Erhaltene Bestellung">
+              <div><dt>Bestellung</dt><dd>{{ heldRequest.lines.map(line => line.quantity + ' × ' + line.name).join(' · ') }}</dd></div>
+              <div><dt>Gesamt</dt><dd class="held-total">{{ formatEuro(heldSummary.totalCents) }}</dd></div>
+              <div><dt>Zahlung</dt><dd>{{ describePayments(heldRequest) }}</dd></div>
+            </dl>
+            <p class="held-intro">Die Bestellung bleibt erhalten. So gleichen Sie ab:</p>
+            <ol class="held-steps">
+              <li>Nicht erneut kassieren und keine neue Kartenzahlung starten.</li>
+              <li v-if="heldRequest.payments.some(p => p.method === 'card')">Am Kartenterminal die letzte Transaktion prüfen.</li>
+              <li v-if="heldRequest.payments.some(p => p.method === 'cash')">Erhaltenes Bargeld getrennt bereithalten.</li>
+              <li>Desktop-App und Speicherplatz prüfen, dann „Erneut prüfen“ tippen.</li>
+            </ol>
+          </template>
+        </div>
+        <!-- Außerhalb des scrollbaren Inhalts: bleibt bei langen Bestellungen und Meldungen sichtbar. -->
         <button type="button" class="checkout-button retry" @click="recover">Erneut prüfen</button>
       </section>
     </div>
@@ -928,36 +948,39 @@ function checkout() {
         />
 
         <footer class="checkout">
-          <p v-if="confirmClear && parked" class="notice notice--warning clear-warning" role="alert">
-            Änderungen an „{{ parked.name }}“ sind nicht gespeichert. Erneut „Verwerfen“ tippen löscht sie
-            oder unter „Parken &amp; öffnen“ aktualisieren.
-          </p>
-          <p v-if="parked && !summary.itemCount" class="notice notice--success">
-            Ersatzartikel wählen. Notiz und Rabatt ({{ formatEuro(draft.discountCents) }}) bleiben erhalten.
-            „Leeren“ verlässt die Parkbestellung.
-          </p>
-          <p v-if="success" class="notice sale-notice" :class="successClass" role="status">
-            {{ success }}
-            <strong v-if="bookingFiscal === 'checking'" class="sale-fiscal"> · RKSV-Status wird geprüft …</strong>
-            <strong v-else-if="bookingFiscal === 'unsigned'" class="sale-fiscal"> · Beleg ohne Signatur – Sicherheitseinrichtung ausgefallen</strong>
-            <strong v-else-if="bookingFiscal === 'unknown'" class="sale-fiscal"> · RKSV-Status nicht bestätigt. Bitte unter Schicht → RKSV prüfen.</strong>
-          </p>
-          <div v-if="success && lastReceipt && storage?.getReceipt" class="receipt-tools">
-            <button type="button" class="options" :disabled="busy || !!modal" @click="showReceipt(lastReceipt)">
-              <ReceiptText :size="18" /> {{ lastReceipt.mode === 'copy' ? 'Kopie' : 'Beleg' }}
-            </button>
-            <button v-if="lastReceipt.kitchen" type="button" class="options" :disabled="busy || !!modal"
-              @click="showReceipt({ saleId: lastReceipt.saleId, mode: 'kitchen' })">
-              <ChefHat :size="18" /> Küchenbon
+          <!-- Hinweise und Belegaktionen scrollen; Summe und Hauptaktion bleiben sichtbar. -->
+          <div class="checkout-messages">
+            <p v-if="confirmClear && parked" class="notice notice--warning clear-warning" role="alert">
+              Änderungen an „{{ parked.name }}“ sind nicht gespeichert. Erneut „Verwerfen“ tippen löscht sie
+              oder unter „Parken &amp; öffnen“ aktualisieren.
+            </p>
+            <p v-if="parked && !summary.itemCount" class="notice notice--success">
+              Ersatzartikel wählen. Notiz und Rabatt ({{ formatEuro(draft.discountCents) }}) bleiben erhalten.
+              „Leeren“ verlässt die Parkbestellung.
+            </p>
+            <p v-if="success" class="notice sale-notice" :class="successClass" role="status">
+              {{ success }}
+              <strong v-if="bookingFiscal === 'checking'" class="sale-fiscal"> · RKSV-Status wird geprüft …</strong>
+              <strong v-else-if="bookingFiscal === 'unsigned'" class="sale-fiscal"> · Beleg ohne Signatur – Sicherheitseinrichtung ausgefallen</strong>
+              <strong v-else-if="bookingFiscal === 'unknown'" class="sale-fiscal"> · RKSV-Status nicht bestätigt. Bitte unter Schicht → RKSV prüfen.</strong>
+            </p>
+            <div v-if="success && lastReceipt && storage?.getReceipt" class="receipt-tools">
+              <button type="button" class="options" :disabled="busy || !!modal" @click="showReceipt(lastReceipt)">
+                <ReceiptText :size="18" /> {{ lastReceipt.mode === 'copy' ? 'Kopie' : 'Beleg' }}
+              </button>
+              <button v-if="lastReceipt.kitchen" type="button" class="options" :disabled="busy || !!modal"
+                @click="showReceipt({ saleId: lastReceipt.saleId, mode: 'kitchen' })">
+                <ChefHat :size="18" /> Küchenbon
+              </button>
+            </div>
+            <p v-if="error && !modal" class="notice notice--error" role="alert">{{ error }}</p>
+            <p v-if="recoveryHelp" class="notice notice--info recovery-help">{{ recoveryHelp }}</p>
+            <button v-if="summary.itemCount" class="options" :disabled="locked" @click="error = ''; modal = 'options'">
+              <StickyNote :size="18" />
+              <span>{{ draft.note || 'Notiz und Rabatt' }}</span>
+              <strong v-if="draft.discountCents">−{{ formatEuro(draft.discountCents) }}</strong>
             </button>
           </div>
-          <p v-if="error && !modal" class="notice notice--error" role="alert">{{ error }}</p>
-          <p v-if="recoveryHelp" class="notice notice--info recovery-help">{{ recoveryHelp }}</p>
-          <button v-if="summary.itemCount" class="options" :disabled="locked" @click="error = ''; modal = 'options'">
-            <StickyNote :size="18" />
-            <span>{{ draft.note || 'Notiz und Rabatt' }}</span>
-            <strong v-if="draft.discountCents">−{{ formatEuro(draft.discountCents) }}</strong>
-          </button>
           <div class="total-row" aria-live="polite">
             <span>Gesamtsumme</span>
             <strong class="total-value">{{ formatEuro(summary.totalCents) }}</strong>
@@ -1008,7 +1031,7 @@ function checkout() {
       :busy="busy || phase === 'saving'" :card-confirmed="cardConfirmed"
       @card="confirmCard" @release="release" @settle="settle" />
     <OperationsDialog v-if="modal === 'operations' && storage?.operations" :storage="storage.operations" :initial-tab="opsTab ?? (fiscalBlocked ? 'fiscal' : undefined)"
-      :draft-open="!!draft.lines.length || !!parked" @restored="emit('restored')"
+      :draft-open="!!draft.lines.length || !!parked" :open-draft="openDraft" @restored="emit('restored')"
       @shift-state="shiftOpen = $event" @changed="checkBackup(); updateFiscal()" @close="opsTab = undefined; closeDialog(); updateFiscal()" />
     <ReceiptDialog v-if="preview" :sale="preview.sale" :business="preview.sale.business" :mode="preview.mode"
       @printed="markPrinted" @close="closeReceipt" />
@@ -1093,8 +1116,10 @@ body { margin: 0; }
 .tap-shield { position: fixed; inset: 0; z-index: 99; touch-action: none; }
 .storage-screen {
   display: grid;
+  grid-template-rows: minmax(0, 1fr);
   place-items: center;
   flex: 1;
+  min-height: 0;
   padding: var(--spacing);
 }
 .storage-screen section {
@@ -1104,6 +1129,17 @@ body { margin: 0; }
   border-radius: 18px;
   background: white;
 }
+.storage-screen .blocked-card {
+  display: flex;
+  flex-direction: column;
+  gap: 14px;
+  max-height: 100%;
+  min-height: 0;
+  padding: 22px 24px;
+}
+.blocked-body { min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-right: 4px; }
+.blocked-card .retry { flex: none; }
+.storage-screen .blocked-body p:last-child, .held-steps:last-child { margin-bottom: 0; }
 .storage-screen p { margin: 16px 0; line-height: 1.5; }
 .held-order { display: grid; gap: 6px; margin: 0; padding: 12px 14px; border-radius: 12px; background: #f2f6fc; }
 .held-order div { display: grid; grid-template-columns: 96px 1fr; gap: 8px; }
@@ -1245,9 +1281,21 @@ button.clear-button {
 .clear-button:disabled { color: #748191; }
 .clear-button:hover:enabled { background: #ffeded; }
 .checkout {
+  flex: 0 1 auto;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
   padding: var(--spacing) var(--spacing) 12px;
   border-top: 1px solid var(--line);
 }
+.checkout-messages {
+  flex: 0 1 auto;
+  min-height: 0;
+  overflow-y: auto;
+  overscroll-behavior: contain;
+}
+.checkout-messages:not(:empty) { margin-bottom: 2px; }
+.checkout > :not(.checkout-messages) { flex: none; }
 p.notice {
   margin-bottom: 12px;
   padding: 12px;

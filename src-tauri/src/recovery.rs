@@ -6,6 +6,7 @@ use crate::{
 };
 use std::{
     fs,
+    io::Write,
     path::{Path, PathBuf},
 };
 use tauri::{Manager, State};
@@ -14,8 +15,103 @@ use zeroize::Zeroizing;
 const ACTIVE: &str = "Bestand";
 const MARKER: &str = "register.restored";
 const MISSING: &str = "Der wiederhergestellte Bestand fehlt oder ist unvollständig. Datenordner und Laufwerk prüfen. Keine neue Kasse anlegen.";
-const CHECK: &str =
+pub(crate) const CHECK: &str =
     "Übernahme unterbrochen. Kasse neu starten und Datenstand prüfen. Bis dahin nicht kassieren.";
+
+// Alle entschlüsselten Zwischendaten eines Imports liegen unter genau
+// einem privaten Ordner. Erst nach dauerhaftem Eigentumsvermerk darf
+// restore_protected darin seine Kopien und die Probeöffnung anlegen.
+const OWNER: &str = ".imbuss-uebernahme";
+const SIGN: &[u8] = b"Imbuss-bude import v1\n";
+pub(crate) struct ImportWorkspace(PathBuf);
+
+impl ImportWorkspace {
+    // Aufruf unter Prozess- und Kassensperre nach der Leerstandsprüfung.
+    pub fn create(root: &Path) -> Result<Self, String> {
+        cleanup_imports(root)?;
+        let dir = root.join(format!(
+            ".import-{}",
+            jiff::Timestamp::now().as_nanosecond()
+        ));
+        fs::create_dir(&dir).map_err(backup::write_error)?;
+        let workspace = Self(dir);
+        checkout::private_directory(&workspace.0).map_err(backup::write_error)?;
+        let mut file =
+            fs::File::create_new(workspace.0.join(OWNER)).map_err(backup::write_error)?;
+        file.write_all(SIGN)
+            .and_then(|_| file.sync_all())
+            .map_err(backup::write_error)?;
+        #[cfg(unix)]
+        for path in [root, &workspace.0] {
+            fs::File::open(path)
+                .and_then(|d| d.sync_all())
+                .map_err(backup::write_error)?;
+        }
+        Ok(workspace)
+    }
+    pub fn staging_path(&self) -> PathBuf {
+        self.0.join("daten")
+    }
+}
+
+impl Drop for ImportWorkspace {
+    fn drop(&mut self) {
+        let _ = remove_workspace(&self.0);
+    }
+}
+
+// Den Vermerk zuletzt entfernen, damit auch eine unterbrochene Bereinigung
+// wiederaufnehmbar bleibt. Links und unbekannte Einträge nicht anfassen.
+fn remove_workspace(dir: &Path) -> std::io::Result<()> {
+    for entry in fs::read_dir(dir)? {
+        let entry = entry?;
+        let name = entry.file_name();
+        let name = name.to_string_lossy();
+        if name == OWNER {
+            continue;
+        }
+        let known = name == "daten"
+            || [".daten.wiederherstellung-", ".daten.probe-"]
+                .iter()
+                .any(|prefix| {
+                    name.strip_prefix(prefix)
+                        .is_some_and(|id| id.parse::<u128>().is_ok())
+                });
+        if !known || !entry.file_type()?.is_dir() {
+            return Ok(());
+        }
+        fs::remove_dir_all(entry.path())?;
+    }
+    if dir.join(OWNER).try_exists()? {
+        fs::remove_file(dir.join(OWNER))?;
+    }
+    fs::remove_dir(dir)
+}
+
+pub(crate) fn cleanup_imports(root: &Path) -> Result<(), String> {
+    for entry in fs::read_dir(root).map_err(|_| UNAVAILABLE)? {
+        let entry = entry.map_err(|_| UNAVAILABLE)?;
+        if !entry
+            .file_name()
+            .to_string_lossy()
+            .strip_prefix(".import-")
+            .is_some_and(|id| id.parse::<u128>().is_ok())
+            || !entry.file_type().map_err(|_| UNAVAILABLE)?.is_dir()
+        {
+            continue;
+        }
+        let marker = entry.path().join(OWNER);
+        if !marker
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_file() && m.len() == SIGN.len() as u64)
+            || fs::read(marker).map_err(|_| CHECK)? != SIGN
+        {
+            continue;
+        }
+        remove_workspace(&entry.path()).map_err(|_| CHECK)?;
+    }
+    Ok(())
+}
 
 pub fn active_dir(root: PathBuf) -> Result<PathBuf, String> {
     let dir = root.join(ACTIVE);
@@ -44,6 +140,9 @@ pub fn active_dir(root: PathBuf) -> Result<PathBuf, String> {
         {
             return Err(MISSING.into());
         }
+        // Nach der Umschaltung kann der alte Prozess hier nur noch den
+        // leeren, markierten Arbeitsordner hinterlassen haben.
+        cleanup_imports(&root)?;
         fs::File::create_new(marker)
             .and_then(|f| f.sync_all())
             .map_err(|_| CHECK)?;
@@ -66,25 +165,17 @@ pub(crate) fn install(
     if active_dir(root.to_owned())? != root {
         return Err(checkout::NOT_EMPTY.into());
     }
-    let stage = root.join(format!(
-        ".import-{}",
-        jiff::Timestamp::now().as_nanosecond()
-    ));
-    let summary = backup::restore_protected(source, &stage, password)?;
-    let result = (|| {
+    register.install_clean(root, &target, |stage| {
+        let summary = backup::restore_protected(source, stage, password)?;
         if &summary != expected {
             return Err(
                 "Die Datei hat sich seit der Prüfung geändert. Sicherung erneut prüfen.".into(),
             );
         }
-        register.install_clean(root, &stage, &target)?;
-        active_dir(root.to_owned())?;
-        Ok(summary)
-    })();
-    if result.is_err() {
-        let _ = fs::remove_dir_all(stage);
-    }
-    result
+        Ok(())
+    })?;
+    active_dir(root.to_owned())?;
+    Ok(expected.clone())
 }
 
 #[tauri::command(async)]

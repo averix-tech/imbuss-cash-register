@@ -470,3 +470,399 @@ fn desktop_import_refuses_used_installations_and_holds_even_a_demo_after_restart
     fs::rename(active, clean.0.join("fehlt")).unwrap();
     assert!(active_dir(clean.0.clone()).is_err());
 }
+
+/// Schliesst die offene Schicht mit dem Sollbestand ab.
+fn close_shift(reg: &Register, dir: &Path, request_id: &str) {
+    let shift = reg.get_shift(dir).unwrap().unwrap();
+    let expected = serde_json::to_value(&shift).unwrap()["expectedCents"]
+        .as_i64()
+        .unwrap();
+    reg.close_shift(
+        dir,
+        crate::store::CloseShiftRequest {
+            request_id: request_id.into(),
+            shift_id: shift.shift_id,
+            counted_cents: expected,
+            note: String::new(),
+        },
+    )
+    .unwrap();
+}
+
+/// Befund f-mxv51drpdca4: Demo-Vorgänge vor dem Startbeleg am selben Wiener
+/// Tag (Demoschicht mit Verkauf bzw. nur eröffnet und geschlossen), danach
+/// Inbetriebnahme und Fiskalverkauf. Automatische Sicherung, geschützter
+/// Export, Prüfung und Wiederherstellung gelingen; Demo- und Fiskaldaten
+/// bleiben erhalten, der reguläre Tagesbericht enthält nur den Produktivteil.
+#[test]
+fn demo_activity_before_commissioning_on_the_same_day_is_backed_up() {
+    for demo_sale in [true, false] {
+        let live = Temp::new("vorstart-live");
+        let medium = Temp::new("vorstart-stick");
+        let dir = &live.0;
+        let reg = Register::default();
+        reg.recover(dir).unwrap();
+        if demo_sale {
+            sell(&reg, dir, "demo", None);
+        } else {
+            reg.open_shift(
+                dir,
+                crate::store::OpenShiftRequest {
+                    request_id: "demo-schicht".into(),
+                    opening_cents: 2_000,
+                },
+            )
+            .unwrap();
+        }
+        close_shift(&reg, dir, "demo-abschluss");
+        commission(&reg, dir);
+        let fiscal_sale = sell(&reg, dir, "fiskal", demo_sale.then_some("demo"));
+        let demo_entries = if demo_sale { 3 } else { 2 };
+
+        // Regulärer Bericht des Tages: nur der Produktivteil ab Startbeleg.
+        let day = reg.booking_days(dir).unwrap();
+        assert_eq!(day.len(), 1, "{day:?}");
+        let (from, to) = vienna_day_bounds(&day[0]).unwrap();
+        let report = reg.daily_report(dir, &from, &to).unwrap();
+        assert_eq!(report.receipts.len(), 1);
+        assert_eq!(
+            serde_json::to_value(&report.receipts[0]).unwrap()["saleId"],
+            json!(fiscal_sale)
+        );
+        assert_eq!(report.journal.len(), 2, "Schichtbeginn und Fiskalverkauf");
+
+        let status = super::super::maintain(&reg, dir).unwrap();
+        assert!(!status.failed && !status.overdue, "demo_sale={demo_sale}");
+        let file = medium.0.join("kasse.imbuss");
+        let summary = export_protected(&reg, dir, &file, PASSWORD).unwrap();
+        assert_eq!(summary.sales_count, 1 + u64::from(demo_sale));
+        assert_eq!(summary.last_fiscal_receipt.as_deref(), Some("2"));
+        assert_eq!(inspect_protected(&file, PASSWORD).unwrap(), summary);
+        let target = medium.0.join("ziel");
+        assert_eq!(
+            restore_protected(&file, &target, PASSWORD).unwrap(),
+            summary
+        );
+
+        let copy = Register::default();
+        copy.recover(&target).unwrap();
+        assert_eq!(fiscal_rows(&target), fiscal_rows(dir));
+        assert_eq!(view(&copy, &target), view(&reg, dir));
+        if demo_sale {
+            // Demo-Verkauf ohne Fiskalbeleg, Fiskalverkauf mit Beleg 2.
+            assert!(copy.get_receipt(&target, 1).unwrap().fiscal.is_none());
+            assert_eq!(
+                copy.get_receipt(&target, fiscal_sale).unwrap(),
+                reg.get_receipt(dir, fiscal_sale).unwrap()
+            );
+        }
+        // Der Demo-Abschnitt vor dem Startbeleg bleibt vollständig erhalten.
+        let start = send(&copy, &target, json!({"action":"status"}))["startReceipt"]["createdAt"]
+            .as_str()
+            .unwrap()
+            .parse::<jiff::Timestamp>()
+            .unwrap()
+            .to_zoned(jiff::tz::TimeZone::UTC)
+            .strftime("%Y-%m-%dT%H:%M:%S%.3fZ")
+            .to_string();
+        let before_start = copy.daily_report(&target, &from, &start).unwrap();
+        assert_eq!(before_start.journal.len(), demo_entries);
+        assert_eq!(before_start.receipts.len(), usize::from(demo_sale));
+        assert_eq!(
+            serde_json::to_value(&before_start).unwrap(),
+            serde_json::to_value(reg.daily_report(dir, &from, &start).unwrap()).unwrap()
+        );
+        drop(copy);
+        drop(reg);
+    }
+}
+
+/// Ersetzt eine Datenbank eines gültigen Archivs und verschlüsselt neu.
+fn rewrap(source: &Path, target: &Path, name: &str, change: &str) {
+    let plain = unseal(&fs::read(source).unwrap(), PASSWORD).unwrap();
+    let (summary, files) = unpack(&plain).unwrap();
+    let work = Temp::new("umpacken");
+    let path = work.0.join(name);
+    fs::write(&path, files.iter().find(|f| f.0 == name).unwrap().1).unwrap();
+    rusqlite::Connection::open(&path)
+        .unwrap()
+        .execute_batch(change)
+        .unwrap();
+    let changed = fs::read(&path).unwrap();
+    let files: Vec<(&str, &[u8])> = files
+        .iter()
+        .map(|(n, d)| (*n, if *n == name { changed.as_slice() } else { *d }))
+        .collect();
+    fs::write(
+        target,
+        seal(&pack(&summary, &files).unwrap(), PASSWORD).unwrap(),
+    )
+    .unwrap();
+}
+
+/// Befund f-mxv51drp9kov: Ein korrekt geschütztes Archiv mit neuerer
+/// SQLite-Schemaversion ist zu neu, nicht beschädigt.
+#[test]
+fn newer_schema_archive_is_reported_as_newer_not_damaged() {
+    let live = Temp::new("neuer");
+    let dir = live.0.join("kasse");
+    drop(demo_register(&dir));
+    let file = live.0.join("kasse.imbuss");
+    export_protected(&Register::default(), &dir, &file, PASSWORD).unwrap();
+    let newer = live.0.join("neuer.imbuss");
+    let version = crate::store::SCHEMA_VERSION + 1;
+    rewrap(
+        &file,
+        &newer,
+        "demo.sqlite3",
+        &format!("PRAGMA user_version={version};"),
+    );
+    let target = live.0.join("ziel");
+    assert_eq!(inspect_protected(&newer, PASSWORD).unwrap_err(), NEWER);
+    assert_eq!(
+        restore_protected(&newer, &target, PASSWORD).unwrap_err(),
+        NEWER
+    );
+    assert!(!target.exists());
+    assert_eq!(
+        names(&live.0),
+        vec!["kasse", "kasse.imbuss", "neuer.imbuss"]
+    );
+    // Echte Inhaltsfehler bleiben „beschädigt“.
+    let broken = live.0.join("kaputt.imbuss");
+    rewrap(
+        &file,
+        &broken,
+        "checkout.sqlite3",
+        "UPDATE register_pair SET token='fremd';",
+    );
+    assert_eq!(inspect_protected(&broken, PASSWORD).unwrap_err(), DAMAGED);
+    assert_eq!(
+        restore_protected(&broken, &target, PASSWORD).unwrap_err(),
+        DAMAGED
+    );
+    assert!(!target.exists());
+}
+
+/// Befund f-mxv2zc4kvmhu: Platzmangel beim Kopieren der zweiten Datenbank in
+/// die Probeöffnung ist ein Speicherfehler, keine beschädigte Sicherung. Das
+/// Archiv bleibt unverändert, es entsteht kein Ziel, der erneute Versuch gelingt.
+#[cfg(unix)]
+#[test]
+fn disk_full_during_trial_opening_is_not_reported_as_damaged() {
+    const NAME: &str =
+        "backup::protected::tests::disk_full_during_trial_opening_is_not_reported_as_damaged";
+    if let (Ok(dir), Ok(mode)) = (
+        std::env::var("IMBUSS_PROBE_DIR"),
+        std::env::var("IMBUSS_PROBE_MODE"),
+    ) {
+        let dir = PathBuf::from(dir);
+        set_hook(Some(Box::new(|point| {
+            if point == "probe-zweite-datenbank" {
+                // SAFETY: Nur in diesem Kindprozess; Schreibfehler statt Signal.
+                unsafe {
+                    libc::signal(libc::SIGXFSZ, libc::SIG_IGN);
+                    let mut limit = std::mem::zeroed::<libc::rlimit>();
+                    assert_eq!(libc::getrlimit(libc::RLIMIT_FSIZE, &mut limit), 0);
+                    limit.rlim_cur = 1;
+                    assert_eq!(libc::setrlimit(libc::RLIMIT_FSIZE, &limit), 0);
+                }
+            }
+        })));
+        let file = dir.join("kasse.imbuss");
+        let outcome = if mode == "inspect" {
+            inspect_protected(&file, PASSWORD)
+        } else {
+            restore_protected(&file, &dir.join("ziel"), PASSWORD)
+        };
+        set_hook(None);
+        match outcome {
+            Ok(_) => println!("IMBUSS-ERGEBNIS gespeichert"),
+            Err(e) => println!("IMBUSS-ERGEBNIS fehler {e}"),
+        }
+        return;
+    }
+    let live = Temp::new("probe-voll");
+    let dir = live.0.join("kasse");
+    drop(demo_register(&dir));
+    let file = live.0.join("kasse.imbuss");
+    let summary = export_protected(&Register::default(), &dir, &file, PASSWORD).unwrap();
+    let original = fs::read(&file).unwrap();
+    for mode in ["inspect", "restore"] {
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([NAME, "--exact", "--nocapture", "--test-threads=1"])
+            .env("IMBUSS_PROBE_DIR", &live.0)
+            .env("IMBUSS_PROBE_MODE", mode)
+            .output()
+            .unwrap();
+        let stdout = String::from_utf8_lossy(&output.stdout);
+        assert!(output.status.success(), "{mode}: {stdout}");
+        assert!(
+            stdout.contains(&format!("IMBUSS-ERGEBNIS fehler {FULL}")),
+            "{mode}: {stdout}"
+        );
+        assert_eq!(fs::read(&file).unwrap(), original, "{mode}");
+        assert_eq!(names(&live.0), vec!["kasse", "kasse.imbuss"], "{mode}");
+    }
+    assert_eq!(inspect_protected(&file, PASSWORD).unwrap(), summary);
+    let target = live.0.join("ziel");
+    assert_eq!(
+        restore_protected(&file, &target, PASSWORD).unwrap(),
+        summary
+    );
+    assert_eq!(names(&target), vec!["checkout.sqlite3", "demo.sqlite3"]);
+}
+
+#[test]
+fn import_preflight_refuses_a_used_register_before_reading_the_source() {
+    use crate::{checkout::NOT_EMPTY, recovery::install};
+    let root = Temp::new("vorpruefung");
+    let reg = demo_register(&root.0);
+    let source = root.0.join("stand.imbuss");
+    let summary = export_protected(&reg, &root.0, &source, PASSWORD).unwrap();
+    let before = names(&root.0);
+    let original = view(&reg, &root.0);
+    for path in [source, root.0.join("fehlt")] {
+        assert_eq!(
+            install(&reg, &root.0, &path, "Falsches Passwort", &summary).unwrap_err(),
+            NOT_EMPTY
+        );
+        assert_eq!(before, names(&root.0));
+        assert_eq!(original, view(&reg, &root.0));
+    }
+}
+
+// SIGKILL verhindert das Aufräumen über Drop. Der Elternprozess prüft den
+// Zustand auf dem Datenträger vor und nach einem echten Neustart der Kasse.
+#[cfg(target_os = "linux")]
+#[test]
+fn process_death_at_archive_and_import_boundaries() {
+    use crate::recovery::{active_dir, install};
+    use std::os::unix::{fs::symlink, process::ExitStatusExt};
+    const TEST: &str = "backup::protected::tests::process_death_at_archive_and_import_boundaries";
+    if let (Ok(base), Ok(stop)) = (
+        std::env::var("IMBUSS_CRASH_DIR"),
+        std::env::var("IMBUSS_CRASH_AT"),
+    ) {
+        let base = PathBuf::from(base);
+        let source = base.join("stand.imbuss");
+        let exporting = stop.starts_with("archiv-");
+        let dir = base.join(if exporting { "quelle" } else { "ersatz" });
+        let reg = Register::default();
+        reg.recover(&dir).unwrap();
+        let summary: BackupSummary =
+            serde_json::from_slice(&fs::read(base.join("geprueft.json")).unwrap()).unwrap();
+        set_hook(Some(Box::new(move |step| {
+            if step == stop {
+                // SAFETY: Nur der isolierte Testprozess beendet sich selbst.
+                unsafe {
+                    libc::raise(libc::SIGKILL);
+                }
+            }
+        })));
+        if exporting {
+            export_protected(&reg, &dir, &base.join("export.imbuss"), PASSWORD).unwrap();
+        } else {
+            install(&reg, &dir, &source, PASSWORD, &summary).unwrap();
+        }
+        panic!("Abbruchstelle nicht erreicht");
+    }
+    for stop in [
+        "archiv-veroeffentlichen",
+        "archiv-veroeffentlicht",
+        "probe-zweite-datenbank",
+        "wiederherstellung-veroeffentlichen",
+        "wiederherstellung-veroeffentlicht",
+        "bestand-umbenannt",
+    ] {
+        let base = Temp::new(stop);
+        let source = base.0.join("stand.imbuss");
+        let live = base.0.join("quelle");
+        let target = base.0.join("ersatz");
+        let reg = demo_register(&live);
+        let summary = export_protected(&reg, &live, &source, PASSWORD).unwrap();
+        drop(reg);
+        fs::write(
+            base.0.join("geprueft.json"),
+            serde_json::to_vec(&summary).unwrap(),
+        )
+        .unwrap();
+        let original = fs::read(&source).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([TEST, "--exact", "--test-threads=1", "--nocapture"])
+            .env("IMBUSS_CRASH_DIR", &base.0)
+            .env("IMBUSS_CRASH_AT", stop)
+            .output()
+            .unwrap();
+        assert_eq!(
+            output.status.signal(),
+            Some(libc::SIGKILL),
+            "{stop}: {output:?}"
+        );
+        assert_eq!(fs::read(&source).unwrap(), original);
+        let restarted = Register::default();
+        if stop.starts_with("archiv-") {
+            let file = base.0.join("export.imbuss");
+            assert_eq!(file.exists(), stop == "archiv-veroeffentlicht");
+            if !file.exists() {
+                // Vor dem Umbenennen existiert höchstens die verschlüsselte Teildatei.
+                let partial = names(&base.0)
+                    .into_iter()
+                    .find(|n| n.ends_with(".teil"))
+                    .unwrap();
+                assert!(fs::read(base.0.join(partial)).unwrap().starts_with(MAGIC));
+                export_protected(&restarted, &live, &file, PASSWORD).unwrap();
+            }
+            assert_eq!(inspect_protected(&file, PASSWORD).unwrap().sales_count, 1);
+            continue;
+        }
+        assert!(!target.join("register.restored").exists());
+        let published = stop == "bestand-umbenannt";
+        assert_eq!(target.join("Bestand").is_dir(), published);
+        if !published {
+            let leftovers = names(&target)
+                .into_iter()
+                .find(|n| n.starts_with(".import-"))
+                .unwrap();
+            assert!(fs::read_dir(target.join(leftovers))
+                .unwrap()
+                .flatten()
+                .any(|entry| entry.path().join("demo.sqlite3").is_file()));
+        }
+        // Fremde Ordner und Links mit ähnlichen Namen bleiben unberührt.
+        let foreign = target.join(".import-123");
+        fs::create_dir(&foreign).unwrap();
+        fs::write(foreign.join("demo.sqlite3"), b"fremd").unwrap();
+        symlink(&foreign, target.join(".import-456")).unwrap();
+        let active = active_dir(target.clone()).unwrap();
+        restarted.recover(&active).unwrap();
+        assert_eq!(fs::read(foreign.join("demo.sqlite3")).unwrap(), b"fremd");
+        assert!(target.join(".import-456").is_symlink());
+        assert_eq!(
+            names(&target)
+                .iter()
+                .filter(|n| n.starts_with(".import-"))
+                .count(),
+            2
+        );
+        if !published {
+            assert_eq!(active, target);
+            assert!(restarted
+                .list_sales(&active, None)
+                .unwrap()
+                .sales
+                .is_empty());
+            install(&restarted, &target, &source, PASSWORD, &summary).unwrap();
+        }
+        let active = active_dir(target.clone()).unwrap();
+        assert!(target.join("register.restored").is_file());
+        assert_eq!(active, target.join("Bestand"));
+        restarted.recover(&active).unwrap();
+        assert_eq!(
+            restarted.continuity(&active).unwrap().mode,
+            ContinuityMode::Hold
+        );
+        assert_eq!(restarted.list_sales(&active, None).unwrap().sales.len(), 1);
+        assert_eq!(restarted.list_parked_orders(&active).unwrap().len(), 1);
+    }
+}

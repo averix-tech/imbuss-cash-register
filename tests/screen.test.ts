@@ -1138,3 +1138,72 @@ it('verwirft geänderte Parkbestellungen erst nach zweitem Tippen auf Leeren', a
   expect(screen.find('.order-line').exists()).toBe(false)
   expect(screen.find('.clear-warning').exists()).toBe(false)
 })
+
+it('meldet der Datensicherung nur ungeparkte oder ungespeicherte Bestellungen', async () => {
+  const { operations } = shiftStorage()
+  const recovery = { exportProtected: vi.fn(), inspectProtected: vi.fn(), restoreProtected: vi.fn() }
+  const storage = { ...ledger(), operations: { ...operations, recovery } }
+  storage.park.mockImplementation(async (order: ParkedOrder) => order)
+  storage.listParked.mockResolvedValue([])
+  const screen = mount(RegisterScreen, { props: { storage, saveSale: vi.fn() } })
+  await flushPromises()
+  const backupWarning = async () => {
+    await screen.get('.nav-button.operations').trigger('click')
+    await flushPromises()
+    await screen.get('#ops-tab-backup').trigger('click')
+    await flushPromises()
+    const warning = screen.find('.draft-warning')
+    const text = warning.exists() ? warning.text().replace(/\s+/g, ' ') : null
+    await screen.get('.ops-actions .secondary-button').trigger('click')
+    await flushPromises()
+    return text
+  }
+  expect(await backupWarning()).toBeNull()
+  await screen.get('[aria-label^="Bosna hinzufügen"]').trigger('click')
+  expect(await backupWarning()).toContain('1 Artikel')
+  await screen.get('.park').trigger('click')
+  await flushPromises()
+  await screen.get('#parked-order-name').setValue('Tisch 4')
+  await screen.get('.park-form').trigger('submit')
+  await flushPromises()
+  const saved = storage.park.mock.calls[0]![0]
+  storage.listParked.mockResolvedValue([saved])
+  await screen.get('.park').trigger('click')
+  await flushPromises()
+  await screen.get('.resume-button').trigger('click')
+  await flushPromises()
+  // Unverändert gespeichert: keine irreführende Warnung.
+  expect(await backupWarning()).toBeNull()
+  await screen.get('[aria-label^="Ayran hinzufügen"]').trigger('click')
+  const warning = await backupWarning()
+  expect(warning).toContain('„Tisch 4“')
+  expect(warning).toContain('„Aktualisieren“ speichern')
+})
+
+it('hält „Erneut prüfen“ und „Neue Bestellung“ außerhalb der scrollbaren Hinweise', async () => {
+  const full = 'Der Speicher ist voll: Der Kontrollstand der Kasse konnte nicht gespeichert werden. Bereits bestätigte Verkäufe bleiben gültig. Bitte Speicherplatz freigeben und den Buchungsstatus erneut prüfen, bevor weiter kassiert wird.'
+  const saveSale = vi.fn().mockRejectedValue(full)
+  const recoverCheckout = vi.fn().mockResolvedValueOnce(null)
+  const screen = mount(RegisterScreen, { props: { storage: ledger(), saveSale, recoverCheckout } })
+  await flushPromises()
+  for (const button of screen.findAll('.product-button').slice(0, 10)) await button.trigger('click')
+  expect(screen.findAll('.order-line')).toHaveLength(10)
+  await cash(screen)
+  await flushPromises()
+  const card = screen.get('.blocked-card')
+  expect(card.get('.blocked-body').text()).toContain('Der Speicher ist voll')
+  expect(card.findAll('.held-order dd')[0]!.text().split(' · ')).toHaveLength(10)
+  expect(card.find('.blocked-body .retry').exists()).toBe(false)
+  expect(card.element.lastElementChild?.classList.contains('retry')).toBe(true)
+
+  const [request] = saveSale.mock.calls[0]!
+  recoverCheckout.mockResolvedValue({ request, result: createSaleResult(request, 31) })
+  await card.get('.retry').trigger('click')
+  await flushPromises()
+  const messages = screen.get('.checkout-messages')
+  expect(messages.find('.recovery-help').exists()).toBe(true)
+  expect(messages.find('.sale-notice').text()).toContain('Nr. 31')
+  expect(messages.find('.checkout-button').exists()).toBe(false)
+  expect(screen.get('.checkout > .checkout-button').text()).toBe('Neue Bestellung')
+  expect(saveSale).toHaveBeenCalledTimes(1)
+})

@@ -372,7 +372,10 @@ Festplatte beschädigt, können alle lokalen Kopien zusammen verloren gehen.
    vergleichen. Erst danach das Medium sicher auswerfen. Regelmäßig und
    insbesondere nach Schichtende wiederholen.
 4. Bei Speicherfehlern freien Platz auf Kasse und Medium sowie Schreibrechte
-   prüfen. Bei beschädigter Datei eine weitere Kopie prüfen. Die letzte
+   prüfen. Scheitert die **Prüfung** an Platzmangel, Speicherplatz auf dem
+   Kassengerät freigeben und dieselbe Datei mit Passwort erneut prüfen.
+   Bei einer neueren Dateiversion zuerst die Kassen-App aktualisieren.
+   Bei beschädigter Datei eine weitere Kopie prüfen. Die letzte
    funktionierende Sicherung behalten. Ungeparkte Entwürfe und Änderungen
    nach dem Sicherungszeitpunkt sind nicht enthalten. DEP-Dateien und
    CSV-Exporte separat aufbewahren.
@@ -396,6 +399,11 @@ verarbeitet. Beim Einlesen gilt eine Obergrenze von 2 GiB.
    einem Schritt in den Unterordner `Bestand`. Ab jetzt liegen dort auch die
    lokalen Sicherungen und Exporte. Das ursprüngliche leere Paar bleibt inaktiv.
    Nach einer Unterbrechung die App neu starten und den angezeigten Stand prüfen.
+   Die Kasse bereinigt dabei ihre markierten Importordner. Vor der Umschaltung
+   bleibt die bisherige Installation aktiv. Erfolgte der Wechsel bereits,
+   setzt die Kasse die Aktivierung mit gesperrtem Verkauf fort. Eine nach
+   einem abgebrochenen Export verbliebene verschlüsselte Datei mit der
+   Endung `.teil` ist keine veröffentlichte Sicherung.
 4. Der Verkauf bleibt gesperrt. Bei Fiskalbelegen den QR-Inhalt des letzten
    tatsächlich ausgegebenen Originalbelegs scannen oder einfügen. Ohne
    Fiskalbelege den letzten Stand anhand der Aufzeichnungen prüfen. Erst nach
@@ -407,7 +415,9 @@ verarbeitet. Beim Einlesen gilt eine Obergrenze von 2 GiB.
    nicht parallel weiterbuchen.
 
 `register.control` hält lokal die gemeinsame Kennung, Generation und das
-Ende der Fiskalkette fest. So erkennt die Kasse auch das gemeinsame Zurücksetzen
+Ende der Fiskalkette fest. Nach einer Freigabe bleiben auch deren Zeitpunkt,
+Nachweisart und die damalige Anzahl der Fiskalbelege dokumentiert.
+So erkennt die Kasse auch das gemeinsame Zurücksetzen
 beider Datenbanken gegenüber diesem Kontrollstand. Keine Kontroll- oder
 Markierungsdateien aus Sicherungen kopieren. Eine Ersatzkasse ohne eigene
 Vorgeschichte kann neuere Vorgänge auf einem anderen Gerät nicht selbst

@@ -198,7 +198,11 @@ watch(
 
 <style scoped>
 .empty-state {
-  flex: 1;
+  /* Basis 0: Hinweise und Hauptaktion darunter haben Vorrang, der Leerzustand schrumpft. */
+  flex: 1 1 0;
+  min-height: 0;
+  overflow: hidden;
+  container-type: size;
   display: flex;
   flex-direction: column;
   align-items: center;
@@ -222,10 +226,23 @@ watch(
   background: #fff2d9;
 }
 .empty-state strong { font-size: 1.18rem; }
+@media (max-height: 720px) {
+  .empty-state { gap: 4px; padding: 6px; }
+  .empty-state span { width: 56px; height: 56px; margin-bottom: 2px; }
+  .empty-state span svg { width: 30px; height: 30px; }
+}
+/* Wenig Platz: lieber Teile ausblenden als mitten im Text abschneiden. */
+@container (max-height: 190px) {
+  .empty-state span, .empty-state p { display: none; }
+}
+@container (max-height: 44px) {
+  .empty-state strong { display: none; }
+}
 .empty-state p { color: var(--muted, #53687f); line-height: 1.45; max-width: 28ch; }
 .order-lines {
-  flex: 1;
-  min-height: 0;
+  flex: 1 1 0;
+  /* Mindestens eine Position bleibt sichtbar und scrollbar, auch bei vielen Hinweisen. */
+  min-height: 96px;
   overflow-y: auto;
   padding: 0 var(--spacing, 18px);
   margin: 0;
