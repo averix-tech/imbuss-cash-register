@@ -395,6 +395,7 @@ mod tests {
         ))
     }
 
+    #[cfg(unix)]
     fn rename_business(reg: &Register, dir: &Path, name: &str) {
         let mut business = reg.business(dir).unwrap();
         business.name = name.into();

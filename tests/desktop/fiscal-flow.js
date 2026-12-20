@@ -90,6 +90,14 @@ window.addEventListener('load', async () => {
     await fill('.opening-input', '100,00')
     await tap('.open-button')
     await get('.start-close')
+    await operations('movement')
+    for (const [kind, amount, balance] of [['deposit', '20,00', '120,00'], ['withdrawal', '7,50', '112,50']]) {
+      await tap('.kind-' + kind)
+      await fill('.movement-amount', amount)
+      await tap('.presets .chip')
+      await tap('.movement-submit')
+      await get('.bal-expected', el => euro(el.textContent) === balance)
+    }
     await closeOperations()
     const first = await sell('Bosna', true)
     await connectCard(false)
@@ -108,9 +116,25 @@ window.addEventListener('load', async () => {
     const sales = await get('.kpi-sales', node => euro(node.textContent) === '14,70')
     await get('.report-panel .check--ok')
     if (!sales) throw new Error('Tagesbericht')
+    await get('.report-panel .movements-table', el => el.querySelectorAll('tbody tr').length === 2)
+    const copies = document.querySelectorAll('.report-copy')
+    if (copies.length !== 3) throw new Error('Falsche Beleganzahl')
+    await tap('.receipts-table tbody tr:first-child .report-copy')
+    await get('.receipt-dialog .receipt-copy', el => el.textContent === 'KOPIE')
+    await get('.receipt-dialog .fiscal-receipt-id', el => el.textContent.trim() === first)
+    if (!document.querySelector('.ops-backdrop').inert) throw new Error('Bericht während Nachdruck bedienbar')
+    await tap('.receipt-dialog .receipt-icon-button')
+    await gone('.receipt-dialog')
+    await get('.report-panel .check--ok')
+    document.querySelector('#report-receipts').parentElement.scrollIntoView({ block: 'start' })
+    await wait(400)
+    document.title = 'BERICHT-VORSCHAU'
+    await wait(500)
+    await tap('.export-csv')
+    await get('.ops-notice', el => el.textContent.includes('CSV gespeichert'))
     await operations('shift')
     const expected = euro((await get('.bal-expected')).textContent)
-    if (expected !== '114,70') throw new Error('Sollbestand ' + expected)
+    if (expected !== '127,20') throw new Error('Sollbestand ' + expected)
     await tap('.start-close')
     await fill('.counted-input', expected)
     await tap('.confirm-check input')
@@ -122,9 +146,10 @@ window.addEventListener('load', async () => {
   const { file, qr } = window.testBackup
   const phrase = 'Schicht-Test-987'
   try {
+    await get('.setup-guide')
     if (qr) {
       // Zweiter Start mit eigenem, unbenutztem Datenverzeichnis.
-      await operations('backup')
+      await tap('.sg-restore')
       await fill('.inspect-path', file + '.defekt')
       await fill('.inspect-password', phrase)
       await tap('.inspect-button')
@@ -156,8 +181,22 @@ window.addEventListener('load', async () => {
       document.title = 'RKSV-TEST-OK'
       return
     }
-    await tap('.nav-button.operations')
-    await tap('.ops-tab--fiscal')
+    // Auf Linux muss der registrierte Gerätebefehl eine verständliche
+    // Plattformmeldung liefern und darf keinen Erfolg vortäuschen.
+    await tap('[data-step=devices]')
+    await tap('.sg-go')
+    await get('.devices .dv-alert', node => node.textContent.includes('nur unter Windows'))
+    await tap('.devices-layer header button')
+    await tap('[data-step=business]')
+    await tap('.sg-go')
+    await fill('.profile input', 'Teststand')
+    await tap('.profile button')
+    await get('.ops-notice', node => node.textContent.includes('Belegkopf'))
+    await closeOperations()
+    await get('[data-step=business]', node => node.textContent.includes('Erledigt'))
+    await tap('[data-step=fiscal]')
+    await tap('.sg-go')
+    await get('.ops-dialog')
     if (window.innerWidth !== 940 || window.innerHeight !== 640) {
       throw new Error('Fenstergröße ' + window.innerWidth + ' × ' + window.innerHeight)
     }

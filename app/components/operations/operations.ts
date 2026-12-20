@@ -121,7 +121,7 @@ export function journalReference(entry: JournalEntry): string {
   }
 }
 
-export type ReportCheck = { ok: boolean, label: string, expectedCents: number, actualCents: number, count?: boolean }
+export type ReportCheck = { ok: boolean, label: string, expectedCents: number, actualCents: number, count?: boolean, mismatch?: boolean }
 
 /**
  * Gleicht die gelieferten Summen untereinander und mit dem Journal ab. Die
@@ -181,8 +181,43 @@ export function reportChecks(report: DailyReport): ReportCheck[] {
   // Bestätigungen können auch zu einem Storno eines früheren Tages gehören.
   const day = (value: string) => Number.isFinite(Date.parse(value)) && viennaDate(new Date(value)) === report.date
   const verify = (label: string, valid: boolean) => {
-    if (!valid) compare(label, 1, 0, true)
+    if (!valid) checks.push({ label, expectedCents: 1, actualCents: 0, ok: false, mismatch: true })
   }
+  // Gleiche Tagessummen reichen nicht aus, wenn zwei Belege oder Bewegungen
+  // vertauscht sind. Jede Referenz muss genau einer Journalzeile entsprechen.
+  const numbers = new Set<number>()
+  const receipts = new Map(report.receipts.map(r => [r.saleId, r]))
+  const movements = new Map(report.movements.map(m => [m.movementId, m]))
+  verify('Doppelte Belegnummer', receipts.size === report.receipts.length)
+  verify('Doppelte Bewegungsnummer', movements.size === report.movements.length)
+  for (const entry of report.journal) {
+    const id = ref.journal(entry.entryId)
+    verify(id + ' · Journalnummer oder Buchungstag ungültig',
+      Number.isSafeInteger(entry.entryId) && entry.entryId > 0 && !numbers.has(entry.entryId) && day(entry.createdAt))
+    numbers.add(entry.entryId)
+    if (entry.kind === 'sale' || entry.kind === 'reversal') {
+      const row = entry.saleId === null ? undefined : receipts.get(entry.saleId)
+      verify(id + ' · Beleg und Journal stimmen nicht überein', !!row
+        && entry.movementId === null && row.isReversal === (entry.kind === 'reversal')
+        && (row.isReversal ? !!row.reversalOfSaleId && row.reversalOfSaleId < row.saleId : row.reversalOfSaleId === null)
+        && row.createdAt === entry.createdAt && row.shiftId === entry.shiftId
+        && row.totalCents === entry.amountCents && row.totalCents === row.cashCents + row.cardCents
+        && row.cashCents + row.tipCents === entry.cashCents && row.tipCents === entry.tipCents)
+      if (row) receipts.delete(row.saleId)
+    } else if (entry.kind === 'deposit' || entry.kind === 'withdrawal') {
+      const row = entry.movementId === null ? undefined : movements.get(entry.movementId)
+      verify(id + ' · Kassenbewegung und Journal stimmen nicht überein', !!row
+        && entry.saleId === null && row.kind === entry.kind && row.amountCents > 0
+        && row.createdAt === entry.createdAt && row.shiftId === entry.shiftId
+        && movementSignedCents(row) === entry.amountCents && entry.cashCents === entry.amountCents && entry.tipCents === 0)
+      if (row) movements.delete(row.movementId)
+    }
+  }
+  for (const row of receipts.values()) {
+    verify((row.isReversal ? ref.reversal(row.saleId) : ref.sale(row.saleId)) + ' · Journalzeile fehlt', false)
+  }
+  for (const id of movements.keys()) verify(ref.movement(id) + ' · Journalzeile fehlt', false)
+
   const confirmations = new Map(report.confirmedCardRefunds.map(c => [c.saleId, c]))
   const refunds = report.journal.filter(e => e.kind === 'card_refund')
   const refundIds = new Set(refunds.map(e => e.saleId))

@@ -1,0 +1,105 @@
+name: Windows-Installer
+
+# Baut den deutschen NSIS-Installer (x64) mit eingebettetem
+# WebView2-Offline-Installer. Ablauf identisch mit dem lokalen Build:
+# scripts/windows/build-installer.ps1 (npm ci, Cargo --locked, Tests, Bundle,
+# SHA-256). Der Installer ist NICHT codesigniert.
+
+on:
+  workflow_dispatch:
+  push:
+    tags:
+      - 'v*'
+  pull_request:
+    paths:
+      - 'app/**'
+      - 'public/**'
+      - 'tests/**'
+      - 'nuxt.config.ts'
+      - 'src-tauri/**'
+      - 'scripts/windows/**'
+      - 'package.json'
+      - 'package-lock.json'
+      - '.github/workflows/windows-release.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: windows-release-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  # Gleiche Werkzeugversionen wie auf dem Entwicklungsrechner der Abnahme.
+  NODE_VERSION: '26.13.1'
+  RUST_TOOLCHAIN: '1.100.0'
+  CARGO_TERM_COLOR: never
+  CI: 'true'
+
+jobs:
+  installer:
+    name: NSIS x64
+    runs-on: windows-2025
+    timeout-minutes: 90
+    defaults:
+      run:
+        shell: pwsh
+    steps:
+      - name: Quellen auschecken
+        uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+
+      - name: Node.js einrichten
+        uses: actions/setup-node@v4
+        with:
+          node-version: ${{ env.NODE_VERSION }}
+          cache: npm
+
+      - name: Rust einrichten
+        run: |
+          rustup toolchain install $env:RUST_TOOLCHAIN --profile minimal --target x86_64-pc-windows-msvc
+          rustup default $env:RUST_TOOLCHAIN
+          rustc --version
+          cargo --version
+
+      - name: Cargo-Cache
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry/index
+            ~/.cargo/registry/cache
+            ~/.cargo/git/db
+          key: cargo-windows-${{ env.RUST_TOOLCHAIN }}-${{ hashFiles('src-tauri/Cargo.lock') }}
+
+      - name: Abhängigkeiten, Tests, Installer und Prüfsumme
+        run: ./scripts/windows/build-installer.ps1
+
+      - name: Prüfsumme gegenprüfen
+        run: |
+          $installer = Get-ChildItem src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis -Filter '*-setup.exe' | Select-Object -First 1
+          ./scripts/windows/verify-installer.ps1 -Path $installer.FullName
+
+      - name: Installation und erster Start auf frischem Runner
+        timeout-minutes: 8
+        env:
+          IMBUSS_RUNNER_ENVIRONMENT: ${{ runner.environment }}
+        run: |
+          $installer = Get-ChildItem src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis -Filter '*-setup.exe' | Select-Object -First 1
+          ./scripts/windows/smoke-installer.ps1 -Path $installer.FullName
+
+      - name: Installer hochladen
+        uses: actions/upload-artifact@v4
+        with:
+          name: imbuss-bude-windows-x64-${{ github.sha }}
+          path: |
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
+            src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe.sha256
+            scripts/windows/check-terminal.ps1
+            scripts/windows/verify-installer.ps1
+            docs/*.md
+            tests/desktop/trading-day.md
+            src-tauri/rksv-signer/README.md
+            README.md
+          if-no-files-found: error
+          retention-days: 30

@@ -1,0 +1,84 @@
+# Kurzanleitung Schicht – Imbuss-bude
+
+Zum Ausdrucken und Aufhängen neben der Kasse. Ausführlich: [Standhandbuch](standhandbuch.md).
+
+> **Vor dem ersten echten Verkauf:** Steht oben links **Demomodus** und unten
+> „Nur für Tests · Kein gültiger Kassenbeleg“, sind alle Belege Übungsbelege.
+> Echte Umsätze erst nach abgeschlossener RKSV-Inbetriebnahme und
+> unterschriebener Geräte- und Windows-Abnahme
+> ([Standhandbuch, Abschnitt 1](standhandbuch.md#1-stand-dieser-fassung-und-offene-prüfungen)).
+
+## Schichtbeginn
+
+1. Kasse starten. Zeigt sich „Kontinuität prüfen“ oder ein Speicherfehler: **nicht kassieren**, Leitung holen.
+2. Wechselgeld zählen.
+3. **Schicht** → Reiter **Schicht** → Betrag eintragen oder **€ 100,00** antippen → **Schicht eröffnen** → **Schließen**.
+4. Papierrolle prüfen. Ersatzrolle griffbereit legen.
+
+## Verkaufen
+
+1. Artikel antippen. Mehr Stück mit **+**, weniger mit **−**, falsche Position mit **×** entfernen.
+2. Extras (z. B. Extra Käse) über den **Stift** der Position → **Übernehmen**.
+3. Rabatt oder Notiz: **Notiz und Rabatt** → Prozent oder Euro → **Übernehmen**.
+4. **Kassieren** → Zahlart wählen → **Zahlung vorbereiten**.
+5. **Erst danach** Geld nehmen oder das Kartenterminal starten.
+
+| Zahlart | In der Kasse | Danach |
+| --- | --- | --- |
+| **Bar** | Betrag eingeben oder **Passend / 10 € / 20 € / 50 €** | Geld nehmen → **Bargeld erhalten & buchen** |
+| **Karte** | – | Betrag am externen Terminal kassieren. Nur bei Erfolg Häkchen „Zahlung am externen Terminal erfolgreich“ → **Verkauf buchen** |
+| **Bar + Karte** | Kartenanteil eintragen, Bargeld eingeben | Erst Terminal, Häkchen setzen, dann Bargeld → **Bargeld erhalten & buchen** |
+
+Bei Baranteil nach Buchung **Lade öffnen**, Rückgeld geben, Lade schließen.
+
+Beispiel: 2 × Käsekrainer (9,00 €), Pommes (3,80 €), Cola (2,90 €) = **15,70 €**.
+Gast gibt 20 € → Rückgeld **4,30 €**. Sagt der Gast „Stimmt so“, die
+Schaltfläche **Stimmt so · € 4,30** antippen: 4,30 € werden Bartrinkgeld.
+
+## Parken
+
+**Parken & öffnen** → Namen eingeben (z. B. „Tisch 2“) → **Bestellung parken**.
+Später: **Parken & öffnen** → **Wiederaufnehmen** → **Kassieren**.
+
+## Beleg und Küchenbon
+
+Nach dem Buchen **Beleg** bzw. **Küchenbon** → Drucken → im Windows-Druckdialog den Bondrucker wählen.
+Dann ehrlich antworten:
+
+- **Ausdruck vollständig** – nur wenn der Bon lesbar im Drucker liegt.
+- **Nicht gedruckt** – bei Abbruch, falschem Drucker oder Papiermangel.
+  Warteschlange prüfen, Papier einlegen, bei fehlendem Ausdruck **Erneut drucken**. **Nicht noch einmal kassieren**: Der Verkauf ist bereits gespeichert.
+
+Beleg vergessen? **Verlauf** → Belegnummer suchen → **Kopie**.
+
+## Storno
+
+1. Leitung informieren. Schicht muss offen sein.
+2. **Verlauf** → Beleg-Nr. eingeben → **Suchen** → **Stornieren** → Grund eintragen → **Stornierung bestätigen**.
+3. Bar: angezeigten Betrag aus der Lade zurückgeben.
+4. Karte: am Terminal erstatten. Erst nach Erfolg im **Verlauf** → **Kartenerstattung bestätigen** → Häkchen → **Erstattung bestätigen**.
+
+## Störungen
+
+| Was ist los? | Was tun? |
+| --- | --- |
+| Papier leer | Warteschlange prüfen, Rolle einlegen, fehlenden Bon erneut drucken. Nie neu kassieren. |
+| Lade geht nicht auf | Warteschlange prüfen, Leitung informieren, ggf. Schlüssel nutzen. Verkauf ist gebucht. |
+| „Zahlung abgleichen“ / „Buchungsstatus ungeklärt“ | **Nicht erneut kassieren.** Terminal (letzte Transaktion) und Bargeld prüfen, dann **Verkauf fortsetzen** bzw. **Erneut prüfen**. |
+| Kasse abgestürzt | Neu starten. Angezeigten Verkauf prüfen, dann **Neue Bestellung**. |
+| „Sicherheitseinrichtung ausgefallen“ (rot) | Leitung holen. Wenn möglich Ersatzkasse. Belege tragen den Ausfallhinweis. |
+| Speicherfehler | **Erneut prüfen**. Bleibt der Fehler: nicht kassieren, Leitung holen. |
+
+## Schichtende
+
+1. Offene Parkbestellungen kassieren oder löschen. Kartenerstattungen bestätigen.
+2. **Schicht** → **Schicht abschließen** → gezähltes Bargeld eintragen.
+3. Anzeige prüfen: **Kasse stimmt**, **Fehlbetrag** oder **Überschuss**. Bei Differenz nachzählen.
+4. Häkchen „Ich habe den Bargeldbestand gezählt …“ → **Abschluss bestätigen**.
+5. **Tagesbericht** → **CSV exportieren**.
+6. **Datensicherung** → Datei auf USB-Stick → Passwort zweimal → **Sicherung erstellen** →
+   **Diese Datei jetzt prüfen** → Passwort → **Sicherung prüfen** → grün „Sicherung geprüft und lesbar“.
+7. USB-Stick getrennt von der Kasse verwahren.
+
+Beispiel Kassensturz: Anfangsbestand 100,00 € + Barverkäufe 24,60 € = Sollbestand **124,60 €**.
+Gezählt 124,60 € → „Kasse stimmt“. Gezählt 124,50 € → Fehlbetrag −0,10 €.

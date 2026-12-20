@@ -81,7 +81,9 @@ h2 { font-size: 1.3rem; letter-spacing: -.03em; }
   padding: 14px 20px;
   background: #f5f8fc;
 }
+.open-devices { margin-right: auto; }
 .ops-actions {
+  gap: 10px;
   flex: 0 0 auto;
   display: flex;
   justify-content: flex-end;

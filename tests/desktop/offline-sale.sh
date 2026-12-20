@@ -5,7 +5,8 @@ set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
-BINARY="$PROJECT_ROOT/src-tauri/target/release/imbuss-bude"
+BINARY="${IMBUSS_BINARY:-$PROJECT_ROOT/src-tauri/target/release/imbuss-bude}"
+export IMBUSS_BINARY="$BINARY"
 
 for tool in dbus-run-session python3 Xvfb xvfb-run xauth xdotool scrot prlimit pgrep; do
   if ! command -v "$tool" >/dev/null 2>&1; then

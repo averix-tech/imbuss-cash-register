@@ -27,6 +27,10 @@ npm run test:desktop -- --group catalog
 npm run test:desktop -- --group payments
 ```
 
+Der [zusammenhängende Verkaufstag](trading-day.md) läuft mit
+`bash tests/desktop/trading-day.sh`. Er umfasst auch den erneuten Druck
+desselben Kundenbelegs nach Abbruch, die geprüfte Sicherung und den Neustart.
+
 Der zusätzliche gerenderte Layouttest benötigt Chromium im Suchpfad oder
 in der Umgebungsvariable `CHROMIUM`. `python3 tests/desktop/catalog-layout.py`
 prüft mit den echten Vue-Komponenten die Breiten, Zeilenumbrüche und
@@ -198,14 +202,18 @@ Kassendaten liegen in einem neuen temporären XDG-Verzeichnis. Das Programm
 bricht vor dem Öffnen einer abweichenden Kassendatenbank ab. Der Test ist
 im normalen `cargo test` wegen der benötigten grafischen Sitzung ausgenommen.
 
-Die WebView durchläuft die Einrichtung bei 940 × 640 einschließlich
-synthetischer Registrierung und Startprüfung. Danach folgt eine vollständige
-lokale Schicht ohne Netz: Eröffnung mit 100 €, ein signierter Barverkauf,
-ein automatisch erkannter Ausfall nach Entnahme der simulierten Karte,
-ein Verkauf mit dem Vermerk „Sicherheitseinrichtung ausgefallen“ auf Beleg und
-Meldung, die Wiederkehr mit signiertem Sammelbeleg, ein weiterer signierter
-Verkauf, der Tagesbericht mit 14,70 € Umsatz und bestandener Journalprüfung
-sowie der Abschluss ohne Differenz bei 114,70 €. Das Shellskript prüft danach
+Die WebView öffnet die Ersteinrichtung bei 940 × 640, prüft die Linux-Meldung
+des Gerätebefehls, speichert den Belegkopf und durchläuft die synthetische
+Registrierung und Startprüfung. Danach folgt eine vollständige
+lokale Schicht ohne Netz mit 100 € Anfangsbestand, 20 € Einlage, 7,50 € Entnahme,
+einem signierten Barverkauf,
+einem automatisch erkannten Ausfall nach Entnahme der simulierten Karte,
+einem Verkauf mit dem Vermerk „Sicherheitseinrichtung ausgefallen“ auf Beleg und
+Meldung, der Wiederkehr mit signiertem Sammelbeleg und einem weiteren signierten
+Verkauf. Die WebView öffnet eine Belegkopie im Tagesbericht und exportiert
+den Bericht. Der Test prüft 14,70 € Umsatz, 27,20 € Bargeldänderung und die
+Journalreferenzen in der CSV. Die Schicht schließt ohne Differenz bei
+127,20 €. Das Shellskript prüft danach
 in SQLite die Belegfolge Start, drei Verkäufe mit Sammelbeleg, Training, Null-
 und Schlussbeleg, die Signaturen, die Schicht und das Kassenjournal.
 

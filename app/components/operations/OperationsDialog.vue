@@ -1,23 +1,27 @@
 <script setup lang="ts">
 import RecoveryPanel from '../recovery/RecoveryPanel.vue'
 import FiscalPanel from '../fiscal/FiscalPanel.vue'
+import ReceiptDialog from '../receipts/ReceiptDialog.vue'
+import { buildReceipt, type ReceiptBusiness, type FiscalReceipt as PrintReceipt } from '../receipts/receipt'
+import type { RegisterStorage, SaleRecord } from '../register/types'
 import SpecialReceiptDialog from '../receipts/SpecialReceiptDialog.vue'
 import type { FiscalReceipt } from '../fiscal/types'
 import type { OpenDraft } from '../recovery/types'
-import type { FiscalReceipt as PrintReceipt } from '../receipts/receipt'
-import { HardDriveDownload, ShieldCheck, ArrowLeftRight, Building2, ClipboardList, Store, Wallet, X } from '@lucide/vue'
+import { Printer, ListChecks, HardDriveDownload, ShieldCheck, ArrowLeftRight, Building2, ClipboardList, Store, Wallet, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import DailyReportPanel from './DailyReportPanel.vue'
 import MovementPanel from './MovementPanel.vue'
 import { formatEuro } from '../../domain/register'
 import { MOVEMENT_LABELS, ref as reference } from './operations'
 import ShiftPanel from './ShiftPanel.vue'
-import type { OperationsStorage, OperationsTab } from './types'
+import type { OperationsStorage, OperationsTab, ReportReceipt } from './types'
 import { errorText, useOperations } from './useOperations'
 
 const props = defineProps<{
   storage: OperationsStorage
+  hasDevices?: boolean
   initialTab?: OperationsTab
+  getReceipt?: RegisterStorage['getReceipt']
   draftOpen?: boolean
   /** Bestellung, die in einer externen Sicherung fehlen würde. */
   openDraft?: OpenDraft | null
@@ -27,6 +31,9 @@ const emit = defineEmits<{
   close: []
   changed: []
   restored: []
+  setup: []
+  devices: []
+  completed: [step: 'business' | 'shift']
   shiftState: [open: boolean]
 }>()
 
@@ -35,6 +42,10 @@ const { shift, busy, error, notice, report, shiftLoaded, shiftError, historyErro
 
 watch([shift, ops.shiftLoaded], ([current, loaded]) => {
   if (loaded) emit('shiftState', !!current)
+})
+
+watch(ops.lastClosed, closed => {
+  if (closed && closed.totals.cashSalesCents > 0) emit('completed', 'shift')
 })
 
 const TABS: Array<{ id: OperationsTab, label: string, icon: typeof Wallet }> = [
@@ -53,9 +64,12 @@ const recoveryBusy = ref(false)
 const fiscalBusy = ref(false)
 const printing = ref(false)
 const special = ref<PrintReceipt>()
+const copy = ref<SaleRecord & { business: ReceiptBusiness }>()
+const previewOpen = computed(() => !!special.value || !!copy.value)
 /** Element, das die Vorschau geöffnet hat; erhält danach wieder den Fokus. */
 let opener: HTMLElement | null = null
-function closeSpecial() {
+function closePreview() {
+  copy.value = undefined
   special.value = undefined
   const target = opener
   opener = null
@@ -64,6 +78,31 @@ function closeSpecial() {
     next?.focus()
   })
 }
+// Aus dem Bericht ausschließlich die gespeicherte Kopie mit ihrem damaligen
+// Belegkopf laden. Kein Aufruf des Zahlungs- oder Stornowegs.
+async function openCopy(row: ReportReceipt) {
+  if (!props.getReceipt || locked.value || tab.value !== 'report' || !report.value?.receipts.includes(row)) return
+  opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
+  busy.value = true
+  notice.value = error.value = ''
+  try {
+    const sale = await props.getReceipt(row.saleId)
+    const receipt = buildReceipt(sale, 'copy')
+    if (!sale.business || sale.saleId !== row.saleId || sale.createdAt !== row.createdAt || sale.isReversal !== row.isReversal
+      || receipt.reversalOfSaleId !== row.reversalOfSaleId || receipt.totalCents !== row.totalCents
+      || receipt.cashCents !== row.cashCents || receipt.cardCents !== row.cardCents
+      || receipt.tipCents !== row.tipCents) {
+      throw new Error('Beleg weicht vom Tagesbericht ab. Bitte Bericht aktualisieren und Journal prüfen.')
+    }
+    copy.value = sale
+  } catch (cause) {
+    error.value = errorText(cause, 'Beleg konnte nicht geöffnet werden. Bitte erneut versuchen.')
+    opener = null
+  } finally {
+    busy.value = false
+  }
+}
+
 async function printSpecial(receipt: FiscalReceipt) {
   if (!props.storage.business || printing.value || special.value) return
   opener = document.activeElement instanceof HTMLElement && document.activeElement !== document.body ? document.activeElement : null
@@ -104,6 +143,7 @@ async function saveProfile() {
   error.value = notice.value = ''
   try {
     await props.storage.saveBusiness(profile.value)
+    emit('completed', 'business')
     notice.value = 'Belegkopf für neue Belege gespeichert.'
     emit('changed')
   } catch (cause) {
@@ -115,7 +155,7 @@ async function saveProfile() {
 
 const dialog = ref<HTMLElement>()
 const tab = ref<OperationsTab>(props.initialTab ?? 'shift')
-const locked = computed(() => busy.value || recoveryBusy.value || fiscalBusy.value || printing.value || !!special.value)
+const locked = computed(() => busy.value || recoveryBusy.value || fiscalBusy.value || printing.value || previewOpen.value)
 
 function select(next: OperationsTab): void {
   if (locked.value || tab.value === next) return
@@ -158,7 +198,9 @@ watch(() => [shift.value, ops.lastClosed.value], () => {
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
-  void ops.init()
+  void ops.init().then(() => {
+    if (tab.value === 'business') void loadProfile()
+  })
   nextTick(() => dialog.value?.focus())
 })
 
@@ -168,8 +210,8 @@ onUnmounted(() => {
 </script>
 
 <template>
-  <!-- Während der Sonderbelegvorschau ist der Dialog dahinter nicht bedienbar. -->
-  <div class="ops-backdrop" :inert="special ? true : undefined" :aria-hidden="special ? 'true' : undefined">
+  <!-- Während der Belegvorschau ist der Dialog dahinter nicht bedienbar. -->
+  <div class="ops-backdrop" :inert="previewOpen ? true : undefined" :aria-hidden="previewOpen ? 'true' : undefined">
     <section
       ref="dialog"
       class="ops-dialog"
@@ -257,16 +299,21 @@ onUnmounted(() => {
         <KeepAlive v-if="!(shiftError || recovery) || tab === 'report' || tab === 'business'">
           <ShiftPanel v-if="tab === 'shift'" :ops="ops" @movement="select('movement')" />
           <MovementPanel v-else-if="tab === 'movement'" :ops="ops" @open-shift="select('shift')" />
-          <DailyReportPanel v-else-if="tab === 'report'" :ops="ops" />
+          <DailyReportPanel v-else-if="tab === 'report'" :ops="ops" :can-read-receipts="!!getReceipt" @copy="openCopy" />
         </KeepAlive>
       </div>
 
       <footer class="ops-actions">
+        <template v-if="hasDevices">
+          <button type="button" class="secondary-button open-guide" :disabled="locked" @click="emit('setup')"><ListChecks :size="20" /> Ersteinrichtung</button>
+          <button type="button" class="secondary-button open-devices" :disabled="locked" @click="emit('devices')"><Printer :size="20" /> Geräte</button>
+        </template>
         <button type="button" class="secondary-button" :disabled="locked" @click="close">Schließen</button>
       </footer>
     </section>
   </div>
-  <SpecialReceiptDialog v-if="special" :business="profile" :fiscal="special" @close="closeSpecial" />
+  <ReceiptDialog v-if="copy" :sale="copy" :business="copy.business" mode="copy" @close="closePreview" />
+  <SpecialReceiptDialog v-if="special" :business="profile" :fiscal="special" @close="closePreview" />
 </template>
 
 <style scoped src="./operations.css"></style>

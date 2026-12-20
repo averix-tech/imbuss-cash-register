@@ -45,25 +45,40 @@ const totalCents = computed(() => check.value.ok ? check.value.code.amountsCents
 const businessName = computed(() => receiptText(props.business.name).trim())
 const businessAddress = computed(() => receiptText(props.business.address).trim())
 
-/** Der Systemdruckdialog bestätigt keinen Ausdruck: Kassenpersonal prüft das Papier selbst. */
-const printHint = ref('')
+/**
+ * Der Systemdruckdialog bestätigt keinen Ausdruck: Kassenpersonal prüft das Papier
+ * selbst. Erneutes Drucken erzeugt keinen neuen Sonderbeleg, es druckt denselben.
+ */
+const printState = ref<'idle' | 'check' | 'failed' | 'done'>('idle')
+const RETRY_HINT = 'Drucker prüfen (eingeschaltet, Papier, Verbindung), im Druckdialog den Bondrucker wählen '
+  + 'und erneut drucken. Es entsteht kein neuer Beleg.'
 
 function print(): void {
   printError.value = ''
-  printHint.value = ''
   if (blocked.value) return
   if (typeof window.print !== 'function') {
+    printState.value = 'failed'
     printError.value = 'Druckfunktion auf diesem Gerät nicht verfügbar. Der Beleg bleibt gespeichert. '
       + 'Drucker und Druckertreiber prüfen und unter Schicht → RKSV erneut drucken.'
     return
   }
   try {
     window.print()
-    printHint.value = 'Bitte Ausdruck prüfen. Fehlt er, Drucker prüfen und erneut drucken.'
+    printState.value = 'check'
   } catch {
-    printError.value = 'Drucken ist auf diesem Gerät gerade nicht möglich. Der Beleg bleibt gespeichert. '
-      + 'Drucker prüfen (eingeschaltet, Papier, Verbindung) und erneut drucken.'
+    printState.value = 'failed'
+    printError.value = 'Drucken ist auf diesem Gerät gerade nicht möglich. Der Beleg bleibt gespeichert. ' + RETRY_HINT
   }
+}
+
+function answer(printed: boolean): void {
+  if (printState.value !== 'check') return
+  if (printed) {
+    printState.value = 'done'
+    return
+  }
+  printState.value = 'failed'
+  printError.value = 'Kein vollständiger Ausdruck. Der Beleg bleibt gespeichert. ' + RETRY_HINT
 }
 
 function close(): void {
@@ -185,11 +200,22 @@ onUnmounted(() => {
 
         <footer class="receipt-dialog-actions receipt-screen-only">
           <p v-if="printError" class="receipt-error" role="alert">{{ printError }}</p>
-          <p v-else-if="printHint" class="receipt-print-check" role="status">{{ printHint }}</p>
-          <button type="button" class="receipt-secondary" @click="close">Schließen</button>
-          <button type="button" class="receipt-primary receipt-print-button" :disabled="blocked" @click="print">
-            <Printer :size="19" aria-hidden="true" /> {{ label }} drucken
-          </button>
+          <template v-if="printState === 'check'">
+            <p class="receipt-print-check" role="status">
+              Bitte Ausdruck prüfen: Liegt der {{ label }} vollständig und lesbar im Drucker?
+              <small>Druckdialog abgebrochen, falscher Drucker oder kein Papier? Dann „Nicht gedruckt“ tippen.</small>
+            </p>
+            <button type="button" class="receipt-secondary receipt-not-printed" @click="answer(false)">Nicht gedruckt</button>
+            <button type="button" class="receipt-primary receipt-printed-button" @click="answer(true)">Ausdruck vollständig</button>
+          </template>
+          <template v-else>
+            <p v-if="printState === 'done'" class="receipt-print-done" role="status">Ausdruck bestätigt. Beleg aufbewahren.</p>
+            <button type="button" class="receipt-secondary" @click="close">Schließen</button>
+            <button type="button" class="receipt-primary receipt-print-button" :disabled="blocked" @click="print">
+              <Printer :size="19" aria-hidden="true" />
+              {{ printState === 'failed' ? 'Erneut drucken' : printState === 'done' ? 'Nochmals drucken' : `${label} drucken` }}
+            </button>
+          </template>
         </footer>
       </section>
     </div>
@@ -206,6 +232,17 @@ onUnmounted(() => {
   background: #fff1d6;
   color: #784309;
   font-weight: 650;
+}
+.receipt-print-check small {
+  display: block;
+  margin-top: 2px;
+  font-weight: 500;
+}
+.receipt-print-done {
+  flex: 1 1 100%;
+  margin: 0;
+  color: #17603a;
+  font-weight: 700;
 }
 </style>
 <style src="./receipt-print.css"></style>

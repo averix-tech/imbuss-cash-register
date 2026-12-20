@@ -9,6 +9,8 @@
     "tauri": "tauri",
     "desktop": "tauri dev",
     "desktop:build": "tauri build --no-bundle",
+    "desktop:build:windows": "powershell -NoProfile -ExecutionPolicy Bypass -File scripts/windows/build-installer.ps1",
+    "desktop:build:windows-cross": "tauri build --ci --runner cargo-xwin --target x86_64-pc-windows-msvc -- --locked",
     "lint": "eslint . --max-warnings=0",
     "typecheck": "nuxt typecheck",
     "test": "vitest run",

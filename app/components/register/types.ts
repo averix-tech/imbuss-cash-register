@@ -66,6 +66,7 @@ export type SalePage = {
 }
 
 export type RegisterStorage = {
+  devices?: import('../devices/types').DeviceStorage
   operations?: OperationsStorage
   getReceipt?: (saleId: number) => Promise<SaleRecord & { business: ReceiptBusiness }>
   searchSales?: (query: HistorySearch, beforeId?: number) => Promise<SalePage>

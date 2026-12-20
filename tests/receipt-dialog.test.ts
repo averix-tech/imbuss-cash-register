@@ -1,7 +1,8 @@
 // @vitest-environment jsdom
 import { enableAutoUnmount, mount } from '@vue/test-utils'
-import { afterEach, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import ReceiptDialog from '../app/components/receipts/ReceiptDialog.vue'
+import SpecialReceiptDialog from '../app/components/receipts/SpecialReceiptDialog.vue'
 import {
   buildReceipt, formatReceiptTime, formatVatRate, normalizeReceiptReference, type ReceiptMode, type StoredSaleLine,
 } from '../app/components/receipts/receipt'
@@ -401,4 +402,74 @@ it('weist das Bartrinkgeld auch im Nachdruck getrennt aus', () => {
   expect(normalize(paper.get('.receipt-tip').text())).toContain('€ 0,50')
   expect(normalize(paper.get('.receipt-total').text())).toContain('€ 13,50')
   expect(normalize(paper.text())).toContain('Bar inkl. Trinkgeld€ 14,00')
+})
+
+it('erklärt Druckabbruch und Wiederholung ohne neue Buchung', async () => {
+  const print = vi.spyOn(window, 'print').mockImplementation(() => {})
+  const wrapper = mountReceipt({ sale: sale(), mode: 'original' })
+  await wrapper.get('.receipt-print-button').trigger('click')
+  const question = wrapper.get('.receipt-print-check').text()
+  expect(question).toContain('Liegt der Beleg vollständig')
+  expect(question).toContain('Druckdialog abgebrochen')
+  await wrapper.get('.receipt-not-printed').trigger('click')
+  const message = wrapper.get('.receipt-error').text()
+  expect(message).toContain('im Druckdialog den Bondrucker wählen')
+  expect(message).toContain('Erneut drucken bucht nichts neu')
+  await wrapper.get('.receipt-print-button').trigger('click')
+  await wrapper.get('.receipt-printed-button').trigger('click')
+  expect(print).toHaveBeenCalledTimes(2)
+  expect(wrapper.emitted('printed')).toHaveLength(1)
+  expect(Object.keys(wrapper.emitted()).filter(name => !['printed', 'click'].includes(name))).toEqual([])
+})
+
+it('fragt beim Nachdruck nach der Kopie und meldet kein Original', async () => {
+  vi.spyOn(window, 'print').mockImplementation(() => {})
+  const wrapper = mountReceipt({ sale: sale(), mode: 'copy' })
+  await wrapper.get('.receipt-print-button').trigger('click')
+  expect(wrapper.get('.receipt-print-check').text()).toContain('Liegt die Kopie vollständig')
+  await wrapper.get('.receipt-printed-button').trigger('click')
+  expect(wrapper.emitted('printed')).toBeUndefined()
+})
+
+describe('Sonderbeleg drucken', () => {
+  const start = '_R1-AT100_CASHBOX-DEMO-1_CASHBOX-DEMO-1-Receipt-ID-1_2016-03-11T03:57:08_0,00_0,00_0,00_0,00_0,00_4r1iIdZG_82424e8077297aa3_cg8hNU5ihto=_rKThZdYRoO4cyowsAK3KQjmgXg9cA3XmGVnR53EtYloroivDePObBTlGy6XhAOx2d4ZROEMcGI5crmBGLo0mBA=='
+  const fiscal = {
+    kind: 'start' as const,
+    receiptId: 'CASHBOX-DEMO-1-Receipt-ID-1',
+    registerId: 'CASHBOX-DEMO-1',
+    issuedAt: '2016-03-11T02:57:08.000Z',
+    qrPayload: start,
+    signatureFailed: false,
+  }
+
+  function special() {
+    return mount(SpecialReceiptDialog, { props: { fiscal, business }, global: { stubs: { teleport: true } } })
+  }
+
+  it('fragt nach dem Papier und erlaubt Wiederholung ohne neuen Beleg', async () => {
+    const print = vi.spyOn(window, 'print').mockImplementation(() => {})
+    const wrapper = special()
+    expect(wrapper.find('.fiscal-qr').exists()).toBe(true)
+    await wrapper.get('.receipt-print-button').trigger('click')
+    expect(wrapper.get('.receipt-print-check').text()).toContain('Liegt der Startbeleg vollständig und lesbar')
+    await wrapper.get('.receipt-not-printed').trigger('click')
+    expect(wrapper.get('.receipt-error').text()).toContain('Es entsteht kein neuer Beleg')
+    expect(wrapper.get('.receipt-print-button').text()).toBe('Erneut drucken')
+
+    await wrapper.get('.receipt-print-button').trigger('click')
+    await wrapper.get('.receipt-printed-button').trigger('click')
+    expect(wrapper.find('.receipt-error').exists()).toBe(false)
+    expect(wrapper.get('.receipt-print-done').text()).toContain('Ausdruck bestätigt')
+    expect(wrapper.get('.receipt-print-button').text()).toBe('Nochmals drucken')
+    expect(print).toHaveBeenCalledTimes(2)
+    expect(Object.keys(wrapper.emitted()).filter(name => name !== 'click')).toEqual([])
+  })
+
+  it('meldet einen Druckfehler mit Wiederholung', async () => {
+    vi.spyOn(window, 'print').mockImplementation(() => { throw new Error('kein Drucker') })
+    const wrapper = special()
+    await wrapper.get('.receipt-print-button').trigger('click')
+    expect(wrapper.get('.receipt-error').text()).toContain('Der Beleg bleibt gespeichert')
+    expect(wrapper.get('.receipt-print-button').text()).toBe('Erneut drucken')
+  })
 })

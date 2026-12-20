@@ -15,7 +15,7 @@ run_desktop() {
 }
 run_desktop
 python3 - "$work" <<'PY'
-import json, pathlib, sqlite3, sys
+import csv, json, pathlib, sqlite3, sys
 work = pathlib.Path(sys.argv[1])
 corrupt = bytearray((work/'schicht.imbuss').read_bytes())
 corrupt[-1] ^= 1
@@ -29,9 +29,17 @@ with sqlite3.connect(db) as conn:
     assert [json.loads(r[1])['signed'] for r in rows[1:5]] == [True, False, True, True]
     # Vollständige Schicht: Eröffnung mit 100 €, drei Barverkäufe, Abschluss ohne Differenz.
     assert conn.execute('SELECT opening_cents, expected_cents, counted_cents, difference_cents, closed_at IS NOT NULL '
-                        'FROM shifts').fetchall() == [(10000, 11470, 11470, 0, 1)]
+                        'FROM shifts').fetchall() == [(10000, 12720, 12720, 0, 1)]
     assert conn.execute('SELECT kind, amount_cents FROM journal_entries ORDER BY id').fetchall() == [
-        ('shift_open', 10000), ('sale', 490), ('sale', 490), ('sale', 490), ('shift_close', 11470)]
+        ('shift_open', 10000), ('deposit', 2000), ('withdrawal', -750),
+        ('sale', 490), ('sale', 490), ('sale', 490), ('shift_close', 12720)]
+    with next((db.parent/'Exporte').glob('tagesbericht-*.csv')).open(encoding='utf-8-sig') as file:
+        report = list(csv.reader(file, delimiter=';'))
+    assert ['Umsatz', '', '14,70'] in report
+    assert ['Einlagen', '20,00'] in report and ['Entnahmen', '-7,50'] in report
+    assert ['Bargeldänderung', '27,20'] in report
+    assert [row[3] for row in report if row and row[0].startswith('J-')] == ['SCH-1', 'B-1', 'B-2', 'V-1', 'V-2', 'V-3']
+    print('Kopie ohne weitere Buchung, CSV mit 14,70 € Umsatz und 27,20 € Bargeldänderung geprüft.')
     assert conn.execute('SELECT COUNT(*) FROM sales').fetchone() == (3,)
     (work/'letzter-beleg').write_text(json.loads(rows[-1][1])['qrCode'])
     (work/'codes.json').write_text(json.dumps([json.loads(r[1])['qrCode'] for r in rows]))
@@ -49,7 +57,7 @@ work = pathlib.Path(sys.argv[1])
 original = next((work/'original').glob('*/demo.sqlite3'))
 restored = next((work/'data').glob('*/Bestand/demo.sqlite3'))
 with sqlite3.connect(original) as a, sqlite3.connect(restored) as b:
-    for table in ('fiscal_receipts', 'fiscal_state', 'sales', 'shifts', 'journal_entries', 'payments'):
+    for table in ('fiscal_receipts', 'fiscal_state', 'sales', 'shifts', 'journal_entries', 'payments', 'cash_movements'):
         sql = f'SELECT * FROM {table} ORDER BY rowid'
         assert a.execute(sql).fetchall() == b.execute(sql).fetchall(), table
 print('Ersatzkasse geprüft: falscher Nachweis abgelehnt, 8 Fiskalbelege und Schicht unverändert.')

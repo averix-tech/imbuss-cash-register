@@ -11,6 +11,23 @@ Sortiment, Kassentasten, Parkbestellungen und Verkäufe liegen lokal in SQLite. 
 Entwürfe bleiben bis zum Kassieren im Arbeitsspeicher. Die Steuersätze
 des Demokatalogs sind Beispielwerte.
 
+## Windows-Terminal am Stand
+
+Für Windows x64 erzeugt `npm run desktop:build:windows` einen deutschen
+NSIS-Installer mit eingebettetem WebView2 und separater SHA-256-Prüfsumme.
+Der Installer ist unsigniert. Die [Offline-Installation und Windows-Abnahme](docs/windows-installation.md)
+sowie die [Geräteabnahme](docs/geraeteabnahme.md) am realen Terminal stehen aus.
+
+Die **Ersteinrichtung** startet auf einer neuen Desktop-Kasse automatisch.
+Unter **Schicht → Ersteinrichtung** fortsetzen oder unter **Schicht → Geräte**
+den Testbon und die Kassenlade prüfen. Die Belege laufen über den Druckdialog.
+Nach bestätigtem Gerätetest lässt sich die Lade nach einer Barbuchung mit
+**Lade öffnen** einmal auslösen. Im Treiber jede automatische Öffnung deaktivieren.
+
+[Standhandbuch mit Störungs- und Wiederanlaufhilfe](docs/standhandbuch.md) ·
+[Kurzanleitung zum Ausdrucken](docs/kurzanleitung.md) ·
+[Simulierter Verkaufstag](tests/desktop/trading-day.md)
+
 ## Installation und Start
 
 Benötigt werden Node.js 22.12+ mit npm, eine aktuelle stabile Rust-Toolchain und die
@@ -37,8 +54,7 @@ CARGO_NET_OFFLINE=true npm_config_offline=true npm run desktop:build
 
 Die Befehle gelten für Linux. Der Build bettet die statische Oberfläche samt
 Schrift und Illustrationen ein. Die fertige App benötigt weder Node.js noch einen
-laufenden Server. Sie verwendet die WebView des Systems. Installationspakete
-sind in dieser Phase deaktiviert.
+laufenden Server. Sie verwendet die WebView des Systems. Unter Linux entsteht eine ausführbare Datei ohne Installer.
 
 ## RKSV-Inbetriebnahme
 
@@ -244,12 +260,17 @@ Zugriff auf den lokalen Kassenspeicher.
    „Bargeld am Berichtstag“ zeigt die Veränderung der Lade ohne Anfangsbestand.
    Die Tabelle darunter zeigt alle an diesem Tag eröffneten oder abgeschlossenen
    Schichten. Bei einer Schicht über Mitternacht gelten Soll und Ist für die
-   gesamte Schicht.
+   gesamte Schicht. Unter „Belege“ öffnet „Kopie“ den gespeicherten
+   Verkaufs- oder Stornobeleg mit dem damals gültigen Belegkopf. Nach dem
+   Schließen der Vorschau bleibt der ausgewählte Bericht geöffnet.
 7. „CSV exportieren“ speichert den angezeigten Bericht im Unterordner
    `Exporte` der lokalen Kassendaten und zeigt den Pfad an. Bestehende Dateien
    bleiben erhalten. Die CSV verwendet UTF-8, Semikolon und Dezimalkomma.
    Bei Abweichungen zwischen Belegen, Zahlungsarten, USt, Kassenbewegungen
-   und Journal bleibt der Export gesperrt. Den Bestand prüfen lassen.
+   und Journal bleiben Export und Nachdruck aus dem Bericht gesperrt.
+   Die Kasse vergleicht auch die einzelnen Buchungen, damit gegenläufige
+   Abweichungen bei gleicher Tagessumme sichtbar werden. Den Bericht
+   aktualisieren und bei erneutem Fehler den Bestand prüfen lassen.
 
 SQLite speichert Verkäufe, Stornos, Bestätigungen von Kartenerstattungen,
 Schichtbeginn, Kassenbewegungen und Abschluss jeweils zusammen mit einem
@@ -455,6 +476,7 @@ npm run typecheck
 npm test
 # Unter Linux nach dem Release-Build
 npm run test:desktop
+bash tests/desktop/trading-day.sh
 cd src-tauri
 cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings

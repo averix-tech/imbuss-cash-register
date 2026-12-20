@@ -28,6 +28,10 @@ debug = 0
 gtk = "0.19"
 libc = "0.2"
 
+# Bondrucker und Kassenlade über die Windows-Druckwarteschlange (src/devices).
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Printing", "Win32_Security"] }
+
 # Passwortableitung der geschützten Sicherung auch im Debug-Build zügig.
 [profile.dev.package.argon2]
 opt-level = 3

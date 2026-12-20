@@ -72,13 +72,19 @@ function extraPrice(cents: number): string {
  */
 const printState = ref<'idle' | 'check' | 'failed'>('idle')
 
+/** Gemeinsamer Hinweis nach Druckabbruch: Wiederholen druckt nur, es bucht nichts. */
+const RETRY_HINT = 'Drucker prüfen (eingeschaltet, Papier, Verbindung), im Druckdialog den Bondrucker wählen '
+  + 'und die Warteschlange prüfen. Erneut drucken bucht nichts neu.'
+
+const printedName = computed(() => kitchen.value ? 'Küchenbon' : reprint.value ? 'Kopie' : 'Beleg')
+
 /** Druckt nur die Vorschau. Es wird nichts gebucht und kein Verkauf geändert. */
 function print(): void {
   printError.value = ''
   if (blocked.value) return
   if (typeof window.print !== 'function') {
     printState.value = 'failed'
-    printError.value = 'Druckfunktion auf diesem Gerät nicht verfügbar. Der Verkauf ist gespeichert. '
+    printError.value = 'Druckfunktion auf diesem Gerät nicht verfügbar. Der Verkauf ist gespeichert und wird nicht erneut gebucht. '
       + 'Drucker und Druckertreiber prüfen und den Beleg später über „Verlauf“ als Kopie nachdrucken.'
     return
   }
@@ -88,7 +94,7 @@ function print(): void {
   } catch {
     printState.value = 'failed'
     printError.value = 'Drucken ist auf diesem Gerät gerade nicht möglich. Der Verkauf ist gespeichert. '
-      + 'Drucker prüfen (eingeschaltet, Papier, Verbindung) und erneut drucken.'
+      + RETRY_HINT
   }
 }
 
@@ -102,8 +108,7 @@ function confirmPrinted(): void {
 function notPrinted(): void {
   if (printState.value !== 'check') return
   printState.value = 'failed'
-  printError.value = 'Kein vollständiger Ausdruck. Der Verkauf ist gespeichert. '
-    + 'Drucker prüfen (eingeschaltet, Papier, Verbindung) und erneut drucken.'
+  printError.value = 'Kein vollständiger Ausdruck. Der Verkauf ist gespeichert. ' + RETRY_HINT
 }
 
 function close(): void {
@@ -333,7 +338,8 @@ onUnmounted(() => {
           <p v-if="printError" class="receipt-error" role="alert">{{ printError }}</p>
           <template v-if="printState === 'check'">
             <p class="receipt-print-check" role="status">
-              Liegt der {{ kitchen ? 'Küchenbon' : 'Beleg' }} vollständig und lesbar im Drucker?
+              Liegt {{ printedName === 'Kopie' ? 'die Kopie' : `der ${printedName}` }} vollständig und lesbar im Drucker?
+              <small>Druckdialog abgebrochen, falscher Drucker oder kein Papier? Dann „Nicht gedruckt“ tippen.</small>
             </p>
             <button type="button" class="receipt-secondary receipt-not-printed" @click="notPrinted">Nicht gedruckt</button>
             <button type="button" class="receipt-primary receipt-printed-button" @click="confirmPrinted">Ausdruck vollständig</button>
@@ -362,6 +368,11 @@ onUnmounted(() => {
   background: #fff1d6;
   color: #784309;
   font-weight: 650;
+}
+.receipt-print-check small {
+  display: block;
+  margin-top: 2px;
+  font-weight: 500;
 }
 </style>
 <style src="./receipt-print.css"></style>

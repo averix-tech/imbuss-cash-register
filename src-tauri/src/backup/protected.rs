@@ -121,7 +121,7 @@ type Hook = Box<dyn FnMut(&'static str)>;
 thread_local! {
     static HOOK: std::cell::RefCell<Option<Hook>> = std::cell::RefCell::new(None);
 }
-#[cfg(test)]
+#[cfg(all(test, unix))]
 pub(super) fn set_hook(hook: Option<Hook>) {
     HOOK.with(|h| *h.borrow_mut() = hook);
 }

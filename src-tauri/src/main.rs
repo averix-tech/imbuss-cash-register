@@ -4,6 +4,7 @@ mod backup;
 mod catalog;
 mod checkout;
 mod csv_export;
+mod devices;
 mod recovery;
 mod store;
 
@@ -408,8 +409,10 @@ fn main() {
                         store::test_card(title == "KARTE-EIN");
                         window.eval("document.title='KARTENWECHSEL-OK'").unwrap();
                     }
-                    if matches!(title.as_str(), "RKSV-VORSCHAU" | "SICHERUNG-VORSCHAU")
-                        && std::env::var_os("RKSV_SCREENSHOT").is_some()
+                    if matches!(
+                        title.as_str(),
+                        "RKSV-VORSCHAU" | "SICHERUNG-VORSCHAU" | "BERICHT-VORSCHAU"
+                    ) && std::env::var_os("RKSV_SCREENSHOT").is_some()
                     {
                         let file = std::env::temp_dir().join(format!(
                             "imbuss-offline-{}-{}.png",
@@ -438,6 +441,11 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            devices::list_printers,
+            devices::get_device_config,
+            devices::save_device_config,
+            devices::test_printer,
+            devices::open_drawer,
             recover_checkout,
             save_demo_sale,
             park_order,

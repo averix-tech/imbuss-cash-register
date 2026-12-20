@@ -835,6 +835,86 @@ fn pair_token(journal: &Connection, schema: &str) -> Result<Option<String>, Stri
         .map_err(|_| PAIR.into())
 }
 
+/// Inhaltliche Rolle einer vorhandenen Kassendatei.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum FileRole {
+    Ledger,
+    Journal,
+    Mixed,
+    /// Nicht eindeutig oder nicht lesbar. Die weiteren Prüfungen entscheiden.
+    Unknown,
+}
+
+/// Tabellen, die ausschließlich das Journal anlegt.
+const JOURNAL_TABLES: [&str; 6] = [
+    "checkout",
+    "reservation",
+    "released",
+    "checkout_anchor",
+    "confirmed_sale",
+    "register_generation",
+];
+
+/// Bestimmt die Rolle ausschließlich lesend: Die Verkaufsdatei hat immer
+/// `sales`, das Journal nie. Journaltabellen kommen nur im Journal vor.
+fn file_role(path: &Path) -> FileRole {
+    // `immutable=1`: weder Sperren noch -wal/-shm anlegen. Ein noch nicht
+    // zurückgeschriebener WAL-Inhalt fehlt dabei höchstens; das ergibt
+    // `Unknown`, aber nie die falsche Rolle.
+    let Some(raw) = path.to_str() else {
+        return FileRole::Unknown;
+    };
+    let mut encoded = raw
+        .replace('%', "%25")
+        .replace('?', "%3f")
+        .replace('#', "%23");
+    if cfg!(windows) {
+        if let Some(local) = encoded.strip_prefix(r"\\?\") {
+            encoded = local.to_owned();
+        }
+        encoded = encoded.replace('\\', "/");
+    }
+    let uri = if encoded.starts_with('/') {
+        format!("file://{encoded}?immutable=1")
+    } else if path.is_absolute() {
+        format!("file:///{encoded}?immutable=1")
+    } else {
+        format!("file:{encoded}?immutable=1")
+    };
+    let Ok(conn) = Connection::open_with_flags(
+        uri,
+        OpenFlags::SQLITE_OPEN_READ_ONLY
+            | OpenFlags::SQLITE_OPEN_URI
+            | OpenFlags::SQLITE_OPEN_NO_MUTEX,
+    ) else {
+        return FileRole::Unknown;
+    };
+    let has = |table: &str| -> Option<bool> {
+        conn.query_row(
+            "SELECT EXISTS(SELECT 1 FROM main.sqlite_master WHERE type='table' AND name=?1)",
+            [table],
+            |r| r.get(0),
+        )
+        .ok()
+    };
+    let Some(sales) = has("sales") else {
+        return FileRole::Unknown;
+    };
+    let mut journal = false;
+    for table in JOURNAL_TABLES {
+        match has(table) {
+            Some(found) => journal |= found,
+            None => return FileRole::Unknown,
+        }
+    }
+    match (sales, journal) {
+        (true, false) => FileRole::Ledger,
+        (false, true) => FileRole::Journal,
+        (true, true) => FileRole::Mixed,
+        _ => FileRole::Unknown,
+    }
+}
+
 fn table_exists(journal: &Connection, table: &str) -> Result<bool, String> {
     journal
         .query_row(
@@ -1073,6 +1153,19 @@ impl Session {
         // Verkaufsdatei erhalten. Das Journal entsteht erst nach dem Ledger.
         if journal_exists && !empty(&journal_path) && (!sales_exists || empty(&sales_path)) {
             return Err(PAIR.into());
+        }
+        // Vertauschte oder doppelte Dateien vor jedem Schreibzugriff erkennen:
+        // Store::open würde sonst ein Journal zur Verkaufsdatei migrieren.
+        for (path, exists, expected) in [
+            (&sales_path, sales_exists, FileRole::Ledger),
+            (&journal_path, journal_exists, FileRole::Journal),
+        ] {
+            if exists && !empty(path) {
+                let role = file_role(path);
+                if role != expected && role != FileRole::Unknown {
+                    return Err(PAIR.into());
+                }
+            }
         }
         // Store::open prüft die Schemaversion vor jedem Schreibzugriff.
         let mut store = Store::open(&sales_path).map_err(|e| match classified(e).as_str() {
@@ -1938,6 +2031,8 @@ mod tests {
 
     #[path = "fiscal_test.rs"]
     mod fiscal_test;
+    #[path = "pair_test.rs"]
+    mod pair_test;
     #[path = "recovery_test.rs"]
     mod recovery_test;
     fn bosna(id: &str) -> SaleRequest {

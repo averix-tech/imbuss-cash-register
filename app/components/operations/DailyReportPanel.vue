@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { CheckCircle2, ChevronLeft, ChevronRight, Download, RefreshCw, TriangleAlert } from '@lucide/vue'
+import { CheckCircle2, ChevronLeft, ChevronRight, Download, ReceiptText, RefreshCw, TriangleAlert } from '@lucide/vue'
 import { computed, onMounted, onUnmounted, ref, watch } from 'vue'
 import { formatEuro } from '../../domain/register'
 import {
@@ -19,9 +19,11 @@ import {
   viennaDate,
 } from './operations'
 import ShiftTable from './ShiftTable.vue'
+import type { ReportReceipt } from './types'
 import type { Operations } from './useOperations'
 
-const props = defineProps<{ ops: Operations }>()
+const props = defineProps<{ ops: Operations, canReadReceipts?: boolean }>()
+const emit = defineEmits<{ copy: [receipt: ReportReceipt] }>()
 
 const { report, reportDate, reportLoading, reportError, busy } = props.ops
 
@@ -128,7 +130,8 @@ function step(days: number): void {
           <strong>Abweichung zwischen Bericht und Journal. CSV-Export gesperrt.</strong>
           <ul>
             <li v-for="check in failedChecks" :key="check.label">
-              {{ check.label }}: erwartet {{ check.count ? check.expectedCents : formatEuro(check.expectedCents) }}, gefunden {{ check.count ? check.actualCents : formatEuro(check.actualCents) }}
+              <template v-if="check.mismatch">{{ check.label }}</template>
+              <template v-else>{{ check.label }}: erwartet {{ check.count ? check.expectedCents : formatEuro(check.expectedCents) }}, gefunden {{ check.count ? check.actualCents : formatEuro(check.actualCents) }}</template>
             </li>
           </ul>
         </div>
@@ -211,6 +214,7 @@ function step(days: number): void {
               <tr>
                 <th scope="col">Beleg</th><th scope="col">Zeit</th><th scope="col">Art</th>
                 <th scope="col" class="num">Betrag</th><th scope="col" class="num">Bar</th><th scope="col" class="num">Karte</th>
+                <th v-if="canReadReceipts" scope="col" class="num">Nachdruck</th>
               </tr>
             </thead>
             <tbody>
@@ -226,6 +230,13 @@ function step(days: number): void {
                   <small v-if="receipt.tipCents"><br>Trinkgeld {{ formatSignedEuro(receipt.tipCents) }}</small>
                 </td>
                 <td class="num">{{ formatEuro(receipt.cardCents) }}</td>
+                <td v-if="canReadReceipts" class="num">
+                  <button type="button" class="report-copy" :disabled="locked || failedChecks.length > 0"
+                    :aria-label="(receipt.isReversal ? 'Stornobeleg ' : 'Beleg ') + receipt.saleId + ' als Kopie öffnen'"
+                    @click="emit('copy', receipt)">
+                    <ReceiptText :size="17" aria-hidden="true" /> Kopie
+                  </button>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -281,3 +292,21 @@ function step(days: number): void {
 </template>
 
 <style scoped src="./operations.css"></style>
+
+<style scoped>
+.receipts-table tbody :is(td, th) { vertical-align: middle; }
+.report-copy {
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  gap: 6px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px solid #c8dafa;
+  background: #f3f7ff;
+  color: #1552b9;
+  font-weight: 750;
+  border-radius: 10px;
+}
+.report-copy:hover:enabled { background: #e4eeff; }
+</style>

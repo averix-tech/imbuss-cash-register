@@ -281,7 +281,7 @@ it('gleicht Bericht und Journal ab und meldet Abweichungen', () => {
   expect(failed).toEqual([
     'Journal (Verkäufe und Stornos) = Umsatz', 'Anzahl Belege im Journal',
     'Stornos · Anzahl', 'Stornos · Journal', 'Stornos · Bar laut Journal',
-    'Stornos · Karte/Bankomat laut Journal', 'SCH-2 · Bargeld laut Journal', 'SCH-2 · Barstorno', 'Bargeldänderung laut Journal',
+    'Stornos · Karte/Bankomat laut Journal', 'S-44 · Journalzeile fehlt', 'SCH-2 · Bargeld laut Journal', 'SCH-2 · Barstorno', 'Bargeldänderung laut Journal',
   ])
 })
 
@@ -414,6 +414,7 @@ it('erkennt falsche USt und ausgeglichene Fehler bei Einlagen und Entnahmen', ()
   report.movements[1]!.amountCents++
   expect(reportChecks(report).filter(check => !check.ok).map(check => check.label)).toEqual([
     '20 % · USt', 'Einlage laut Liste', 'Entnahme laut Liste',
+    'J-16 · Kassenbewegung und Journal stimmen nicht überein', 'J-17 · Kassenbewegung und Journal stimmen nicht überein',
   ])
 })
 
@@ -560,4 +561,73 @@ it('weist Trinkgeld separat von Umsatz und Barverkäufen aus', () => {
   expect(csv).toContain('Bartrinkgeld;;0,50')
   expect(csv).toContain('Summe Umsatz;;;;;13,40;4,50')
   expect(csv).toContain('Bargeldänderung;-25,00')
+})
+
+it('sperrt den Export auch bei vertauschten Referenzen und ausgeglichenen Einzelfehlern', async () => {
+  const cases: Array<(r: DailyReport) => void> = [
+    r => { r.journal[1]!.saleId = 42; r.journal[2]!.saleId = 41 },
+    r => { r.receipts[0]!.cashCents++; r.receipts[0]!.cardCents--; r.receipts[1]!.cashCents--; r.receipts[1]!.cardCents++ },
+    r => { r.movements[0]!.movementId = 4; r.movements[1]!.movementId = 3 },
+    r => { r.journal[6]!.amountCents++ },
+    r => { r.journal[6]!.entryId = r.journal[7]!.entryId },
+    r => { r.receipts[1]!.shiftId = 3 },
+    r => { r.receipts[2]!.createdAt = '2026-12-19T13:00:00.000Z' },
+  ]
+  const storage = reportStorage(busyReport)
+  const wrapper = mount(OperationsDialog, { props: { storage, initialTab: 'report', getReceipt: vi.fn() } })
+  await flushPromises()
+  for (const change of cases) {
+    const report = busyReport()
+    change(report)
+    storage.dailyReport.mockResolvedValueOnce(report)
+    await wrapper.get('.reload-report').trigger('click')
+    await flushPromises()
+    expect(wrapper.get('.check--fail').text()).toContain('CSV-Export gesperrt')
+    expect(wrapper.get('.report-copy').attributes('disabled')).toBeDefined()
+    await wrapper.get('.export-csv').trigger('click')
+  }
+  expect(storage.exportCsv).not.toHaveBeenCalled()
+})
+
+it('öffnet die gespeicherte Stornokopie mit ursprünglichem Kopf und kehrt zum Bericht zurück', async () => {
+  const storage = reportStorage(busyReport)
+  const reversal = {
+    ...busyReport().receipts[3]!,
+    business: { name: 'Teststand West', address: 'Testplatz 1', registerId: 'DEMO-01' },
+    lines: [{ lineId: 'a', productId: 'a', name: 'Grillplatte', unitPriceCents: 2010, quantity: 1, vatRate: 10 as const, extras: [], note: '' }],
+    payments: [
+      { method: 'cash' as const, tenderedCents: -1010, amountCents: -1010, confirmed: true },
+      { method: 'card' as const, tenderedCents: -1000, amountCents: -1000, confirmed: true },
+    ],
+    isReversed: false, reversedBySaleId: null, reversalReason: 'Falsche Bestellung',
+  }
+  const getReceipt = vi.fn(async () => reversal)
+  const wrapper = mount(OperationsDialog, { attachTo: document.body, props: { storage, initialTab: 'report', getReceipt } })
+  await flushPromises()
+  const button = wrapper.get<HTMLButtonElement>('.row-reversal .report-copy')
+  button.element.focus()
+  await button.trigger('click')
+  await flushPromises()
+  expect(getReceipt).toHaveBeenCalledExactlyOnceWith(44)
+  const paper = document.querySelector('.receipt-paper[data-mode="copy"]')!
+  expect(paper.querySelector('.receipt-demo')?.textContent).toContain('KEIN FISKALBELEG')
+  expect(paper.querySelector('.receipt-business')?.textContent).toBe('Teststand West')
+  expect(paper.querySelector('.receipt-copy')?.textContent).toBe('KOPIE')
+  expect(paper.querySelector('.receipt-number')?.textContent).toBe('44')
+  expect(paper.querySelector('.receipt-original-ref')?.textContent).toBe('41')
+  expect(wrapper.get('.ops-backdrop').attributes('aria-hidden')).toBe('true')
+  window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+  await flushPromises()
+  expect(document.querySelector('.receipt-dialog')).toBeNull()
+  expect(document.activeElement).toBe(button.element)
+  expect(wrapper.emitted('close')).toBeUndefined()
+  expect(wrapper.emitted('changed')).toBeUndefined()
+  expect(storage.dailyReport).toHaveBeenCalledTimes(1)
+  expect(storage.cashMovement).not.toHaveBeenCalled()
+
+  getReceipt.mockResolvedValueOnce({ ...reversal, saleId: 45 })
+  await button.trigger('click')
+  await flushPromises()
+  expect(wrapper.get('.ops-error').text()).toContain('Beleg weicht vom Tagesbericht ab')
+  expect(document.querySelector('.receipt-dialog')).toBeNull()
 })

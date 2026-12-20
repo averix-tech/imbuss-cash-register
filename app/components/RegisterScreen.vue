@@ -3,6 +3,9 @@ import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { ChefHat, Store, Clock3, History, LayoutGrid, PauseCircle, ReceiptText, ShieldAlert, StickyNote, Trash2, Wallet } from '@lucide/vue'
 import '@fontsource-variable/dm-sans'
 import { createDefaultCatalog, normalizeCatalog, type Catalog } from '../domain/catalog'
+import SetupGuide, { type SetupTarget } from './setup/SetupGuide.vue'
+import { useSetup } from './setup/progress'
+import DevicesPanel from './devices/DevicesPanel.vue'
 import CatalogManager from './catalog/CatalogManager.vue'
 import {
   addProduct, calculateOrderSummary, createOrderDraft, createParkedOrder, createRequestId,
@@ -33,6 +36,51 @@ const props = defineProps<{
   recoverCheckout?: () => Promise<Checkout | null>
   saveSale: (request: SaleRequest, previousId: string | null) => Promise<SaleResult>
 }>()
+
+const setup = useSetup(props.storage?.devices)
+const deviceBusy = ref(false)
+const drawerAvailable = ref(false)
+const drawerNotice = ref('')
+let returnToGuide = false
+
+function navigateSetup(target: SetupTarget) {
+  setup.mark('seen')
+  returnToGuide = target === 'business' || target === 'catalog' || target === 'devices'
+  opsTab.value = undefined
+  error.value = ''
+  if (target === 'catalog' || target === 'devices') modal.value = target
+  else {
+    opsTab.value = target
+    modal.value = 'operations'
+  }
+  guardTransition()
+}
+
+function openTool(target: 'setup' | 'devices') {
+  opsTab.value = undefined
+  returnToGuide = false
+  modal.value = target
+  guardTransition()
+  void updateFiscal()
+}
+
+// Ein bewusster Impuls nach einer neuen Barbuchung, nie beim Wiederanlauf
+// oder aus dem Belegdruck. Auch bei unklarer Rückmeldung nicht erneut senden.
+async function openDrawer() {
+  const devices = props.storage?.devices
+  if (!devices || !drawerAvailable.value || locked.value || !setup.tested.value || !setup.config.value?.drawerEnabled) return
+  drawerAvailable.value = false
+  busy.value = true
+  drawerNotice.value = 'Lade wird geöffnet …'
+  try {
+    await devices.openDrawer()
+    drawerNotice.value = 'Öffnung der Lade prüfen.'
+  } catch (problem) {
+    drawerNotice.value = 'Bereits gebucht. Lade und Druckwarteschlange prüfen. ' + detail(problem)
+  } finally {
+    busy.value = false
+  }
+}
 
 const clock = new Intl.DateTimeFormat('de-AT', {
   timeZone: 'Europe/Vienna', hour: '2-digit', minute: '2-digit',
@@ -66,6 +114,7 @@ async function updateFiscal(): Promise<void> {
   try {
     const status = await fiscal.status()
     if (token !== fiscalToken) return
+    setup.fiscalReady.value = status.mode === 'production'
     commissioned.value = !!status.startReceipt || status.mode !== 'setup'
     closed.value = status.mode === 'closed'
     fiscalOutage.value = status.outage
@@ -89,6 +138,7 @@ async function updateFiscal(): Promise<void> {
     if (bookingFiscal.value === 'checking') bookingFiscal.value = status.outage ? 'unsigned' : 'signed'
   } catch {
     if (token !== fiscalToken) return
+    setup.fiscalReady.value = false
     fiscalBlocked.value = true
     mode.value = 'RKSV unklar'
     hint.value = 'Kassenstatus unter Schicht → RKSV prüfen'
@@ -154,6 +204,7 @@ async function checkBackup() {
 }
 onMounted(() => {
   timer = setInterval(() => { time.value = clock.format(); currentTime.value = Date.now() }, 1000)
+  void setup.loadDevices()
   void recover()
   backupTimer = setInterval(() => { void checkBackup() }, 300000)
 })
@@ -171,7 +222,7 @@ const sales = ref<SaleHistoryEntry[]>([])
 const phase = ref<'checking' | 'blocked' | 'editing' | 'saving' | 'pending' | 'confirmed'>(
   props.recoverCheckout || props.storage?.getCatalog ? 'checking' : 'editing',
 )
-const modal = ref<'operations' | 'catalog' | 'park' | 'history' | 'options' | 'line' | 'payment' | 'settlement' | null>(null)
+const modal = ref<'setup' | 'devices' | 'operations' | 'catalog' | 'park' | 'history' | 'options' | 'line' | 'payment' | 'settlement' | null>(null)
 const shiftOpen = ref(false)
 const historyQuery = ref<HistorySearch>({ number: '', date: '' })
 const lastReceipt = ref<{ saleId: number, mode: 'original' | 'copy', kitchen: boolean }>()
@@ -242,6 +293,8 @@ function detail(problem: unknown): string {
 function reset() {
   bookingFiscal.value = null
   lastReceipt.value = undefined
+  drawerAvailable.value = false
+  drawerNotice.value = ''
   draft.value = createOrderDraft([])
   parked.value = undefined
   reservation.value = undefined
@@ -266,6 +319,12 @@ function clearOrder() {
 }
 
 function closeDialog() {
+  if (deviceBusy.value) return
+  if (modal.value === 'setup') setup.mark('seen')
+  if (returnToGuide && modal.value) {
+    openTool('setup')
+    return
+  }
   if (modal.value && tapGuard.value !== 'sale') guardTransition()
   modal.value = null
   error.value = ''
@@ -311,6 +370,7 @@ function acceptCatalog(saved: Catalog, expected: Catalog) {
   if (JSON.stringify(saved) !== JSON.stringify(expected)) {
     throw new Error('Sortiment wurde zwischenzeitlich geändert. Gespeicherten Stand geladen. Bitte prüfen.')
   }
+  setup.mark('catalog')
   success.value = 'Sortiment und Kassentasten gespeichert.'
   void checkBackup()
 }
@@ -381,6 +441,8 @@ async function run(action: (store: RegisterStorage) => Promise<void>) {
   busy.value = true
   bookingFiscal.value = null
   lastReceipt.value = undefined
+  drawerAvailable.value = false
+  drawerNotice.value = ''
   success.value = error.value = ''
   try {
     if (!props.storage) throw new Error('Bitte öffnen Sie die Desktop-App für den lokalen Speicher.')
@@ -559,6 +621,8 @@ function reverse(payload: StornoPayload) {
     closeDialog()
     void afterBooking()
     lastReceipt.value = { saleId: result.saleId, mode: 'original', kitchen: false }
+    drawerNotice.value = ''
+    drawerAvailable.value = original.payments.some(p => p.method === 'cash')
     success.value = 'Verkauf Nr. ' + payload.saleId + ' storniert · Gegenbuchung Nr. ' + result.saleId
     if (original.payments.some(p => p.method === 'card')) {
       success.value += ' · Kartenerstattung offen. Bitte im Verlauf bestätigen.'
@@ -587,6 +651,8 @@ function confirmSale(request: SaleRequest, result: SaleResult, recovered: boolea
     success.value += ' Status der Kartenerstattung im Verlauf prüfen.'
   }
   lastReceipt.value = { saleId: result.saleId, mode: recovered ? 'copy' : 'original', kitchen: !reversal }
+  drawerNotice.value = ''
+  drawerAvailable.value = !recovered && request.payments.some(p => p.method === 'cash')
   recoveredSale.value = recovered
   phase.value = recovered ? 'confirmed' : 'editing'
   void afterBooking()
@@ -700,6 +766,9 @@ async function recover() {
       return
     }
     if (!current) {
+      if (token === 1 && setup.showWelcome && !shiftOpen.value && !commissioned.value && !fiscalBlocked.value) {
+        modal.value = 'setup'
+      }
       previousId = null
       active = undefined
       phase.value = 'editing'
@@ -863,6 +932,22 @@ function checkout() {
 <template>
   <div class="register-screen" :inert="!!preview" :aria-busy="busy || phase === 'saving' || phase === 'checking'">
     <div v-if="tapGuard" class="tap-shield" aria-hidden="true" />
+    <div v-if="modal === 'setup'" class="setup-layer" @keydown.esc="closeDialog">
+      <SetupGuide :demo="mode === 'Demomodus'" :completed="setup.completed.value" @navigate="navigateSetup" @dismiss="closeDialog" />
+    </div>
+    <div v-if="modal === 'devices' && storage?.devices" class="setup-layer devices-layer" role="dialog" aria-modal="true"
+      aria-labelledby="devices-title" @keydown.esc="closeDialog">
+      <header>
+        <h2>Geräte</h2>
+        <button type="button" class="options" :disabled="deviceBusy" @click="closeDialog">
+          {{ returnToGuide ? 'Zur Ersteinrichtung' : 'Schließen' }}
+        </button>
+      </header>
+      <div class="device-scroll">
+        <DevicesPanel :storage="storage.devices" @busy="deviceBusy = $event" @saved="setup.config.value = $event"
+          @reset="setup.mark('devices', false)" @tested="setup.mark('devices', JSON.stringify([$event.printer, $event.drawer === 'confirmed']))" />
+      </div>
+    </div>
     <header class="topbar" :inert="!!modal">
       <img src="/stand.svg" width="40" height="40" alt="">
       <h1>Imbuss-bude</h1>
@@ -973,6 +1058,9 @@ function checkout() {
                 <ChefHat :size="18" /> Küchenbon
               </button>
             </div>
+            <button v-if="success && drawerAvailable && setup.tested.value && setup.config.value?.drawerEnabled"
+              type="button" class="options open-drawer" :disabled="locked" @click="openDrawer">Lade öffnen</button>
+            <p v-if="success && drawerNotice" class="notice notice--info" role="status">{{ drawerNotice }}</p>
             <p v-if="error && !modal" class="notice notice--error" role="alert">{{ error }}</p>
             <p v-if="recoveryHelp" class="notice notice--info recovery-help">{{ recoveryHelp }}</p>
             <button v-if="summary.itemCount" class="options" :disabled="locked" @click="error = ''; modal = 'options'">
@@ -1030,7 +1118,8 @@ function checkout() {
     <SettlementDialog v-if="modal === 'settlement' && reservation" :request="reservation" :recovered="recovered"
       :busy="busy || phase === 'saving'" :card-confirmed="cardConfirmed"
       @card="confirmCard" @release="release" @settle="settle" />
-    <OperationsDialog v-if="modal === 'operations' && storage?.operations" :storage="storage.operations" :initial-tab="opsTab ?? (fiscalBlocked ? 'fiscal' : undefined)"
+    <OperationsDialog v-if="modal === 'operations' && storage?.operations" :storage="storage.operations" :get-receipt="storage.getReceipt" :initial-tab="opsTab ?? (fiscalBlocked ? 'fiscal' : undefined)"
+      :has-devices="!!storage.devices" @setup="openTool('setup')" @devices="openTool('devices')" @completed="setup.mark($event)"
       :draft-open="!!draft.lines.length || !!parked" :open-draft="openDraft" @restored="emit('restored')"
       @shift-state="shiftOpen = $event" @changed="checkBackup(); updateFiscal()" @close="opsTab = undefined; closeDialog(); updateFiscal()" />
     <ReceiptDialog v-if="preview" :sale="preview.sale" :business="preview.sale.business" :mode="preview.mode"
@@ -1083,6 +1172,12 @@ body { margin: 0; }
 </style>
 
 <style scoped>
+.setup-layer { position: fixed; inset: 0; z-index: 60; background: #f3f6fa; }
+.devices-layer { display: flex; flex-direction: column; }
+.devices-layer header { display: flex; align-items: center; justify-content: space-between; padding: 10px 20px; background: white; }
+.devices-layer button.options { width: auto; min-height: 52px; margin: 0; }
+.device-scroll { overflow: auto; padding: 16px 20px; }
+.device-scroll > section { max-width: 1080px; margin-inline: auto; }
 .catalog-recovery { position: fixed; inset: 0; z-index: 80; display: grid; place-items: center; background: #12284087; }
 .catalog-recovery section { padding: 24px; max-width: 430px; background: white; border-radius: 16px; }
 .catalog-recovery p { margin-bottom: 16px; }

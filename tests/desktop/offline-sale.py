@@ -18,7 +18,8 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, Gdk
 
 ROOT = Path(__file__).resolve().parents[2]
-BINARY = ROOT / "src-tauri/target/release/imbuss-bude"
+# IMBUSS_BINARY erlaubt einen Release-Build aus einem anderen Zielverzeichnis.
+BINARY = Path(os.environ.get("IMBUSS_BINARY") or ROOT / "src-tauri/target/release/imbuss-bude")
 APP_ID = json.loads((ROOT / "src-tauri/tauri.conf.json").read_text())["identifier"]
 PRODUCTS = {p["productId"]: p for p in json.loads((ROOT / "app/domain/products.json").read_text())}
 FOOD = bytes.fromhex("ffebd4")
@@ -138,8 +139,17 @@ def main_window(proc):
     wid = find_main().splitlines()[0]
     xdo("windowsize", "--sync", wid, 1024, 768)
     xdo("windowfocus", wid)
-    wait_screen(proc, lambda rgb: rgb.count(ACTIVE) + rgb.count(DISABLED) > 10000 or rgb.count(bytes.fromhex("122840")) > 36000,
-                "Hauptfenster nicht bereit")
+    def welcome(rgb):
+        return rgb.count(bytes.fromhex("eef4ff")) > 8500 and rgb.count(WARNING) > 10000
+    def ready(rgb):
+        # Beim Neustart sind die Kacheln ggf. gesperrt. Die Schaltfläche
+        # unten links erscheint erst nach der lokalen Bestandsprüfung.
+        checkout = region(rgb, 70, 680)
+        return checkout.count(ACTIVE) + checkout.count(DISABLED) > 250 or settlement_header(rgb)
+    wait_screen(proc, lambda rgb: ready(rgb) or welcome(rgb), "Hauptfenster nicht bereit")
+    if welcome(quiet(proc)):
+        click(944, 38)
+        wait_screen(proc, lambda rgb: ready(rgb) and not welcome(rgb), "Ersteinrichtung schließt nicht")
 
 
 def click(x, y, repeat=1):
@@ -358,8 +368,16 @@ def cash_payment(proc, home, amount):
 def open_shift(proc, home):
     """Eröffnet über die Oberfläche eine Schicht mit 100 Euro Wechselgeld."""
     tap(186, 680, ready=True)
-    tap(370, 280)
-    tap(750, 280, ready=True)
+    # Der Dialog lädt den Schichtstand nach dem Öffnen. Erst wenn die
+    # Schnellauswahl als aktiver Knopf auf Überfahren reagiert, ist die
+    # Eröffnung bedienbar; vorher würde der Tipp ins Leere gehen und das
+    # Nachladen fälschlich als Wirkung zählen.
+    hover_ready(proc, 370, 283)
+    tap(370, 283)
+    # 100 € übernommen: „Schicht eröffnen“ wird erst mit gültigem Betrag aktiv.
+    wait_screen(proc, lambda rgb: region(rgb, 756, 280).count(ACTIVE) > 200,
+                "Anfangsbestand nicht übernommen")
+    tap(756, 280, ready=True)
     with closing(sqlite3.connect(home / APP_ID / "demo.sqlite3")) as conn:
         expect_rows(proc, conn, "SELECT opening_cents FROM shifts WHERE open_slot = 1", [(10000,)])
         expect_rows(proc, conn, "SELECT kind,amount_cents FROM journal_entries", [("shift_open", 10000)])
@@ -404,6 +422,29 @@ def print_dialog_closed(proc, wid):
                                 capture_output=True, text=True, timeout=5)
         return wid not in result.stdout.split()
     wait_for(proc, gone, "Systemdruckdialog schließt nicht")
+    # Ohne Fenstermanager bleibt der Fokus nach dem GTK-Dialog teils auf
+    # dem Root-Fenster. Escape muss sicher wieder die Kasse erreichen.
+    wid = xdo("search", "--onlyvisible", "--name", "Imbuss-bude.*Demomodus").splitlines()[0]
+    xdo("windowfocus", "--sync", wid)
+
+
+def paper_check(proc):
+    """Wartet, bis der Belegdialog nach dem Systemdruckdialog die Papierfrage
+    zeigt, und liefert die Höhe ihrer Knöpfe. Erst dann gehören „Nicht
+    gedruckt“ und „Ausdruck vollständig“ zum sichtbaren Zustand; vorher
+    könnte ein Tipp den alten Druckknopf treffen und das Umschalten selbst
+    als Wirkung gelten."""
+    wait_screen(proc, lambda rgb: rgb[1024*470*3:].count(WARNING) > 3000, "Papierfrage nach dem Druck fehlt")
+    quiet(proc)
+    return button_y(proc, 743, 490, 748)
+
+
+def answer_paper(proc, x, y):
+    """Beantwortet die Papierfrage und wartet, bis sie verschwunden ist."""
+    # Der Belegdialog wird direkt in body gerendert. Seine Schaltflächen
+    # haben keinen Hover-Effekt. Die sichtbare Papierfrage ist die Freigabe.
+    tap(x, y)
+    wait_screen(proc, lambda rgb: rgb[1024*470*3:].count(WARNING) < 1000, "Papierfrage bleibt nach der Antwort")
 
 
 def print_receipts(proc, home, items, before):
@@ -415,11 +456,11 @@ def print_receipts(proc, home, items, before):
     click(g["X"] + g["WIDTH"] - 146, g["Y"] + g["HEIGHT"] - 30)
     print_dialog_closed(proc, wid)
     # GTK meldet den Druckerfolg nicht an die WebView. Den Abbruch bestätigen.
-    y = button_y(proc, 743, 490, 748)
+    y = paper_check(proc)
     rgb = quiet(proc)
     assert not any(rgb[i:i+3] == PENDING for i in range(0, len(rgb), 3)), "Druckfehler nach Abbruch angezeigt"
     assert not output.exists()
-    tap(520, y)
+    answer_paper(proc, 520, y)
     wait_screen(proc, lambda rgb: rgb.count(PENDING) > 4000, "Hinweis auf fehlenden Ausdruck fehlt")
     key("Escape")
     step("Druck: Küchenbon als PDF ausgeben")
@@ -465,7 +506,7 @@ def print_to_pdf(proc, output):
             return b""
     streams = [inflate(m.group(1)) for m in re.finditer(rb"/FlateDecode.*?stream\r?\n(.*?)endstream", pdf, re.S)]
     assert any(re.search(rb"\bT[Jj]\b", stream) for stream in streams), "PDF enthält keinen Text"
-    tap(743, button_y(proc, 743, 490, 748))
+    answer_paper(proc, 743, paper_check(proc))
     return pdf
 
 
@@ -565,7 +606,7 @@ def catalog_limit():
         home = tmp / f"sortiment-{limit}"
         with launch(home) as proc:
             main_window(proc)
-            tap(554, 32)
+            tap(554, 32, ready=True)
             tap(437, 239)
             original = resource.prlimit(proc.pid, resource.RLIMIT_FSIZE)
             original = resource.prlimit(proc.pid, resource.RLIMIT_FSIZE, (limit, original[1]))
@@ -596,7 +637,7 @@ def catalog_and_archive():
     with launch(home) as proc:
         main_window(proc)
         open_shift(proc, home)
-        tap(554, 32)
+        tap(554, 32, ready=True)
         tap(485, 121)
         enter(proc, 680, 294, "Grillteller")
         enter(proc, 700, 378, "8,90")
