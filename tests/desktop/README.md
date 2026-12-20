@@ -204,7 +204,9 @@ im normalen `cargo test` wegen der benötigten grafischen Sitzung ausgenommen.
 
 Die WebView öffnet die Ersteinrichtung bei 940 × 640, prüft die Linux-Meldung
 des Gerätebefehls, speichert den Belegkopf und durchläuft die synthetische
-Registrierung und Startprüfung. Danach folgt eine vollständige
+Registrierung und Startprüfung. Anschließend öffnet sie die Ersteinrichtung
+im simulierten Produktivbetrieb. Beim Probelauf muss die Warnung sichtbar
+sein und der Zugang zur Schicht fehlen. Danach folgt eine vollständige
 lokale Schicht ohne Netz mit 100 € Anfangsbestand, 20 € Einlage, 7,50 € Entnahme,
 einem signierten Barverkauf,
 einem automatisch erkannten Ausfall nach Entnahme der simulierten Karte,

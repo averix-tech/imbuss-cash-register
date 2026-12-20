@@ -82,6 +82,7 @@ function answer(printed: boolean): void {
 }
 
 function close(): void {
+  if (printState.value === 'check') return
   emit('close')
 }
 
@@ -166,7 +167,7 @@ onUnmounted(() => {
               <h2 id="special-receipt-title">{{ blocked ? label : `${label} Nr. ${receiptText(fiscal.receiptId)}` }}</h2>
             </div>
           </div>
-          <button type="button" class="receipt-icon-button" aria-label="Beleg schließen" @click="close">
+          <button type="button" class="receipt-icon-button" aria-label="Beleg schließen" :disabled="printState === 'check'" @click="close">
             <X :size="22" />
           </button>
         </header>

@@ -64,8 +64,11 @@ Beleg vergessen? **Verlauf** → Belegnummer suchen → **Kopie**.
 | --- | --- |
 | Papier leer | Warteschlange prüfen, Rolle einlegen, fehlenden Bon erneut drucken. Nie neu kassieren. |
 | Lade geht nicht auf | Warteschlange prüfen, Leitung informieren, ggf. Schlüssel nutzen. Verkauf ist gebucht. |
-| „Zahlung abgleichen“ / „Buchungsstatus ungeklärt“ | **Nicht erneut kassieren.** Terminal (letzte Transaktion) und Bargeld prüfen, dann **Verkauf fortsetzen** bzw. **Erneut prüfen**. |
-| Kasse abgestürzt | Neu starten. Angezeigten Verkauf prüfen, dann **Neue Bestellung**. |
+| Absturz oder Zahlung unterbrochen | Nach Absturz neu starten. **Nicht erneut kassieren.** Letzte Terminalzahlung und erhaltenes Bargeld abgleichen. Je nach Anzeige unten fortfahren. |
+| **Zahlung abgleichen** | Bei vollständiger Zahlung Karte nur nach Terminalerfolg bestätigen, dann **Verkauf buchen** bzw. **Bargeld erhalten & buchen**. Nichts erhalten oder alles erstattet? **Zahlung klären** → Häkchen → **Vorgang aufheben**. Bei Unklarheit Leitung holen. |
+| **Buchungsstatus ungeklärt** | Speicherplatz und Desktop-App prüfen → **Erneut prüfen**. Die neue Anzeige abgleichen. |
+| **Verkauf fortsetzen** | Nur bei abgeglichener Zahlung antippen. Die Kasse schließt dieselbe Buchung ab. |
+| Verkauf bereits gebucht | Nummer und Betrag prüfen. Bei fehlendem Beleg **Kopie** drucken, dann **Neue Bestellung**. |
 | „Sicherheitseinrichtung ausgefallen“ (rot) | Leitung holen. Wenn möglich Ersatzkasse. Belege tragen den Ausfallhinweis. |
 | Speicherfehler | **Erneut prüfen**. Bleibt der Fehler: nicht kassieren, Leitung holen. |
 

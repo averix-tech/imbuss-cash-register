@@ -4,7 +4,7 @@
 //! Der Druckertreiber muss das zulassen (Epson APD: Datentyp RAW, siehe
 //! `docs/geraeteabnahme.md`).
 
-use super::{DeviceError, Failure, JobState, PrinterState, Transport};
+use super::{settle_after_failed_cancel, DeviceError, Failure, JobState, PrinterState, Transport};
 use std::{ffi::c_void, ptr};
 use windows_sys::Win32::Foundation::{
     GetLastError, ERROR_INSUFFICIENT_BUFFER, ERROR_INVALID_PARAMETER, ERROR_INVALID_PRINTER_NAME,
@@ -216,10 +216,19 @@ impl Transport for Spooler {
         // SAFETY: Nur einen vollständig geschriebenen Auftrag abschließen.
         if !complete || unsafe { EndDocPrinter(handle.0) } == 0 {
             // SAFETY: Der Auftrag gehört zu diesem offenen Drucker.
-            if unsafe { AbortPrinter(handle.0) } == 0 && self.cancel(printer, job).is_err() {
-                return Err(DeviceError::Stuck(handle.1.clone()));
+            if unsafe { AbortPrinter(handle.0) } != 0 || self.cancel(printer, job).is_ok() {
+                return Err(DeviceError::Discarded(handle.1.clone(), Failure::Fault));
             }
-            return Err(DeviceError::Discarded(handle.1.clone(), Failure::Fault));
+            // Unvollständige Übergabe, die sich nicht löschen ließ: nie als Erfolg
+            // werten, sondern als hängend oder unklar melden.
+            return match settle_after_failed_cancel(
+                self.job(printer, job),
+                Some(Failure::Fault),
+                handle.1.clone(),
+            ) {
+                Err(error) => Err(error),
+                Ok(()) => Err(DeviceError::Unclear(handle.1.clone())),
+            };
         }
         Ok(job)
     }

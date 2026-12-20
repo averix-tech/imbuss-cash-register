@@ -5,6 +5,7 @@ import '@fontsource-variable/dm-sans'
 import { createDefaultCatalog, normalizeCatalog, type Catalog } from '../domain/catalog'
 import SetupGuide, { type SetupTarget } from './setup/SetupGuide.vue'
 import { useSetup } from './setup/progress'
+import { deviceErrorText, DEVICE_TIMEOUT_TEXT, DEVICE_TIMEOUTS, isQueueUnclear, withTimeout } from './devices/types'
 import DevicesPanel from './devices/DevicesPanel.vue'
 import CatalogManager from './catalog/CatalogManager.vue'
 import {
@@ -39,11 +40,24 @@ const props = defineProps<{
 
 const setup = useSetup(props.storage?.devices)
 const deviceBusy = ref(false)
+const devicePending = ref(false)
+const warnOnClose = ref(false)
+const demoConfirmed = ref(false)
+function closeDevices() {
+  if (deviceBusy.value) return
+  if (devicePending.value && !warnOnClose.value) {
+    warnOnClose.value = true
+    return
+  }
+  devicePending.value = warnOnClose.value = false
+  closeDialog()
+}
 const drawerAvailable = ref(false)
 const drawerNotice = ref('')
 let returnToGuide = false
 
 function navigateSetup(target: SetupTarget) {
+  if (target === 'shift' && !demoConfirmed.value) return
   setup.mark('seen')
   returnToGuide = target === 'business' || target === 'catalog' || target === 'devices'
   opsTab.value = undefined
@@ -73,10 +87,18 @@ async function openDrawer() {
   busy.value = true
   drawerNotice.value = 'Lade wird geöffnet …'
   try {
-    await devices.openDrawer()
+    await withTimeout(devices.openDrawer(), DEVICE_TIMEOUTS.drawer, DEVICE_TIMEOUT_TEXT.drawer)
     drawerNotice.value = 'Öffnung der Lade prüfen.'
   } catch (problem) {
-    drawerNotice.value = 'Bereits gebucht. Lade und Druckwarteschlange prüfen. ' + detail(problem)
+    drawerNotice.value = 'Bereits gebucht. ' + deviceErrorText(problem)
+    if (isQueueUnclear(problem)) {
+      setup.confirmed.value = false
+      setup.mark('queue', 'drawer')
+      drawerNotice.value += ' Lade beaufsichtigen. Unter Schicht → Geräte die Warteschlange prüfen.'
+      void devices.setDeviceTested(setup.config.value, false).catch(() => {
+        drawerNotice.value += ' Gerätetest konnte nicht zurückgesetzt werden.'
+      })
+    }
   } finally {
     busy.value = false
   }
@@ -110,10 +132,12 @@ let fiscalToken = 0
 async function updateFiscal(): Promise<void> {
   const fiscal = props.storage?.operations?.fiscal
   if (!fiscal) return
+  demoConfirmed.value = false
   const token = ++fiscalToken
   try {
     const status = await fiscal.status()
     if (token !== fiscalToken) return
+    demoConfirmed.value = status.mode === 'setup' && !status.startReceipt && !status.outage
     setup.fiscalReady.value = status.mode === 'production'
     commissioned.value = !!status.startReceipt || status.mode !== 'setup'
     closed.value = status.mode === 'closed'
@@ -138,6 +162,7 @@ async function updateFiscal(): Promise<void> {
     if (bookingFiscal.value === 'checking') bookingFiscal.value = status.outage ? 'unsigned' : 'signed'
   } catch {
     if (token !== fiscalToken) return
+    demoConfirmed.value = false
     setup.fiscalReady.value = false
     fiscalBlocked.value = true
     mode.value = 'RKSV unklar'
@@ -261,6 +286,14 @@ function guardTransition(kind: 'dialog' | 'sale' = 'dialog') {
  * Taste (Autorepeat) wird die Aktivierung deshalb verworfen.
  */
 function keyGuard(event: KeyboardEvent) {
+  // Nach einem Timeout kann der Fokus vom deaktivierten Knopf auf body
+  // wechseln. Auch dann muss Escape die Geräteansicht erreichen.
+  if (event.key === 'Escape' && event.type === 'keydown' && modal.value === 'devices') {
+    event.preventDefault()
+    event.stopPropagation()
+    if (!event.repeat) closeDevices()
+    return
+  }
   if (event.key !== 'Enter' && event.key !== ' ') return
   if (!tapGuard.value && !(event.type === 'keydown' && event.repeat)) return
   event.preventDefault()
@@ -933,19 +966,21 @@ function checkout() {
   <div class="register-screen" :inert="!!preview" :aria-busy="busy || phase === 'saving' || phase === 'checking'">
     <div v-if="tapGuard" class="tap-shield" aria-hidden="true" />
     <div v-if="modal === 'setup'" class="setup-layer" @keydown.esc="closeDialog">
-      <SetupGuide :demo="mode === 'Demomodus'" :completed="setup.completed.value" @navigate="navigateSetup" @dismiss="closeDialog" />
+      <SetupGuide :demo="demoConfirmed" :completed="setup.completed.value" @navigate="navigateSetup" @dismiss="closeDialog" />
     </div>
     <div v-if="modal === 'devices' && storage?.devices" class="setup-layer devices-layer" role="dialog" aria-modal="true"
-      aria-labelledby="devices-title" @keydown.esc="closeDialog">
+      aria-labelledby="devices-title">
       <header>
         <h2>Geräte</h2>
-        <button type="button" class="options" :disabled="deviceBusy" @click="closeDialog">
-          {{ returnToGuide ? 'Zur Ersteinrichtung' : 'Schließen' }}
+        <p v-if="warnOnClose" role="alert">Gerätetest nicht abgeschlossen. Die Lade bleibt im Verkauf gesperrt.</p>
+        <button type="button" class="options" :disabled="deviceBusy" @click="closeDevices">
+          {{ warnOnClose ? 'Trotzdem schließen' : returnToGuide ? 'Zur Ersteinrichtung' : 'Schließen' }}
         </button>
       </header>
       <div class="device-scroll">
-        <DevicesPanel :storage="storage.devices" @busy="deviceBusy = $event" @saved="setup.config.value = $event"
-          @reset="setup.mark('devices', false)" @tested="setup.mark('devices', JSON.stringify([$event.printer, $event.drawer === 'confirmed']))" />
+        <DevicesPanel :storage="storage.devices" :blocked-job="setup.queue.value" @queue="setup.mark('queue', $event)"
+          @busy="deviceBusy = $event; warnOnClose = false" @saved="setup.selectDevice" @pending="devicePending = $event; warnOnClose = false"
+          @reset="setup.confirmed.value = false" @tested="setup.confirmed.value = true" />
       </div>
     </div>
     <header class="topbar" :inert="!!modal">
@@ -1060,6 +1095,9 @@ function checkout() {
             </div>
             <button v-if="success && drawerAvailable && setup.tested.value && setup.config.value?.drawerEnabled"
               type="button" class="options open-drawer" :disabled="locked" @click="openDrawer">Lade öffnen</button>
+            <p v-if="success && drawerAvailable && setup.config.value?.drawerEnabled && !setup.tested.value" class="notice notice--warning">
+              Lade gesperrt. Unter Schicht → Geräte {{ setup.queue.value ? 'Warteschlange und Gerät prüfen.' : 'Testbon und Lade bestätigen.' }}
+            </p>
             <p v-if="success && drawerNotice" class="notice notice--info" role="status">{{ drawerNotice }}</p>
             <p v-if="error && !modal" class="notice notice--error" role="alert">{{ error }}</p>
             <p v-if="recoveryHelp" class="notice notice--info recovery-help">{{ recoveryHelp }}</p>
@@ -1175,6 +1213,7 @@ body { margin: 0; }
 .setup-layer { position: fixed; inset: 0; z-index: 60; background: #f3f6fa; }
 .devices-layer { display: flex; flex-direction: column; }
 .devices-layer header { display: flex; align-items: center; justify-content: space-between; padding: 10px 20px; background: white; }
+.devices-layer header p { color: #942627; font-weight: 650; max-width: 46%; }
 .devices-layer button.options { width: auto; min-height: 52px; margin: 0; }
 .device-scroll { overflow: auto; padding: 16px 20px; }
 .device-scroll > section { max-width: 1080px; margin-inline: auto; }

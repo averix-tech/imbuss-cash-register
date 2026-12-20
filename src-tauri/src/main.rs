@@ -443,6 +443,8 @@ fn main() {
         .invoke_handler(tauri::generate_handler![
             devices::list_printers,
             devices::get_device_config,
+            devices::get_device_tested,
+            devices::set_device_tested,
             devices::save_device_config,
             devices::test_printer,
             devices::open_drawer,

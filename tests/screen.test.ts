@@ -1,6 +1,7 @@
 // @vitest-environment jsdom
 import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
+import { DEVICE_TIMEOUTS, type DeviceConfig } from '../app/components/devices/types'
 import RegisterScreen from '../app/components/RegisterScreen.vue'
 import { createDefaultCatalog, type Catalog } from '../app/domain/catalog'
 import { createSaleRequest, createSaleResult, type SaleRequest, type SaleResult, type ParkedOrder } from '../app/domain/register'
@@ -1208,18 +1209,29 @@ it('hält „Erneut prüfen“ und „Neue Bestellung“ außerhalb der scrollba
   expect(saveSale).toHaveBeenCalledTimes(1)
 })
 
-function terminal() {
+function terminal(verified = false) {
+  const memory = fiscalStorage()
+  memory.status.mode = 'setup'
+  const journal = ledger()
+  let catalog = createDefaultCatalog()
+  const products = {
+    getCatalog: vi.fn(async () => catalog),
+    saveCatalog: vi.fn(async (next: Catalog) => (catalog = { ...next, revision: next.revision + 1 })),
+  }
   const values = new Map<string, string>()
   vi.stubGlobal('localStorage', {
     getItem: (key: string) => values.get(key) ?? null,
     setItem: (key: string, value: string) => values.set(key, value),
   })
   const devices = {
+    getDeviceTested: vi.fn(async () => verified),
+    setDeviceTested: vi.fn(async (_config: DeviceConfig, tested: boolean) => { verified = tested }),
     getDeviceConfig: vi.fn(async () => ({ printer: 'Testdrucker', drawerEnabled: true })),
     saveDeviceConfig: vi.fn(), listPrinters: vi.fn(async () => ['Testdrucker']),
     testPrinter: vi.fn(), openDrawer: vi.fn(),
   }
   const operations = {
+    fiscal: memory.fiscal,
     business: vi.fn(async () => ({ name: 'Teststand', address: 'Wien', registerId: 'DEMO' })),
     saveBusiness: vi.fn(), getShift: vi.fn(), listShifts: vi.fn(async () => []),
     cashMovement: vi.fn(), openShift: vi.fn(), closeShift: vi.fn(), dailyReport: vi.fn(), exportCsv: vi.fn(),
@@ -1227,9 +1239,9 @@ function terminal() {
   const saveSale = vi.fn(async (request: SaleRequest) => createSaleResult(request, 1))
   const recoverCheckout = vi.fn().mockResolvedValue(null)
   const start = () => mount(RegisterScreen, {
-    props: { storage: { ...ledger(), devices, operations }, saveSale, recoverCheckout },
+    props: { storage: { ...journal, ...products, devices, operations }, saveSale, recoverCheckout },
   })
-  return { devices, operations, start, saveSale, recoverCheckout }
+  return { devices, operations, start, saveSale, recoverCheckout, values, journal, products, memory }
 }
 
 afterEach(() => vi.unstubAllGlobals())
@@ -1259,7 +1271,7 @@ it('führt vom ersten Start zum geladenen Belegkopf und merkt den Fortschritt im
 })
 
 it('erlaubt nach bestätigtem Gerätetest einen bewussten Ladenimpuls pro neuer Barbuchung', async () => {
-  const { devices, start, operations, saveSale, recoverCheckout } = terminal()
+  const { devices, start, operations, saveSale, recoverCheckout, values } = terminal()
   const first = start()
   await flushPromises()
   await first.get('[data-step=devices]').trigger('click')
@@ -1271,11 +1283,14 @@ it('erlaubt nach bestätigtem Gerätetest einen bewussten Ladenimpuls pro neuer 
   await first.get('.dv-test-drawer').trigger('click')
   await flushPromises()
   await first.get('.dv-drawer-yes').trigger('click')
+  await flushPromises()
+  expect(devices.setDeviceTested).toHaveBeenCalledWith({ printer: 'Testdrucker', drawerEnabled: true }, true)
   await first.get('.devices-layer header button').trigger('click')
   expect(first.get('[data-step=devices]').text()).toContain('Erledigt')
   first.unmount()
-  expect(devices.openDrawer).toHaveBeenCalledOnce()
+  expect(devices.openDrawer).toHaveBeenCalledExactlyOnceWith(true)
   expect(saveSale).not.toHaveBeenCalled()
+  values.clear() // gelöschter WebView-Cache
   operations.getShift.mockResolvedValue({ shiftId: 1 })
   const screen = start()
   await flushPromises()
@@ -1306,4 +1321,173 @@ it('zeigt eine reservierte Zahlung vor der Ersteinrichtung', async () => {
   await flushPromises()
   expect(screen.find('.setup-guide').exists()).toBe(false)
   expect(screen.find('.settlement').exists()).toBe(true)
+})
+
+it.each(['card', 'split'])('öffnet die Lade nach %s nur bei gebuchtem Baranteil', async method => {
+  const { start, operations, devices, saveSale } = terminal(true)
+  operations.getShift.mockResolvedValue({ shiftId: 1 })
+  const screen = start()
+  await flushPromises()
+  await screen.get('.product-button').trigger('click')
+  await screen.get('.checkout-button').trigger('click')
+  await screen.get(`[data-mode="${method}"]`).trigger('click')
+  if (method === 'split') {
+    await screen.get('#payment-card-amount').setValue('1,50')
+    await screen.get('#payment-cash-given').setValue('3')
+  }
+  await screen.get('.confirm-button').trigger('click')
+  await flushPromises()
+  await screen.get('#payment-card-confirmed').setValue(true)
+  await flushPromises()
+  expect(screen.find('.open-drawer').exists()).toBe(false)
+  await screen.get('.settle').trigger('click')
+  await flushPromises()
+  expect(devices.openDrawer).not.toHaveBeenCalled()
+  expect(screen.find('.open-drawer').exists()).toBe(method === 'split')
+  if (method === 'split') {
+    await screen.get('.open-drawer').trigger('click')
+    await flushPromises()
+    expect(devices.openDrawer).toHaveBeenCalledOnce()
+  }
+  expect(saveSale).toHaveBeenCalledOnce()
+})
+
+it('erlaubt nach einem Storno mit Baranteil genau einen Impuls ohne erneute Buchung', async () => {
+  const { start, operations, devices, journal, saveSale } = terminal(true)
+  operations.getShift.mockResolvedValue({ shiftId: 1 })
+  const sale = {
+    ...bosna, ...createSaleResult(bosna, 1), createdAt: '2026-12-19T10:00:00Z',
+    isReversed: false, reversedBySaleId: null, isReversal: false, reversalReason: null,
+  }
+  journal.listSales.mockResolvedValue({ sales: [sale], hasMore: false })
+  journal.reverse.mockImplementation(async requestId => ({ requestId, saleId: 2, totalCents: -490, changeCents: 0 }))
+  const screen = start()
+  await flushPromises()
+  await screen.get('.history').trigger('click')
+  await flushPromises()
+  await screen.get('.storno-button').trigger('click')
+  await screen.get('#storno-reason').setValue('Falsch erfasst')
+  await screen.get('.confirm-storno').trigger('click')
+  await flushPromises()
+  expect(devices.openDrawer).not.toHaveBeenCalled()
+  await screen.get('.open-drawer').trigger('click')
+  await flushPromises()
+  expect(screen.find('.open-drawer').exists()).toBe(false)
+  expect(devices.openDrawer).toHaveBeenCalledOnce()
+  expect(journal.reverse).toHaveBeenCalledOnce()
+  expect(saveSale).not.toHaveBeenCalled()
+})
+
+it('gibt die Kasse bei hängender Lade frei und behält die Sperre beim erneuten Öffnen der Geräte', async () => {
+  vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+  try {
+    const { start, operations, devices, saveSale } = terminal(true)
+    operations.getShift.mockResolvedValue(await shiftStorage().operations.openShift('test', 10000))
+    devices.openDrawer.mockReturnValue(new Promise(() => {}))
+    const screen = start()
+    await flushPromises()
+    await screen.get('.product-button').trigger('click')
+    await cash(screen)
+    await flushPromises()
+    await screen.get('.open-drawer').trigger('click')
+    await vi.advanceTimersByTimeAsync(DEVICE_TIMEOUTS.drawer)
+    expect(screen.text()).toContain('Lade beaufsichtigen')
+    expect(screen.get('.operations').attributes('disabled')).toBeUndefined()
+    expect(screen.find('.open-drawer').exists()).toBe(false)
+    for (let i = 0; i < 2; i++) {
+      await screen.get('.operations').trigger('click')
+      await flushPromises()
+      await screen.get('.open-devices').trigger('click')
+      await flushPromises()
+      expect(screen.get('.dv-test-print').attributes('disabled')).toBeDefined()
+      if (i === 0) {
+        window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+        await flushPromises()
+        expect(screen.get('.devices-layer header [role=alert]').text()).toContain('nicht abgeschlossen')
+        await screen.get('.devices-layer header button').trigger('click')
+        expect(screen.find('.devices-layer').exists()).toBe(false)
+      }
+    }
+    await screen.get('.dv-queue-ok').trigger('click')
+    expect(screen.get('.dv-test-print').attributes('disabled')).toBeUndefined()
+    await vi.advanceTimersByTimeAsync(60000)
+    expect(devices.openDrawer).toHaveBeenCalledOnce()
+    expect(saveSale).toHaveBeenCalledOnce()
+  } finally { vi.useRealTimers() }
+})
+
+it('verhindert Übungsbuchungen bei produktiver Kasse ohne lokalen Fortschritt', async () => {
+  const { start, memory } = terminal()
+  memory.status.mode = 'production'
+  const screen = start()
+  await flushPromises()
+  await screen.get('.operations').trigger('click')
+  await flushPromises()
+  await screen.get('.open-guide').trigger('click')
+  await flushPromises()
+  await screen.get('[data-step=shift]').trigger('click')
+  expect(screen.get('.sg-note--live').text()).toContain('echter Umsatz')
+  expect(screen.find('.sg-go').exists()).toBe(false)
+})
+
+it('merkt gespeichertes Sortiment und eine abgeschlossene Demoschicht mit Barverkauf', async () => {
+  const { start, operations, products } = terminal()
+  const screen = start()
+  await flushPromises()
+  await screen.get('[data-step=catalog]').trigger('click')
+  await screen.get('.sg-go').trigger('click')
+  await screen.get('#cm-name').setValue('Käsekrainer vom Grill')
+  await screen.get('.save-button').trigger('click')
+  await flushPromises()
+  expect(products.saveCatalog).toHaveBeenCalledOnce()
+  expect(screen.get('[data-step=catalog]').text()).toContain('Erledigt')
+  const opened = await shiftStorage().operations.openShift('test', 10000)
+  opened.totals.cashSalesCents = 450
+  opened.totals.expectedCents = 10450
+  operations.getShift.mockResolvedValue(opened)
+  operations.closeShift.mockResolvedValue({ ...opened, status: 'closed', countedCents: 10450,
+    expectedCents: 10450, differenceCents: 0, closedAt: '2026-12-19T14:00:00Z' })
+  await screen.get('[data-step=shift]').trigger('click')
+  await screen.get('.sg-go').trigger('click')
+  await flushPromises()
+  await screen.get('.start-close').trigger('click')
+  await screen.get('.counted-input').setValue('104,50')
+  await screen.get('.confirm-check input').setValue(true)
+  await screen.get('.close-form').trigger('submit')
+  await flushPromises()
+  expect(operations.closeShift).toHaveBeenCalledOnce()
+  await screen.get('.open-guide').trigger('click')
+  await flushPromises()
+  expect(screen.get('[data-step=shift]').text()).toContain('Erledigt')
+  expect(screen.get('.sg-progress-text').text()).toContain('2 von 5')
+})
+
+it('übernimmt bei gelöschtem Geräteprüfstand keine alte Freigabe aus dem WebView-Profil', async () => {
+  const { start, values, operations, devices } = terminal(false)
+  values.set('imbuss.setup.v1', JSON.stringify({ seen: true, devices: JSON.stringify(['Testdrucker', true]) }))
+  operations.getShift.mockResolvedValue({ shiftId: 1 })
+  const screen = start()
+  await flushPromises()
+  await screen.get('.product-button').trigger('click')
+  await cash(screen)
+  await flushPromises()
+  expect(screen.find('.open-drawer').exists()).toBe(false)
+  expect(screen.text()).toContain('Testbon und Lade bestätigen')
+  expect(devices.openDrawer).not.toHaveBeenCalled()
+})
+
+it('widerruft den gespeicherten Test bei fehlendem Drucker auch im Einrichtungsfortschritt', async () => {
+  const { start, devices } = terminal(true)
+  const screen = start()
+  await flushPromises()
+  expect(screen.get('[data-step=devices]').text()).toContain('Erledigt')
+  devices.listPrinters.mockResolvedValue([])
+  await screen.get('[data-step=devices]').trigger('click')
+  await screen.get('.sg-go').trigger('click')
+  await flushPromises()
+  expect(devices.setDeviceTested).toHaveBeenCalledWith({ printer: 'Testdrucker', drawerEnabled: true }, false)
+  expect(screen.get('.dv-test-print').attributes('disabled')).toBeDefined()
+  await screen.get('.devices-layer header button').trigger('click')
+  await screen.get('.devices-layer header button').trigger('click')
+  expect(screen.get('[data-step=devices]').text()).not.toContain('Erledigt')
 })

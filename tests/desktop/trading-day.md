@@ -93,9 +93,15 @@ Ergänzend zu den Regeln in `README.md`:
   und die geleerte Bestellung gelten als Erfolg. Der Knopf
   „Wiederaufnehmen“ wird über seine Farbe gesucht, die Wiederaufnahme über
   die sichtbaren Positionen bestätigt.
+- Vor dem Storno muss die Filteranzeige unter der Belegnummer erscheinen.
+  Erst wenn dieselbe Taste in zwei Messungen sichtbar ist, wird sie angetippt.
+  Nach dem Terminalabgleich wartet der Test auf die grüne Bestätigung im Verlauf
+  und auf dessen Schließen, bevor er den Kassensturz öffnet.
 - Passwortfelder lassen sich nicht über die Zwischenablage zurücklesen.
-  Als Nachweis gilt der erst bei zwei gleichen gültigen Passwörtern aktive
-  Knopf „Sicherung erstellen“ und danach die erfolgreiche Prüfung.
+  Vor „Sicherung erstellen“ prüft der Test, dass keine rote Feldmeldung
+  sichtbar ist und die gesamte Taste in zwei ruhigen Messungen gleich liegt.
+  Erst wenn die Trefferfläche beim Überfahren reagiert, tippt er einmal.
+  Die anschließende Sicherungsprüfung bestätigt die Eingabe.
 
 ## Laufzeiten
 

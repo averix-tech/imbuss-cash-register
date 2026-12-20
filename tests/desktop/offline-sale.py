@@ -332,8 +332,18 @@ def reserve(proc, home, method, amount):
 
 
 def confirm_card(proc, home, y):
-    # Vor dem Kartenhäkchen muss „Zahlung klären“ auf Berührung reagieren.
-    hover_ready(proc, 340, 590 if y < 400 else 530)
+    # Das Journal wird vor dem Dialogwechsel geschrieben. Die weiße Fläche
+    # von „Zahlung klären“ muss beim Überfahren tatsächlich dunkler werden.
+    # Änderungen der Schrift oder des Fokus während der Tippsperre genügen nicht.
+    settlement_ready(proc)
+    row = 590 if y < 400 else 530
+    def resolve_ready():
+        xdo("mousemove", 200, 15)
+        away = region(quiet(proc), 340, row)
+        xdo("mousemove", 340, row)
+        over = region(quiet(proc), 340, row)
+        return away.count(b"\xff\xff\xff") > 150 and over.count(b"\xff\xff\xff") < 5
+    wait_for(proc, resolve_ready, "Kartenzahlung noch nicht bedienbar")
     tap(294, y)
     with closing(sqlite3.connect(home / APP_ID / "checkout.sqlite3")) as journal:
         expect_rows(proc, journal, "SELECT card_confirmed FROM reservation", [(1,)])
@@ -463,6 +473,8 @@ def print_receipts(proc, home, items, before):
     answer_paper(proc, 520, y)
     wait_screen(proc, lambda rgb: rgb.count(PENDING) > 4000, "Hinweis auf fehlenden Ausdruck fehlt")
     key("Escape")
+    wait_screen(proc, lambda rgb: rgb.count(SUCCESS) > 3000 and rgb.count(ACTIVE) < 1000,
+                "Druckfehler noch offen")
     step("Druck: Küchenbon als PDF ausgeben")
     tap(252, 567, ready=True)
     pdf = print_to_pdf(proc, output)
@@ -536,6 +548,10 @@ def double_tap():
             tap(x, 567, ready=True)
             button_y(proc, 743, 490, 748)
             key("Escape")
+            # Ein noch ausblendender Dialog enthält ebenfalls die blaue
+            # Drucktaste. Erst die Verkaufsmeldung gibt den nächsten Tipp frei.
+            wait_screen(proc, lambda rgb: rgb.count(SUCCESS) > 3000 and rgb.count(ACTIVE) < 1000,
+                        "Belegvorschau nicht geschlossen")
         assert snapshot(home, items) == before
         print_receipts(proc, home, items, before)
     step("Doppeltipp: Neustart")
@@ -575,7 +591,11 @@ def dialog_transitions():
         main_window(proc)
         open_shift(proc, tmp / "dialoge")
         xdo("windowsize", "--sync", xdo("getwindowfocus"), 940, 640)
-        tap(440, 149)
+        # Fenstergröße allein bestätigt noch kein neu gerendertes Raster.
+        wait_screen(proc, lambda rgb: region(rgb, 960, 400).count(b"\x00\x00\x00") > 600,
+                    "Kleines Raster noch nicht sichtbar")
+        tap(440, 149, ready=True)
+        wait_screen(proc, lambda rgb: rgb[:1024*300*3].count(PLUS) > 1400, "Erste Position fehlt")
         def basket():
             # Der komplette Bestellbereich einschließlich Menge, Position und Summe.
             rgb = quiet(proc)
@@ -590,7 +610,9 @@ def dialog_transitions():
             xdo("mousemove", 200, 15)
             assert basket() == expected, "Menge oder Betrag hat sich beim Schließen geändert"
 
-        tap(277, 209)
+        tap(277, 209, ready=True)
+        wait_screen(proc, lambda rgb: region(rgb, 655, 578).count(ACTIVE) > 300,
+                    "Übernehmen im Positionsdialog nicht sichtbar")
         double_close(655, 592)
         tap(484, 28)
         tap(364, 285)

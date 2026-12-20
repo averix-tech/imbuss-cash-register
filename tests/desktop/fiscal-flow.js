@@ -222,6 +222,15 @@ window.addEventListener('load', async () => {
     await tap('.result-ok')
     await fill('.checked-by', 'Test')
     await tap('.record-verification')
+    await get('.fiscal-badge', el => el.textContent.includes('Produktivbetrieb'))
+    await tap('.open-guide')
+    await tap('[data-step=shift]')
+    await get('.sg-note--live')
+    if (document.querySelector('.sg-go')) throw new Error('Probelauf im Echtbetrieb möglich')
+    await wait(400)
+    document.title = 'RKSV-VORSCHAU'
+    await wait(500)
+    await tap('.sg-later')
     await shift()
     // Ein abgelehnter Abschluss muss auch nach dem Scrollen im Blick bleiben.
     const month = new Intl.DateTimeFormat('en', { timeZone: 'Europe/Vienna', month: 'numeric' }).format(new Date())

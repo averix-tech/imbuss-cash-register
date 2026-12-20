@@ -7,7 +7,8 @@ enableAutoUnmount(afterEach)
 
 const ALL = ['business', 'catalog', 'devices', 'shift', 'fiscal']
 
-function guide(completed: string[] = [], demo = false) {
+/** Neue Kassen starten im Demomodus; Echtbetrieb wird ausdrücklich gesetzt. */
+function guide(completed: string[] = [], demo = true) {
   return mount(SetupGuide, { props: { completed, demo } })
 }
 
@@ -127,6 +128,49 @@ describe('SetupGuide', () => {
     expect(live.find('.sg-banner--demo').exists()).toBe(false)
     await live.get('[data-step=fiscal]').trigger('click')
     expect(live.get('.sg-note').text()).toContain('Prüfung des Startbelegs')
+  })
+
+  it('führt eine produktive Kasse ohne lokalen Fortschritt nie zum Probelauf', async () => {
+    const view = guide([], false)
+    expect(view.text()).toContain('0 von 4 Schritten erledigt')
+    expect(view.text()).toContain('In vier Schritten')
+    expect(view.get('.sg-banner--live').text()).toContain('echter Umsatz')
+    expect(view.get('[data-step=shift]').text()).toBe('4ProbelaufNur Demokasse')
+
+    await view.get('[data-step=shift]').trigger('click')
+    const note = view.get('.sg-note--live').text()
+    expect(note).toContain('Kein Probelauf auf dieser Kasse')
+    expect(note).toContain('echter Umsatz gebucht')
+    expect(view.find('.sg-tasks').exists()).toBe(false)
+    expect(view.text()).not.toContain('Bar, mit Karte und geteilt kassieren')
+    expect(view.text()).not.toContain('Ablauf durchspielen')
+    expect(view.text()).not.toContain('Schicht öffnen')
+    expect(view.find('.sg-go').exists()).toBe(false)
+
+    for (const button of view.findAll('button')) await button.trigger('click')
+    const targets = (view.emitted('navigate') ?? []).map(([target]) => target)
+    expect(targets).not.toContain('shift')
+  })
+
+  it('überspringt den Probelauf im Echtbetrieb beim nächsten Schritt und in der Vollständigkeit', async () => {
+    const view = guide(['business', 'catalog', 'devices'], false)
+    expect(view.get('[aria-current=step]').attributes('data-step')).toBe('fiscal')
+    await view.setProps({ completed: ['business', 'catalog', 'devices', 'fiscal'] })
+    expect(view.text()).toContain('4 von 4 Schritten erledigt')
+    expect(view.get('.sg-banner--lock').text()).toContain('Checkliste erledigt')
+    // Ein früher abgehakter Probelauf zählt im Echtbetrieb nicht mit.
+    await view.setProps({ completed: ['shift'] })
+    expect(view.text()).toContain('0 von 4 Schritten erledigt')
+  })
+
+  it('bietet den Probelauf wieder an, wenn die Kasse im Demomodus ist', async () => {
+    const view = guide([], false)
+    await view.get('[data-step=shift]').trigger('click')
+    expect(view.find('.sg-go').exists()).toBe(false)
+    await view.setProps({ demo: true })
+    expect(view.get('.sg-go').text()).toBe('Schicht öffnen')
+    await view.get('.sg-go').trigger('click')
+    expect(view.emitted('navigate')).toEqual([['shift']])
   })
 
   it('nutzt nur echte Schaltflächen mit Beschriftung', () => {

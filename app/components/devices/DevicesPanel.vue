@@ -2,6 +2,7 @@
 import {
   CircleCheck,
   Info,
+  ListX,
   LoaderCircle,
   Printer,
   RefreshCw,
@@ -11,13 +12,30 @@ import {
 } from '@lucide/vue'
 import { computed, onMounted, reactive, ref, watch } from 'vue'
 import { trimVisibleText } from '../../domain/visibleText'
-import type { DeviceConfig, DeviceStorage, DeviceTestResult } from './types'
+import {
+  DEVICE_TIMEOUT_TEXT,
+  DEVICE_TIMEOUTS,
+  deviceErrorText,
+  isQueueUnclear,
+  withTimeout,
+  type DeviceConfig,
+  type DeviceStorage,
+  type DeviceTestResult,
+} from './types'
 
-const props = defineProps<{ storage: DeviceStorage }>()
-const emit = defineEmits<{ tested: [result: DeviceTestResult], busy: [active: boolean], saved: [config: DeviceConfig], reset: [] }>()
+const props = defineProps<{ storage: DeviceStorage, blockedJob?: '' | 'print' | 'drawer' }>()
+const emit = defineEmits<{
+  tested: [result: DeviceTestResult]
+  busy: [active: boolean]
+  saved: [config: DeviceConfig, tested: boolean]
+  queue: [job: '' | 'print' | 'drawer']
+  reset: []
+  /** true = Gerätebestätigung begonnen oder aufgehoben, aber nicht abgeschlossen. */
+  pending: [open: boolean]
+}>()
 
 type Busy = '' | 'load' | 'save' | 'print' | 'drawer'
-type Step = 'idle' | 'check' | 'failed' | 'ok'
+type Step = 'idle' | 'check' | 'failed' | 'unclear' | 'ok'
 
 const busy = ref<Busy>('')
 watch(busy, value => emit('busy', !!value), { flush: 'sync' })
@@ -33,6 +51,11 @@ const printStep = ref<Step>('idle')
 const printError = ref('')
 const drawerStep = ref<Step>('idle')
 const drawerError = ref('')
+/** Unklarer Geräteauftrag: weitere Tests bis zur Bestätigung der leeren Warteschlange gesperrt. */
+const unclear = ref<'' | 'print' | 'drawer'>(props.blockedJob ?? '')
+const unclearText = ref('')
+/** Bestätigung wurde in dieser Sitzung aufgehoben und noch nicht wieder vollständig erteilt. */
+const confirmationOpen = ref(false)
 
 const PRINT_HELP = [
   'Drucker eingeschaltet, Deckel geschlossen, Papierrolle eingelegt (bedruckbare Seite nach außen)',
@@ -61,23 +84,31 @@ function cleanConfig(config: unknown): DeviceConfig {
 }
 
 function reason(error: unknown, fallback: string): string {
-  const text = typeof error === 'string' ? error : error instanceof Error ? error.message : ''
-  return trimVisibleText(text) ?? fallback
+  return trimVisibleText(deviceErrorText(error)) ?? fallback
 }
 
 const dirty = computed(() => draft.printer !== saved.value.printer || draft.drawerEnabled !== saved.value.drawerEnabled)
 const savedMissing = computed(() => !!saved.value.printer && !printers.value.includes(saved.value.printer))
 /** Auch ein gerade nicht gefundener, gespeicherter Drucker bleibt sichtbar. */
 const choices = computed(() => savedMissing.value ? [...printers.value, saved.value.printer!] : printers.value)
-const canTest = computed(() => loaded.value && !dirty.value && !!saved.value.printer && !busy.value)
+const canTest = computed(() => loaded.value && !dirty.value && !!saved.value.printer && !savedMissing.value && !busy.value && !unclear.value)
 const drawerNeeded = computed(() => saved.value.drawerEnabled)
 const passed = computed(() => printStep.value === 'ok' && (!drawerNeeded.value || drawerStep.value === 'ok'))
+const pending = computed(() => confirmationOpen.value || !!unclear.value)
+watch(pending, value => emit('pending', value), { immediate: !!unclear.value })
+
+/** Hebt die gespeicherte Gerätebestätigung auf; sie gilt erst nach vollständigem Test wieder. */
+function revoke(): void {
+  confirmationOpen.value = true
+  emit('reset')
+}
 
 function resetTests(): void {
-  emit('reset')
-  printStep.value = 'idle'
+  revoke()
+  // Ein unklarer Auftrag bleibt gesperrt, bis die Warteschlange bestätigt ist.
+  printStep.value = unclear.value === 'print' ? 'unclear' : 'idle'
   printError.value = ''
-  drawerStep.value = 'idle'
+  drawerStep.value = unclear.value === 'drawer' ? 'unclear' : 'idle'
   drawerError.value = ''
 }
 
@@ -86,16 +117,25 @@ async function load(): Promise<void> {
   busy.value = 'load'
   loadError.value = ''
   try {
-    const [list, config] = await Promise.all([props.storage.listPrinters(), props.storage.getDeviceConfig()])
+    const [list, config, tested] = await withTimeout(
+      Promise.all([props.storage.listPrinters(), props.storage.getDeviceConfig(), props.storage.getDeviceTested()]),
+      DEVICE_TIMEOUTS.list,
+      DEVICE_TIMEOUT_TEXT.list,
+    )
     printers.value = cleanPrinters(list)
     const next = cleanConfig(config)
     // Ungespeicherte Auswahl bleibt beim Aktualisieren der Liste erhalten.
     const keepDraft = loaded.value && dirty.value
-    if (loaded.value && (saved.value.printer !== next.printer || saved.value.drawerEnabled !== next.drawerEnabled)) resetTests()
+    const changed = loaded.value && (saved.value.printer !== next.printer || saved.value.drawerEnabled !== next.drawerEnabled)
     saved.value = next
-    emit('saved', next)
+    emit('saved', next, tested === true && !savedMissing.value && !changed && !pending.value)
     if (!keepDraft) Object.assign(draft, next)
     loaded.value = true
+    // Fehlt der gespeicherte Drucker, gilt die bisherige Bestätigung nicht mehr.
+    if (changed || savedMissing.value || unclear.value) {
+      resetTests()
+      await withTimeout(props.storage.setDeviceTested(next, false), DEVICE_TIMEOUTS.save, DEVICE_TIMEOUT_TEXT.save)
+    }
   } catch (error) {
     loadError.value = reason(error, 'Geräteliste konnte nicht gelesen werden.')
   } finally {
@@ -104,14 +144,14 @@ async function load(): Promise<void> {
 }
 
 function choose(name: string): void {
-  if (busy.value) return
+  if (busy.value || unclear.value) return
   draft.printer = name
   saveNotice.value = ''
   saveError.value = ''
 }
 
 async function save(): Promise<void> {
-  if (busy.value || !dirty.value) return
+  if (busy.value || unclear.value || !dirty.value) return
   if (!draft.printer) {
     saveError.value = 'Bitte zuerst einen Bondrucker wählen.'
     return
@@ -121,13 +161,19 @@ async function save(): Promise<void> {
   saveNotice.value = ''
   const config: DeviceConfig = { printer: draft.printer, drawerEnabled: draft.drawerEnabled }
   try {
-    await props.storage.saveDeviceConfig(config)
+    await withTimeout(props.storage.saveDeviceConfig(config), DEVICE_TIMEOUTS.save, DEVICE_TIMEOUT_TEXT.save)
     saved.value = config
-    emit('saved', config)
+    emit('saved', config, false)
     resetTests()
-    saveNotice.value = 'Gespeichert. Jetzt den Testbon drucken.'
+    saveNotice.value = savedMissing.value
+      ? 'Gespeichert. Der Drucker meldet sich gerade nicht: verbinden und „Liste aktualisieren“ tippen.'
+      : 'Gespeichert. Jetzt den Testbon drucken.'
   } catch (error) {
-    saveError.value = `${reason(error, 'Einstellung wurde nicht gespeichert.')} Die bisherige Einstellung bleibt aktiv.`
+    // Bei ausbleibender Antwort ist offen, welche Einstellung gilt: Bestätigung aufheben.
+    if (isQueueUnclear(error)) resetTests()
+    saveError.value = isQueueUnclear(error)
+      ? reason(error, DEVICE_TIMEOUT_TEXT.save)
+      : `${reason(error, 'Einstellung wurde nicht gespeichert.')} Die bisherige Einstellung bleibt aktiv.`
   } finally {
     busy.value = ''
   }
@@ -139,19 +185,31 @@ function discard(): void {
   saveError.value = ''
 }
 
+/** Unklarer Auftrag: nie automatisch wiederholen, Bedienung bleibt frei. */
+function markUnclear(kind: 'print' | 'drawer', error: unknown): void {
+  unclear.value = kind
+  emit('queue', kind)
+  unclearText.value = reason(error, DEVICE_TIMEOUT_TEXT[kind])
+  if (kind === 'print') printStep.value = 'unclear'
+  else drawerStep.value = 'unclear'
+}
+
 async function testPrint(): Promise<void> {
   if (!canTest.value || printStep.value === 'check') return
-  emit('reset')
+  revoke()
   busy.value = 'print'
   printError.value = ''
   drawerStep.value = 'idle'
   drawerError.value = ''
   try {
-    await props.storage.testPrinter()
+    await withTimeout(props.storage.testPrinter(), DEVICE_TIMEOUTS.print, DEVICE_TIMEOUT_TEXT.print)
     printStep.value = 'check'
   } catch (error) {
-    printStep.value = 'failed'
-    printError.value = reason(error, 'Der Drucker hat den Testbon nicht angenommen.')
+    if (isQueueUnclear(error)) markUnclear('print', error)
+    else {
+      printStep.value = 'failed'
+      printError.value = reason(error, 'Der Drucker hat den Testbon nicht angenommen.')
+    }
   } finally {
     busy.value = ''
   }
@@ -161,7 +219,7 @@ function confirmPrint(ok: boolean): void {
   if (printStep.value !== 'check' || busy.value) return
   if (ok) {
     printStep.value = 'ok'
-    report()
+    void report()
   } else {
     printStep.value = 'failed'
     printError.value = 'Testbon nicht oder nicht lesbar gedruckt.'
@@ -170,15 +228,18 @@ function confirmPrint(ok: boolean): void {
 
 async function testDrawer(): Promise<void> {
   if (!canTest.value || printStep.value !== 'ok' || !drawerNeeded.value || drawerStep.value === 'check') return
-  emit('reset')
+  revoke()
   busy.value = 'drawer'
   drawerError.value = ''
   try {
-    await props.storage.openDrawer()
+    await withTimeout(props.storage.openDrawer(true), DEVICE_TIMEOUTS.drawer, DEVICE_TIMEOUT_TEXT.drawer)
     drawerStep.value = 'check'
   } catch (error) {
-    drawerStep.value = 'failed'
-    drawerError.value = reason(error, 'Die Kassenlade hat nicht reagiert.')
+    if (isQueueUnclear(error)) markUnclear('drawer', error)
+    else {
+      drawerStep.value = 'failed'
+      drawerError.value = reason(error, 'Die Kassenlade hat nicht reagiert.')
+    }
   } finally {
     busy.value = ''
   }
@@ -188,17 +249,43 @@ function confirmDrawer(ok: boolean): void {
   if (drawerStep.value !== 'check' || busy.value) return
   if (ok) {
     drawerStep.value = 'ok'
-    report()
+    void report()
   } else {
     drawerStep.value = 'failed'
     drawerError.value = 'Die Lade ist nicht aufgesprungen.'
   }
 }
 
+/** Erst nach ausdrücklicher Prüfung der Windows-Warteschlange wieder testen. */
+function confirmQueueClear(): void {
+  if (!unclear.value || busy.value) return
+  if (unclear.value === 'print') {
+    printStep.value = 'failed'
+    printError.value = 'Letzter Testbon unklar. Nur drucken, wenn die Warteschlange leer ist.'
+  } else {
+    drawerStep.value = 'failed'
+    drawerError.value = 'Letzte Ladenöffnung unklar. Nur öffnen, wenn die Warteschlange leer ist.'
+  }
+  unclear.value = ''
+  emit('queue', '')
+  unclearText.value = ''
+}
+
 /** Erst nach ausdrücklicher Bestätigung von Papier und ggf. Lade. */
-function report(): void {
-  if (!passed.value || !saved.value.printer) return
-  emit('tested', { printer: saved.value.printer, drawer: drawerNeeded.value ? 'confirmed' : 'none' })
+async function report(): Promise<void> {
+  if (!passed.value || !saved.value.printer || unclear.value) return
+  busy.value = 'save'
+  saveNotice.value = saveError.value = ''
+  try {
+    await withTimeout(props.storage.setDeviceTested(saved.value, true), DEVICE_TIMEOUTS.save, DEVICE_TIMEOUT_TEXT.save)
+    confirmationOpen.value = false
+    emit('tested', { printer: saved.value.printer, drawer: drawerNeeded.value ? 'confirmed' : 'none' })
+  } catch (error) {
+    resetTests()
+    saveError.value = reason(error, 'Gerätetest konnte nicht gespeichert werden. Bitte erneut prüfen.')
+  } finally {
+    busy.value = ''
+  }
 }
 
 onMounted(load)
@@ -230,6 +317,28 @@ onMounted(load)
       <LoaderCircle :size="20" class="spin" aria-hidden="true" /> Drucker werden gesucht …
     </p>
 
+    <div v-if="unclear" class="dv-alert dv-unclear" role="alert">
+      <ListX :size="22" aria-hidden="true" />
+      <div>
+        <strong>{{ unclear === 'print' ? 'Testbon unklar: Windows-Warteschlange prüfen' : 'Ladenöffnung unklar: Windows-Warteschlange prüfen' }}</strong>
+        <p>{{ unclearText }}</p>
+        <p>
+          Der Auftrag kann noch in Windows warten und später ausgeführt werden.
+          Die Kasse wiederholt ihn nicht. Ein weiterer Versuch ist gesperrt, bis die Warteschlange leer ist.
+        </p>
+        <ol>
+          <li>In Windows „Einstellungen → Drucker und Scanner“ öffnen, <bdi>{{ saved.printer }}</bdi> wählen, „Druckwarteschlange öffnen“</li>
+          <li>Den ausstehenden Geräteauftrag der Kasse auswählen und „Abbrechen“ wählen</li>
+          <li>Warten, bis die Liste leer ist. Bleibt ein Auftrag stehen, Leitung informieren und die Lade beaufsichtigen</li>
+        </ol>
+        <div class="dv-actions">
+          <button type="button" class="dv-primary dv-queue-ok" :disabled="busy !== ''" @click="confirmQueueClear">
+            Warteschlange geprüft und leer
+          </button>
+        </div>
+      </div>
+    </div>
+
     <div v-if="loaded" class="dv-grid">
       <section class="dv-card" aria-labelledby="dv-choose">
         <h4 id="dv-choose"><span class="dv-no">1</span> Bondrucker wählen</h4>
@@ -244,7 +353,7 @@ onMounted(load)
             role="radio"
             class="dv-printer"
             :aria-checked="draft.printer === name"
-            :disabled="busy !== ''"
+            :disabled="busy !== '' || !!unclear"
             @click="choose(name)"
           >
             <Printer :size="22" aria-hidden="true" />
@@ -258,7 +367,7 @@ onMounted(load)
         </p>
 
         <label class="dv-toggle">
-          <input v-model="draft.drawerEnabled" type="checkbox" :disabled="busy !== ''" @change="saveNotice = ''">
+          <input v-model="draft.drawerEnabled" type="checkbox" :disabled="busy !== '' || !!unclear" @change="saveNotice = ''">
           <span>
             <strong>Kassenlade am Bondrucker angeschlossen</strong>
             <small>Die Lade öffnet sich dann über den Drucker.</small>
@@ -269,7 +378,7 @@ onMounted(load)
         <p v-else-if="saveNotice" class="dv-ok" role="status">{{ saveNotice }}</p>
         <div class="dv-actions">
           <button v-if="dirty" type="button" class="dv-secondary" :disabled="busy !== ''" @click="discard">Verwerfen</button>
-          <button type="button" class="dv-primary dv-save" :disabled="busy !== '' || !dirty" @click="save">
+          <button type="button" class="dv-primary dv-save" :disabled="busy !== '' || !!unclear || !dirty" @click="save">
             <LoaderCircle v-if="busy === 'save'" :size="20" class="spin" aria-hidden="true" />
             <Save v-else :size="20" aria-hidden="true" />
             {{ busy === 'save' ? 'Wird gespeichert …' : 'Speichern' }}
@@ -285,6 +394,7 @@ onMounted(load)
           </h4>
           <p v-if="dirty" class="dv-muted">Erst die Auswahl speichern, dann testen.</p>
           <p v-else-if="!saved.printer" class="dv-muted">Erst einen Bondrucker wählen und speichern.</p>
+          <p v-else-if="savedMissing" class="dv-muted dv-print-missing">Drucker nicht gefunden. Erst wieder verbinden und „Liste aktualisieren“ tippen.</p>
 
           <template v-if="printStep === 'check'">
             <p class="dv-question" role="status">Liegt der Testbon vollständig und lesbar im Drucker, mit Umlauten und QR-Code?</p>
@@ -302,6 +412,7 @@ onMounted(load)
                 <p>Danach erneut drucken. Ein Testbon bucht nichts und erzeugt keinen Beleg.</p>
               </div>
             </div>
+            <p v-else-if="printStep === 'unclear'" class="dv-muted">Gesperrt, bis die Warteschlange geprüft ist.</p>
             <p v-else-if="printStep === 'ok'" class="dv-ok" role="status">Testbon bestätigt.</p>
             <div class="dv-actions">
               <button
@@ -334,6 +445,9 @@ onMounted(load)
           </template>
           <template v-else>
             <p v-if="printStep !== 'ok'" class="dv-muted">Nach bestätigtem Testbon verfügbar.</p>
+            <p v-else-if="drawerStep === 'idle'" class="dv-question dv-drawer-due">
+              Jetzt die Lade testen. Ohne bestätigten Ladentest bietet die Kasse nach Barverkäufen kein „Lade öffnen“ an.
+            </p>
             <div v-if="drawerStep === 'failed'" class="dv-alert" role="alert">
               <TriangleAlert :size="22" aria-hidden="true" />
               <div>
@@ -342,6 +456,7 @@ onMounted(load)
                 <p>Danach erneut öffnen. Der Ladentest bucht nichts.</p>
               </div>
             </div>
+            <p v-else-if="drawerStep === 'unclear'" class="dv-muted">Gesperrt, bis die Warteschlange geprüft ist.</p>
             <p v-else-if="drawerStep === 'ok'" class="dv-ok" role="status">Öffnung bestätigt.</p>
             <div class="dv-actions">
               <button
@@ -359,9 +474,14 @@ onMounted(load)
           </template>
         </section>
 
-        <p v-if="passed" class="dv-passed" role="status">
+        <p v-if="passed && !pending" class="dv-passed" role="status">
           <CircleCheck :size="22" aria-hidden="true" />
           Gerätetest bestanden{{ drawerNeeded ? ': Testbon und Lade bestätigt.' : ': Testbon bestätigt.' }}
+        </p>
+        <p v-else-if="pending && saved.printer" class="dv-pending" role="status">
+          <TriangleAlert :size="22" aria-hidden="true" />
+          Gerätetest nicht abgeschlossen. Bis {{ drawerNeeded ? 'Testbon und Lade' : 'der Testbon' }} bestätigt
+          {{ drawerNeeded ? 'sind' : 'ist' }}, gilt das Gerät als ungeprüft{{ drawerNeeded ? ' und die Kasse bietet kein „Lade öffnen“ an' : '' }}.
         </p>
       </div>
     </div>
@@ -371,9 +491,10 @@ onMounted(load)
       <div>
         <strong id="dv-info-title">Kundenbelege gehen über den Windows-Druckdialog</strong>
         <p>
-          Belege, Küchenbons und Sonderbelege öffnen den Systemdruckdialog. Dort beim ersten Druck denselben Bondrucker
-          auswählen, Papier 80 mm, Ränder „Keine“ und Kopf- und Fußzeilen ausschalten. Windows merkt sich diese Auswahl.
-          Die Einstellung hier gilt nur für Testbon und Kassenlade.
+          Belege, Küchenbons und Sonderbelege öffnen den Systemdruckdialog. <strong>Vor jedem Druck</strong> dort prüfen,
+          dass der Bondrucker gewählt ist, Papier 80 mm, Ränder „Keine“ und Kopf- und Fußzeilen aus. Die Auswahl im Dialog
+          kann sich ändern, etwa nach einem Windows-Update oder neuem Standarddrucker. Die Einstellung hier gilt nur für
+          Testbon und Kassenlade.
         </p>
       </div>
     </aside>
@@ -478,7 +599,10 @@ button:disabled { cursor: not-allowed; }
   color: #7c1f20;
 }
 .dv-alert svg { flex: 0 0 auto; margin-top: 2px; }
-.dv-alert ul { margin: 6px 0; padding-left: 20px; }
+.dv-alert ul, .dv-alert ol { margin: 6px 0; padding-left: 20px; }
+.dv-alert > div { display: flex; flex-direction: column; gap: 4px; min-width: 0; }
+.dv-unclear { border: 2px solid #c4320a; background: #fff4ed; color: #7a2709; }
+.dv-unclear .dv-actions { justify-content: flex-start; }
 .dv-alert--soft { background: #fff1d6; color: #6b3900; }
 .dv-error { color: #942627; font-weight: 650; }
 .dv-ok { color: #17603a; font-weight: 700; }
@@ -493,6 +617,17 @@ button:disabled { cursor: not-allowed; }
   color: #17603a;
   font-weight: 750;
 }
+.dv-pending {
+  display: flex;
+  align-items: flex-start;
+  gap: 10px;
+  padding: 12px 14px;
+  border-radius: 12px;
+  background: #fff1d6;
+  color: #6b3900;
+  font-weight: 650;
+}
+.dv-pending svg { flex: 0 0 auto; margin-top: 2px; }
 .dv-info {
   display: flex;
   gap: 10px;

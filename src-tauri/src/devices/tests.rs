@@ -10,6 +10,8 @@ struct FakeSpooler {
     /// Antworten auf aufeinanderfolgende Statusabfragen, danach `Pending`.
     jobs: RefCell<VecDeque<JobState>>,
     cancel_ok: bool,
+    /// Antwort auf Statusabfragen nach einem gescheiterten Löschen.
+    after_cancel: Option<Result<JobState, DeviceError>>,
     submitted: RefCell<Vec<(String, String, Vec<u8>)>>,
     cancelled: RefCell<Vec<u32>>,
 }
@@ -25,6 +27,7 @@ impl FakeSpooler {
             accept: true,
             jobs: RefCell::new(VecDeque::from([JobState::Pending, JobState::Delivered])),
             cancel_ok: true,
+            after_cancel: None,
             submitted: RefCell::default(),
             cancelled: RefCell::default(),
         }
@@ -56,6 +59,11 @@ impl Transport for FakeSpooler {
         Ok(submitted.len() as u32)
     }
     fn job(&self, _: &str, _: u32) -> Result<JobState, DeviceError> {
+        if !self.cancelled.borrow().is_empty() {
+            if let Some(answer) = &self.after_cancel {
+                return answer.clone();
+            }
+        }
         Ok(self
             .jobs
             .borrow_mut()
@@ -436,4 +444,253 @@ fn lock_is_released_after_failure() {
         .print_test(&configured(false), "t")
         .is_err());
     assert!(!lock.load(Ordering::Acquire));
+}
+
+#[test]
+fn known_failure_never_turns_into_success_when_job_vanishes() {
+    // Fehler gemeldet, Löschen scheitert, Auftrag ist danach verschwunden.
+    for failure in [Failure::PaperOut, Failure::Offline, Failure::Fault] {
+        for drawer in [true, false] {
+            let mut spooler = FakeSpooler::ready().answers(&[JobState::Failed(failure)]);
+            spooler.cancel_ok = false;
+            spooler.after_cancel = Some(Ok(JobState::Delivered));
+            let lock = AtomicBool::new(false);
+            let station = station(&spooler, &lock);
+            let message = if drawer {
+                station.kick_drawer(&configured(true))
+            } else {
+                station.print_test(&configured(true), "t")
+            }
+            .unwrap_err();
+            assert!(message.contains("verworfen"), "{failure:?}: {message}");
+            assert!(!message.starts_with(QUEUE_UNCLEAR), "{message}");
+            assert_eq!(spooler.sent(), 1);
+            assert_eq!(*spooler.cancelled.borrow(), vec![1]);
+        }
+    }
+}
+
+#[test]
+fn timeout_then_vanished_job_counts_as_delivered() {
+    let mut spooler = FakeSpooler::ready().answers(&[]);
+    spooler.cancel_ok = false;
+    spooler.after_cancel = Some(Ok(JobState::Delivered));
+    let lock = AtomicBool::new(false);
+    station(&spooler, &lock)
+        .kick_drawer(&configured(true))
+        .unwrap();
+    assert_eq!(spooler.sent(), 1);
+}
+
+#[test]
+fn stuck_and_unclear_jobs_carry_the_queue_prefix() {
+    for (after, failed, expected) in [
+        (Ok(JobState::Pending), true, "hängt noch"),
+        (Ok(JobState::Failed(Failure::Fault)), true, "hängt noch"),
+        (Ok(JobState::Pending), false, "hängt noch"),
+        (Err(DeviceError::System("x".into())), true, "unklar"),
+        (Err(DeviceError::System("x".into())), false, "unklar"),
+    ] {
+        let answers: &[JobState] = if failed {
+            &[JobState::Failed(Failure::PaperOut)]
+        } else {
+            &[]
+        };
+        let mut spooler = FakeSpooler::ready().answers(answers);
+        spooler.cancel_ok = false;
+        spooler.after_cancel = Some(after.clone());
+        let lock = AtomicBool::new(false);
+        let message = station(&spooler, &lock)
+            .print_test(&configured(false), "t")
+            .unwrap_err();
+        assert!(message.starts_with(QUEUE_UNCLEAR), "{after:?}: {message}");
+        assert!(message.contains(expected), "{after:?}: {message}");
+        assert_eq!(spooler.sent(), 1);
+        assert!(!lock.load(Ordering::Acquire));
+    }
+}
+
+#[test]
+fn discarded_and_rejected_jobs_have_no_queue_prefix() {
+    let spooler = FakeSpooler::ready().answers(&[JobState::Failed(Failure::PaperOut)]);
+    let lock = AtomicBool::new(false);
+    let message = station(&spooler, &lock)
+        .print_test(&configured(false), "t")
+        .unwrap_err();
+    assert!(!message.contains(QUEUE_UNCLEAR.trim()), "{message}");
+    assert!(!DeviceError::Rejected(PRINTER.into())
+        .to_string()
+        .contains(QUEUE_UNCLEAR.trim()));
+}
+
+#[test]
+fn settle_after_failed_cancel_never_reports_success_for_known_failure() {
+    for state in [
+        Ok(JobState::Delivered),
+        Ok(JobState::Pending),
+        Ok(JobState::Failed(Failure::Offline)),
+        Err(DeviceError::System("x".into())),
+    ] {
+        assert!(
+            settle_after_failed_cancel(state.clone(), Some(Failure::Fault), PRINTER.into())
+                .is_err(),
+            "{state:?}"
+        );
+    }
+}
+
+#[test]
+fn orphaned_temp_file_does_not_block_saving() {
+    let dir = TempDir::new("orphan");
+    store_config(&dir.0, &configured(false)).unwrap();
+    // Absturz zwischen Schreiben und Umbenennen.
+    fs::write(dir.0.join(CONFIG_TEMP), br#"{"printer":"Alt","drawerEn"#).unwrap();
+    // Verwaister Zwischenstand allein ändert die geltende Auswahl nicht.
+    assert_eq!(load_config(&dir.0).unwrap(), configured(false));
+    store_config(&dir.0, &configured(true)).unwrap();
+    assert_eq!(load_config(&dir.0).unwrap(), configured(true));
+    assert!(!dir.0.join(CONFIG_TEMP).exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn orphaned_temp_link_is_removed_without_touching_its_target() {
+    let dir = TempDir::new("orphan-link");
+    fs::create_dir_all(&dir.0).unwrap();
+    let foreign = dir.0.join("fremd.txt");
+    fs::write(&foreign, b"fremd").unwrap();
+    std::os::unix::fs::symlink(&foreign, dir.0.join(CONFIG_TEMP)).unwrap();
+    store_config(&dir.0, &configured(true)).unwrap();
+    assert_eq!(fs::read(&foreign).unwrap(), b"fremd");
+    assert_eq!(load_config(&dir.0).unwrap(), configured(true));
+    assert!(fs::symlink_metadata(dir.0.join(CONFIG_TEMP)).is_err());
+}
+
+#[test]
+fn temp_path_that_is_a_directory_keeps_previous_config() {
+    let dir = TempDir::new("orphan-dir");
+    store_config(&dir.0, &configured(false)).unwrap();
+    fs::create_dir(dir.0.join(CONFIG_TEMP)).unwrap();
+    assert!(store_config(&dir.0, &configured(true)).is_err());
+    assert_eq!(load_config(&dir.0).unwrap(), configured(false));
+    assert!(dir.0.join(CONFIG_TEMP).is_dir());
+}
+
+#[test]
+fn device_test_defaults_to_not_tested() {
+    let dir = TempDir::new("tested-default");
+    assert!(!load_tested(&dir.0).unwrap());
+    store_config(&dir.0, &configured(true)).unwrap();
+    assert!(!load_tested(&dir.0).unwrap());
+}
+
+#[test]
+fn device_test_survives_restart() {
+    let dir = TempDir::new("tested-restart");
+    store_config(&dir.0, &configured(true)).unwrap();
+    store_tested(&dir.0, &configured(true), true).unwrap();
+    // Neustart: nur Dateien zählen, kein Zustand im Speicher.
+    assert!(load_tested(&dir.0).unwrap());
+    assert!(load_tested(&dir.0).unwrap());
+    // Erneutes Speichern derselben Auswahl behält die Bestätigung.
+    store_config(&dir.0, &configured(true)).unwrap();
+    assert!(load_tested(&dir.0).unwrap());
+    assert!(!dir.0.join(TESTED_TEMP).exists());
+}
+
+#[test]
+fn device_test_can_be_reset() {
+    let dir = TempDir::new("tested-reset");
+    store_config(&dir.0, &configured(true)).unwrap();
+    store_tested(&dir.0, &configured(true), true).unwrap();
+    store_tested(&dir.0, &configured(true), false).unwrap();
+    assert!(!load_tested(&dir.0).unwrap());
+    assert!(!dir.0.join(TESTED_FILE).exists());
+    // Zurücksetzen ohne vorhandene Bestätigung ist kein Fehler.
+    store_tested(&dir.0, &configured(true), false).unwrap();
+}
+
+#[test]
+fn changed_config_invalidates_device_test() {
+    let dir = TempDir::new("tested-change");
+    store_config(&dir.0, &configured(true)).unwrap();
+    store_tested(&dir.0, &configured(true), true).unwrap();
+    // Lade ausgeschaltet: Bestätigung gilt nicht mehr ...
+    store_config(&dir.0, &configured(false)).unwrap();
+    assert!(!load_tested(&dir.0).unwrap());
+    // ... und lebt auch beim Zurückschalten nicht wieder auf.
+    store_config(&dir.0, &configured(true)).unwrap();
+    assert!(!load_tested(&dir.0).unwrap());
+
+    store_tested(&dir.0, &configured(true), true).unwrap();
+    let other = DeviceConfig {
+        printer: Some("Anderer Drucker".into()),
+        drawer_enabled: true,
+    };
+    store_config(&dir.0, &other).unwrap();
+    assert!(!load_tested(&dir.0).unwrap());
+}
+
+#[test]
+fn stale_confirmation_cannot_unlock_another_config() {
+    let dir = TempDir::new("tested-stale");
+    store_config(&dir.0, &configured(false)).unwrap();
+    // Bestätigung für eine nicht gespeicherte Auswahl wird abgelehnt.
+    let message = store_tested(&dir.0, &configured(true), true).unwrap_err();
+    assert!(message.contains("inzwischen geändert"), "{message}");
+    assert!(!load_tested(&dir.0).unwrap());
+    // Vorhandene Bestätigungsdatei für eine andere Auswahl gibt nichts frei.
+    let record =
+        serde_json::json!({ "testedConfig": { "printer": PRINTER, "drawerEnabled": true } });
+    fs::write(dir.0.join(TESTED_FILE), record.to_string()).unwrap();
+    assert!(!load_tested(&dir.0).unwrap());
+    // Ohne gespeicherte Auswahl und ohne Drucker gibt es keine Bestätigung.
+    let empty = TempDir::new("tested-empty");
+    assert!(store_tested(&empty.0, &configured(true), true).is_err());
+    assert!(store_tested(&empty.0, &DeviceConfig::default(), true).is_err());
+    assert!(!empty.0.join(TESTED_FILE).exists());
+}
+
+#[test]
+fn invalid_confirmation_data_means_not_tested() {
+    let dir = TempDir::new("tested-invalid");
+    store_config(&dir.0, &configured(true)).unwrap();
+    for raw in [
+        &b"{\"testedConfig\": {\"printer\""[..],
+        br#"{"testedConfig":{"printer":null,"drawerEnabled":true}}"#,
+        br#"{"testedConfig":{"printer":"EPSON TM-T20III Receipt","drawerEnabled":true},"x":1}"#,
+        br#"true"#,
+    ] {
+        fs::write(dir.0.join(TESTED_FILE), raw).unwrap();
+        assert!(!load_tested(&dir.0).unwrap());
+    }
+    // Ein verwaister Zwischenstand der Bestätigung blockiert das Speichern nicht.
+    fs::write(dir.0.join(TESTED_TEMP), b"{").unwrap();
+    store_tested(&dir.0, &configured(true), true).unwrap();
+    assert!(load_tested(&dir.0).unwrap());
+}
+
+#[test]
+fn parallel_saves_and_confirmations_stay_consistent() {
+    let dir = TempDir::new("tested-parallel");
+    store_config(&dir.0, &configured(true)).unwrap();
+    std::thread::scope(|scope| {
+        for i in 0..8 {
+            let path = dir.0.clone();
+            scope.spawn(move || {
+                for _ in 0..20 {
+                    let config = configured(i % 2 == 0);
+                    let _ = store_config(&path, &config);
+                    let _ = store_tested(&path, &config, true);
+                }
+            });
+        }
+    });
+    assert!(!dir.0.join(CONFIG_TEMP).exists());
+    assert!(!dir.0.join(TESTED_TEMP).exists());
+    let current = load_config(&dir.0).unwrap();
+    // Eine vorhandene Bestätigung gehört immer zur aktuellen Auswahl.
+    if load_tested(&dir.0).unwrap() {
+        assert_eq!(read_tested(&dir.0), Some(current));
+    }
 }

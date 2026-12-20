@@ -36,6 +36,21 @@ Grundsätze:
   Ausgabe kann das Gerät später noch ausführen. Warteschlange immer prüfen.
 - Ein zweiter Tipp, während ein Geräteauftrag läuft, wird abgewiesen und
   nicht eingereiht.
+- Die Kasse wartet nie unbegrenzt auf die Geräteanbindung: höchstens 15 s auf
+  Geräteliste und Speichern, 35 s auf den Testbon und 20 s auf die Lade. Danach
+  ist die Kasse wieder bedienbar. Ein Testbon oder Ladenimpuls ohne Antwort
+  gilt als **unklar** und wird nie automatisch wiederholt.
+- Bei einem unklaren oder nicht löschbaren Auftrag zeigt die Geräteansicht
+  eine eigene Warnung „… unklar: Windows-Warteschlange prüfen“. Weitere Tests
+  bleiben gesperrt, bis das Personal die Warteschlange in Windows geleert und
+  „Warteschlange geprüft und leer“ getippt hat.
+- Wird der gespeicherte Drucker nicht mehr gefunden, hebt die Kasse die
+  Gerätebestätigung auf und sperrt den Testbon. Nach dem Wiederanschluss und
+  „Liste aktualisieren“ sind Testbon und ggf. Ladentest erneut durchzuführen.
+- Jeder neue Testbon hebt die Bestätigung von Testbon **und** Lade auf. Erst
+  wenn beides wieder bestätigt ist, bietet die Kasse nach Barverkäufen
+  „Lade öffnen“ an. Bis dahin meldet die Geräteansicht „Gerätetest nicht
+  abgeschlossen“.
 - Vor dem Senden prüft die Kasse den Drucker. Ist er offline, ohne Papier,
   gestört oder angehalten oder warten noch andere Aufträge, sendet sie nichts.
 
@@ -53,6 +68,10 @@ Bei Druckern ohne Statusrückmeldung (viele USB-Treiber melden immer
 möglicherweise gar nicht. Ein bereits übergebener Auftrag liegt dann im
 Druckerspeicher und kann nach dem Einlegen von Papier noch erscheinen.
 Genau das prüft das Protokoll in Schritt 7 und 9.
+
+Kundenbelege laufen über den Druckdialog. Dort vor **jedem** Druck prüfen,
+dass der Bondrucker gewählt ist. Die Auswahl kann sich etwa nach einem
+Windows-Update oder einem neuen Standarddrucker ändern.
 
 ## 2. Unterstütztes Modell und Voraussetzungen
 
@@ -72,7 +91,11 @@ Die Geräteauswahl gilt nur für dieses Terminal und liegt getrennt von den
 Kassendaten in `%APPDATA%\at.imbuss-bude.kasse\geraete.json`. Sie ist nicht
 Teil der Datensicherung und wird bei einer Wiederherstellung nicht
 überschrieben. Fehlt die Datei oder ist sie beschädigt, gilt: kein
-Drucker gewählt, Lade aus.
+Drucker gewählt, Lade aus. Die Bestätigung liegt daneben in `geraete-test.json`.
+Sie gilt nur für dieselbe Kombination aus Drucker und Ladeneinstellung.
+Das Leeren des WebView-Caches löscht diese Bestätigung nicht.
+Bei ausstehender Bestätigung warnt die Kasse vor dem Schließen des Gerätetests.
+„Trotzdem schließen“ lässt die Lade im Verkauf gesperrt.
 
 ## 3. Treibereinstellungen
 
@@ -117,7 +140,10 @@ Ladentest durchführen.
 | „In der Warteschlange … warten noch Aufträge“ | Andere Aufträge offen | Abwarten oder in Windows löschen |
 | „… nicht angenommen. Nichts wurde gedruckt.“ | Spooler lehnt ab | Treiber prüfen |
 | „… Der Auftrag wurde verworfen.“ | Übergabe gescheitert, Auftrag gelöscht | Ursache beheben, bewusst erneut auslösen |
-| „… hängt noch in der Windows-Warteschlange …“ | Löschen fehlgeschlagen | **Erst** in Windows löschen, dann erneut auslösen |
+| „… hängt noch in der Windows-Warteschlange …“ (eigene Warnung „… unklar: Windows-Warteschlange prüfen“) | Löschen fehlgeschlagen, Auftrag kann noch ausgeführt werden | **Erst** in Windows löschen, „Warteschlange geprüft und leer“ tippen, dann bewusst erneut auslösen |
+| „Keine Antwort vom Bondrucker …“ / „Keine Antwort von der Kassenlade …“ | Wartezeit überschritten, Ausgang unklar | Wie oben: Warteschlange prüfen und leeren, bestätigen, erst dann erneut auslösen |
+| „Die Geräteanbindung antwortet nicht …“ | Liste oder Speichern ohne Antwort | „Liste aktualisieren“, gespeicherte Auswahl kontrollieren |
+| „Drucker nicht gefunden …“ | Gespeicherter Drucker fehlt, Test gesperrt | Verbinden, „Liste aktualisieren“, Testbon und Lade neu bestätigen |
 | „… bearbeitet noch den vorherigen Geräteauftrag“ | Doppeltipp | Kurz warten |
 
 ## 5. Grenzen
@@ -126,13 +152,15 @@ Ladentest durchführen.
   geöffnet wurde. Das bestätigt das Personal.
 - Kundenbelege laufen über den Druckdialog. Dessen Fehlerbehandlung,
   Nachdruck als Kopie und die Sperre gegen doppelte Buchung liegen in der
-  Belegansicht. Dieses Protokoll prüft sie mit (Schritte 8, 10 und 12).
+  Belegansicht. Dieses Protokoll prüft sie mit (Schritte 8, 10 und 13).
 - Pin 5, Impulslängen anderer Laden, serielle, Bluetooth- und
   Netzwerkdrucker sind nicht unterstützt.
 
 ## 6. Hardwareprotokoll
 
-Nur im Demomodus mit offener Testschicht durchführen. Ausdrucken oder als Kopie ausfüllen. Jeden Schritt mit ☐ bestanden /
+Nur im Demomodus mit offener Testschicht durchführen. Auf einer Kasse mit
+aktiver RKSV wären die Testverkäufe echte Umsätze. Dort entfallen die
+Schritte 6, 8, 10 und 12; es sind nur die buchungsfreien Gerätetests erlaubt. Ausdrucken oder als Kopie ausfüllen. Jeden Schritt mit ☐ bestanden /
 ☐ nicht bestanden markieren. Bei „nicht bestanden“ die Kasse nicht in
 Betrieb nehmen.
 
@@ -173,13 +201,14 @@ Betrieb nehmen.
 | 6 | Barverkauf über 1 Artikel, „Lade öffnen“ antippen, schließen, Kundenbeleg über den Druckdialog drucken | Einmalige Öffnung auf Befehl, Beleg gedruckt, Lade öffnet **nicht** durch den Druck. Verkaufszahl +1 | ☐ bestanden ☐ nicht bestanden | |
 | 7 | Papier entnehmen, Testbon drucken. Danach 1 Minute warten, Papier einlegen | Meldung Papiermangel oder „verworfen“, nach dem Einlegen **kein** verspäteter Testbon. Notieren, falls doch einer erscheint | ☐ bestanden ☐ nicht bestanden | |
 | 8 | Papier entnehmen, Barverkauf über 1 Artikel abschließen, Druck schlägt fehl. Wartenden Auftrag löschen, Papier einlegen, nur bei fehlendem Ausdruck **denselben** Beleg mit „Erneut drucken“ bzw. über Verlauf als Kopie drucken | Genau ein Verkauf gebucht (Verkaufszahl +1), Beleg genau einmal lesbar gedruckt, Lade öffnet beim Nachdruck nicht | ☐ bestanden ☐ nicht bestanden | |
-| 9 | Testbon drucken und bestätigen. Drucker ausschalten oder USB-Kabel ziehen. Lade öffnen, dann Testbon drucken. Danach wieder verbinden und 1 Minute warten | Meldungen „nicht erreichbar“ oder „verworfen“. Windows-Warteschlange leer. Nach dem Verbinden weder Bon noch Ladenöffnung | ☐ bestanden ☐ nicht bestanden | |
+| 9 | Testbon drucken und bestätigen. Drucker ausschalten oder USB-Kabel ziehen. Lade öffnen, dann Testbon drucken. Danach wieder verbinden und 1 Minute warten | Meldungen „nicht erreichbar“ oder „verworfen“, spätestens nach 20 s (Lade) bzw. 35 s (Testbon) wieder bedienbar. Erscheint die Warnung „… unklar: Windows-Warteschlange prüfen“, sind weitere Tests gesperrt, bis die Warteschlange geleert und bestätigt ist. Windows-Warteschlange leer. Nach dem Verbinden weder Bon noch Ladenöffnung | ☐ bestanden ☐ nicht bestanden | |
 | 10 | Drucker ausschalten, Barverkauf über 1 Artikel abschließen, Druck versuchen. Warteschlange leeren, Drucker einschalten, bei fehlendem Ausdruck denselben Beleg erneut drucken | Genau ein Verkauf gebucht (Verkaufszahl +1), keine zweite Buchung, keine doppelte Zahlung | ☐ bestanden ☐ nicht bestanden | |
-| 11 | Nach Behebung Testbon erneut drucken | Genau ein Testbon | ☐ bestanden ☐ nicht bestanden | |
-| 12 | Kontrolle der Verkaufszahl | Anzahl Verkäufe = Ausgangswert + 3 (Schritte 6, 8, 10). Tagesumsatz und Barbestand nur um diese drei Verkäufe erhöht. Testbons und Ladentests erscheinen nicht im Verlauf | ☐ bestanden ☐ nicht bestanden | |
-| 13 | Die drei Testverkäufe nach README stornieren oder als Schulungsvorgänge dokumentieren | Tagesbericht stimmt mit Barbestand überein | ☐ bestanden ☐ nicht bestanden | |
+| 11 | Nach Behebung unter Geräte „Liste aktualisieren“, Testbon drucken und „Ausdruck vollständig“ bestätigen. Bei aktivierter Lade danach „Lade öffnen“ und „Lade ist offen“ bestätigen | Genau ein Testbon, Lade öffnet genau einmal. Die Geräteansicht zeigt „Gerätetest bestanden: Testbon und Lade bestätigt.“ (ohne Lade: „… Testbon bestätigt.“), kein Hinweis „Gerätetest nicht abgeschlossen“ | ☐ bestanden ☐ nicht bestanden | |
+| 12 | Geräte schließen, Barverkauf über 1 Artikel abschließen | Nach der Barbuchung wird „Lade öffnen“ angeboten (nur bei aktivierter Lade), öffnet auf Antippen genau einmal. Verkaufszahl +1 | ☐ bestanden ☐ nicht bestanden | |
+| 13 | Kontrolle der Verkaufszahl | Anzahl Verkäufe = Ausgangswert + 4 (Schritte 6, 8, 10, 12). Tagesumsatz und Barbestand nur um diese vier Verkäufe erhöht. Testbons und Ladentests erscheinen nicht im Verlauf | ☐ bestanden ☐ nicht bestanden | |
+| 14 | Die vier Testverkäufe nach README stornieren oder als Schulungsvorgänge dokumentieren | Tagesbericht stimmt mit Barbestand überein | ☐ bestanden ☐ nicht bestanden | |
 
-**Endwerte nach Schritt 12**
+**Endwerte nach Schritt 13**
 
 | Wert | Eintrag |
 | --- | --- |

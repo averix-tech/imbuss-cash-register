@@ -30,12 +30,18 @@ use std::{
     fs::{self, OpenOptions},
     io::{ErrorKind, Write},
     path::{Path, PathBuf},
-    sync::atomic::{AtomicBool, Ordering},
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Mutex, MutexGuard,
+    },
     time::Duration,
 };
 
 const CONFIG_FILE: &str = "geraete.json";
 const CONFIG_TEMP: &str = "geraete.json.neu";
+/// Bestätigter Gerätetest, gebunden an genau eine Geräteauswahl.
+const TESTED_FILE: &str = "geraete-test.json";
+const TESTED_TEMP: &str = "geraete-test.json.neu";
 /// Windows begrenzt Druckernamen deutlich darunter. Längere Eingaben sind nie gültig.
 const MAX_PRINTER_NAME: usize = 256;
 
@@ -48,7 +54,14 @@ const INVALID_NAME: &str = "Ungültiger Druckername.";
 const CONFIG_UNREADABLE: &str = "Geräteeinstellung konnte nicht gelesen werden.";
 const CONFIG_UNSAVED: &str =
     "Geräteeinstellung konnte nicht gespeichert werden. Speicherplatz und Zugriffsrechte prüfen.";
+const TESTED_UNSAVED: &str =
+    "Gerätetest konnte nicht gespeichert werden. Speicherplatz und Zugriffsrechte prüfen.";
+const TESTED_STALE: &str = "Die Geräteeinstellung wurde inzwischen geändert. Bitte den Gerätetest mit der aktuellen Einstellung wiederholen.";
+const TESTED_NO_PRINTER: &str = "Ohne gewählten Bondrucker kann kein Gerätetest bestätigt werden.";
 const NO_CONFIG_DIR: &str = "Konfigurationsordner der Kasse ist nicht verfügbar.";
+/// Maschinenlesbarer Vorsatz für Aufträge, die noch hängen oder deren Stand
+/// unklar ist. Die Oberfläche sperrt daran weitere Geräteaufträge.
+pub const QUEUE_UNCLEAR: &str = "WARTESCHLANGE_UNKLAR: ";
 const BUSY: &str =
     "Der Bondrucker bearbeitet noch den vorherigen Geräteauftrag. Bitte kurz warten.";
 
@@ -78,6 +91,8 @@ pub enum DeviceError {
     Discarded(String, Failure),
     /// Wie `Discarded`, aber das Löschen schlug fehl: Auftrag hängt noch.
     Stuck(String),
+    /// Löschen schlug fehl und der Stand des Auftrags ließ sich nicht feststellen.
+    Unclear(String),
     System(String),
 }
 
@@ -141,7 +156,11 @@ impl std::fmt::Display for DeviceError {
             }
             Self::Stuck(p) => write!(
                 f,
-                "Der Auftrag für „{p}“ hängt noch in der Windows-Warteschlange und konnte nicht gelöscht werden. Dort löschen, bevor erneut gedruckt wird, sonst wird er später ausgeführt."
+                "{QUEUE_UNCLEAR}Der Auftrag für „{p}“ hängt noch in der Windows-Warteschlange und konnte nicht gelöscht werden. Dort löschen, bevor erneut gedruckt wird, sonst wird er später ausgeführt."
+            ),
+            Self::Unclear(p) => write!(
+                f,
+                "{QUEUE_UNCLEAR}Der Stand des Auftrags für „{p}“ ist unklar. Er konnte weder gelöscht noch geprüft werden. In der Windows-Warteschlange nachsehen und dort löschen, bevor erneut gedruckt oder die Lade geöffnet wird."
             ),
             Self::System(_) => write!(f, "Die Windows-Druckwarteschlange ist nicht verfügbar."),
         }
@@ -345,14 +364,42 @@ pub fn load_config(dir: &Path) -> Result<DeviceConfig, String> {
         .unwrap_or_default())
 }
 
-/// Speichert die Geräteauswahl vollständig oder gar nicht.
-pub fn store_config(dir: &Path, config: &DeviceConfig) -> Result<(), String> {
-    validate(config)?;
-    let bytes = serde_json::to_vec_pretty(config).map_err(|_| CONFIG_UNSAVED)?;
-    create_dir(dir).map_err(|_| CONFIG_UNSAVED)?;
-    let temp = dir.join(CONFIG_TEMP);
+/// Schützt Geräteauswahl und Testbestätigung gegen gleichzeitiges Schreiben.
+static STORE: Mutex<()> = Mutex::new(());
+
+fn store_lock() -> MutexGuard<'static, ()> {
+    // Ein abgebrochener Schreibvorgang hinterlässt keinen halben Stand, die
+    // Sperre darf daher trotz Vergiftung weiterverwendet werden.
+    STORE
+        .lock()
+        .unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Entfernt einen verwaisten Zwischenstand eines früheren, abgebrochenen
+/// Speicherns. Nur eine einfache Datei oder ein Verweis selbst wird gelöscht,
+/// nie ein Verweisziel. Ordner oder andere Einträge bleiben unberührt und
+/// lassen das Speichern scheitern.
+fn clear_orphan(temp: &Path) -> std::io::Result<()> {
+    match fs::symlink_metadata(temp) {
+        Ok(meta) if meta.is_file() || meta.file_type().is_symlink() => fs::remove_file(temp),
+        Ok(_) => Err(std::io::Error::new(
+            ErrorKind::AlreadyExists,
+            "Zwischenstand ist keine Datei",
+        )),
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Schreibt `bytes` vollständig oder gar nicht nach `dir/name`.
+/// Aufrufer halten `store_lock`.
+fn write_atomic(dir: &Path, name: &str, temp_name: &str, bytes: &[u8]) -> std::io::Result<()> {
+    create_dir(dir)?;
+    let temp = dir.join(temp_name);
+    clear_orphan(&temp)?;
     let written = (|| {
         let mut options = OpenOptions::new();
+        // Neu anlegen statt überschreiben: folgt keinem fremden Verweis.
         options.create_new(true).write(true);
         #[cfg(unix)]
         {
@@ -360,20 +407,106 @@ pub fn store_config(dir: &Path, config: &DeviceConfig) -> Result<(), String> {
             options.mode(0o600);
         }
         let mut file = options.open(&temp)?;
-        file.write_all(&bytes)?;
+        file.write_all(bytes)?;
         file.sync_all()?;
         drop(file);
-        fs::rename(&temp, dir.join(CONFIG_FILE))
+        fs::rename(&temp, dir.join(name))
     })();
-    if written.is_err() {
-        let _ = fs::remove_file(&temp);
-        return Err(CONFIG_UNSAVED.into());
+    if let Err(e) = written {
+        if e.kind() != ErrorKind::AlreadyExists {
+            let _ = fs::remove_file(&temp);
+        }
+        return Err(e);
     }
+    sync_dir(dir);
+    Ok(())
+}
+
+fn sync_dir(dir: &Path) {
     #[cfg(unix)]
     {
         let _ = fs::File::open(dir).and_then(|d| d.sync_all());
     }
-    Ok(())
+    #[cfg(not(unix))]
+    {
+        let _ = dir;
+    }
+}
+
+/// Entfernt eine Testbestätigung. Fehlt sie bereits, ist das in Ordnung.
+fn clear_tested(dir: &Path) -> std::io::Result<()> {
+    match fs::remove_file(dir.join(TESTED_FILE)) {
+        Ok(()) => {
+            sync_dir(dir);
+            Ok(())
+        }
+        Err(e) if e.kind() == ErrorKind::NotFound => Ok(()),
+        Err(e) => Err(e),
+    }
+}
+
+/// Speichert die Geräteauswahl vollständig oder gar nicht. Weicht sie von der
+/// bisherigen ab, wird eine vorhandene Testbestätigung vorher verworfen.
+pub fn store_config(dir: &Path, config: &DeviceConfig) -> Result<(), String> {
+    validate(config)?;
+    let bytes = serde_json::to_vec_pretty(config).map_err(|_| CONFIG_UNSAVED)?;
+    let _guard = store_lock();
+    // Unlesbare bisherige Auswahl gilt als geändert.
+    let unchanged = load_config(dir).is_ok_and(|previous| previous == *config)
+        && dir.join(CONFIG_FILE).exists();
+    if !unchanged {
+        clear_tested(dir).map_err(|_| CONFIG_UNSAVED)?;
+    }
+    write_atomic(dir, CONFIG_FILE, CONFIG_TEMP, &bytes).map_err(|_| CONFIG_UNSAVED.into())
+}
+
+/// Inhalt von `geraete-test.json`: die Auswahl, mit der der Test bestanden wurde.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase", deny_unknown_fields)]
+struct TestedRecord {
+    tested_config: DeviceConfig,
+}
+
+fn read_tested(dir: &Path) -> Option<DeviceConfig> {
+    let raw = fs::read(dir.join(TESTED_FILE)).ok()?;
+    serde_json::from_slice::<TestedRecord>(&raw)
+        .ok()
+        .map(|record| record.tested_config)
+        .filter(|config| validate(config).is_ok() && config.printer.is_some())
+}
+
+/// Gilt die Testbestätigung für die aktuell gespeicherte Geräteauswahl?
+/// Fehlende, beschädigte oder zu einer anderen Auswahl gehörende Bestätigungen
+/// ergeben `false`.
+pub fn load_tested(dir: &Path) -> Result<bool, String> {
+    let _guard = store_lock();
+    let current = load_config(dir)?;
+    if current.printer.is_none() {
+        return Ok(false);
+    }
+    Ok(read_tested(dir).is_some_and(|tested| tested == current))
+}
+
+/// Bestätigt oder widerruft den Gerätetest für `config`. Eine Bestätigung wird
+/// nur angenommen, wenn `config` der gespeicherten Auswahl entspricht.
+/// Löst selbst keinen Geräteauftrag aus.
+pub fn store_tested(dir: &Path, config: &DeviceConfig, tested: bool) -> Result<(), String> {
+    let _guard = store_lock();
+    if !tested {
+        return clear_tested(dir).map_err(|_| TESTED_UNSAVED.into());
+    }
+    validate(config)?;
+    if config.printer.is_none() {
+        return Err(TESTED_NO_PRINTER.into());
+    }
+    if !dir.join(CONFIG_FILE).exists() || load_config(dir)? != *config {
+        return Err(TESTED_STALE.into());
+    }
+    let record = TestedRecord {
+        tested_config: config.clone(),
+    };
+    let bytes = serde_json::to_vec_pretty(&record).map_err(|_| TESTED_UNSAVED)?;
+    write_atomic(dir, TESTED_FILE, TESTED_TEMP, &bytes).map_err(|_| TESTED_UNSAVED.into())
 }
 
 fn create_dir(dir: &Path) -> std::io::Result<()> {
@@ -422,7 +555,10 @@ fn deliver(
         PrinterState::Queued(_) => return Err(DeviceError::QueueNotEmpty(name)),
     }
     let job = transport.submit(printer, document, data)?;
-    let mut outcome = Failure::Timeout;
+    // `None`: Der Auftrag hat die Warteschlange nicht rechtzeitig verlassen.
+    // `Some`: Die Warteschlange hat einen Fehler gemeldet. Dieser Auftrag kann
+    // danach nie mehr als erfolgreich gelten.
+    let mut failed: Option<Failure> = None;
     for check in 0..patience.checks {
         if check > 0 {
             std::thread::sleep(patience.interval);
@@ -431,19 +567,36 @@ fn deliver(
             Ok(JobState::Delivered) => return Ok(()),
             Ok(JobState::Pending) => {}
             Ok(JobState::Failed(why)) => {
-                outcome = why;
+                failed = Some(why);
                 break;
             }
             Err(_) => {}
         }
     }
     // Nicht übergebene Aufträge nie liegen lassen: kein verspäteter Druck, keine späte Ladenöffnung.
-    match transport.cancel(printer, job) {
-        Ok(()) => Err(DeviceError::Discarded(name, outcome)),
-        Err(_) => match transport.job(printer, job) {
-            Ok(JobState::Delivered) => Ok(()),
-            _ => Err(DeviceError::Stuck(name)),
-        },
+    if transport.cancel(printer, job).is_ok() {
+        return Err(DeviceError::Discarded(
+            name,
+            failed.unwrap_or(Failure::Timeout),
+        ));
+    }
+    settle_after_failed_cancel(transport.job(printer, job), failed, name)
+}
+
+/// Ergebnis, wenn das Löschen eines nicht übergebenen Auftrags scheiterte.
+fn settle_after_failed_cancel(
+    state: Result<JobState, DeviceError>,
+    failed: Option<Failure>,
+    name: String,
+) -> Result<(), DeviceError> {
+    match (state, failed) {
+        // Nach einer Zeitüberschreitung hat Windows den Auftrag inzwischen übergeben.
+        (Ok(JobState::Delivered), None) => Ok(()),
+        // Gemeldeter Fehler, Auftrag ist aber nicht mehr in der Warteschlange:
+        // nichts kann später drucken, der Fehler bleibt bestehen.
+        (Ok(JobState::Delivered), Some(why)) => Err(DeviceError::Discarded(name, why)),
+        (Ok(JobState::Pending | JobState::Failed(_)), _) => Err(DeviceError::Stuck(name)),
+        (Err(_), _) => Err(DeviceError::Unclear(name)),
     }
 }
 
@@ -532,9 +685,18 @@ fn now() -> String {
     jiff::Zoned::now().strftime("%d.%m.%Y %H:%M:%S").to_string()
 }
 
-#[tauri::command(async)]
-pub fn list_printers() -> Result<Vec<String>, String> {
-    printers(transport().as_ref())
+// Treiberaufrufe können schon beim Öffnen der Warteschlange hängen.
+// Keine Tokio-Worker blockieren, die Zahlungen und Abgleich bearbeiten.
+#[tauri::command]
+pub async fn list_printers() -> Result<Vec<String>, String> {
+    static LISTING: AtomicBool = AtomicBool::new(false);
+    let guard = Exclusive::acquire(&LISTING)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let _guard = guard;
+        printers(transport().as_ref())
+    })
+    .await
+    .map_err(|_| "Druckerliste konnte nicht geladen werden.")?
 }
 
 #[tauri::command(async)]
@@ -549,25 +711,57 @@ pub fn save_device_config(app: tauri::AppHandle, config: DeviceConfig) -> Result
 }
 
 #[tauri::command(async)]
-pub fn test_printer(app: tauri::AppHandle) -> Result<(), String> {
-    let config = load_config(&config_dir(&app)?)?;
-    let transport = transport();
-    let station = Station {
-        transport: transport.as_ref(),
-        patience: PRINT_PATIENCE,
-        lock: &ACTIVE,
-    };
-    station.print_test(&config, &now())
+pub fn get_device_tested(app: tauri::AppHandle) -> Result<bool, String> {
+    load_tested(&config_dir(&app)?)
 }
 
 #[tauri::command(async)]
-pub fn open_drawer(app: tauri::AppHandle) -> Result<(), String> {
-    let config = load_config(&config_dir(&app)?)?;
-    let transport = transport();
-    let station = Station {
-        transport: transport.as_ref(),
-        patience: DRAWER_PATIENCE,
-        lock: &ACTIVE,
-    };
-    station.kick_drawer(&config)
+pub fn set_device_tested(
+    app: tauri::AppHandle,
+    config: DeviceConfig,
+    tested: bool,
+) -> Result<(), String> {
+    store_tested(&config_dir(&app)?, &config, tested)
+}
+
+#[tauri::command]
+pub async fn test_printer(app: tauri::AppHandle) -> Result<(), String> {
+    let dir = config_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = load_config(&dir)?;
+        store_tested(&dir, &config, false)?;
+        let transport = transport();
+        let station = Station {
+            transport: transport.as_ref(),
+            patience: PRINT_PATIENCE,
+            lock: &ACTIVE,
+        };
+        station.print_test(&config, &now())
+    })
+    .await
+    .map_err(|_| format!("{QUEUE_UNCLEAR}Testdruck abgebrochen."))?
+}
+
+#[tauri::command]
+pub async fn open_drawer(app: tauri::AppHandle, test: bool) -> Result<(), String> {
+    let dir = config_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = load_config(&dir)?;
+        if test {
+            store_tested(&dir, &config, false)?;
+        } else if !load_tested(&dir)? {
+            return Err(
+                "Bitte zuerst unter Schicht → Geräte Testbon und Lade bestätigen.".to_owned(),
+            );
+        }
+        let transport = transport();
+        let station = Station {
+            transport: transport.as_ref(),
+            patience: DRAWER_PATIENCE,
+            lock: &ACTIVE,
+        };
+        station.kick_drawer(&config)
+    })
+    .await
+    .map_err(|_| format!("{QUEUE_UNCLEAR}Ladenöffnung abgebrochen."))?
 }

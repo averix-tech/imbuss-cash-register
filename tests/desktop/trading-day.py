@@ -203,19 +203,30 @@ def history_search(proc, number):
     h.hover_ready(proc, 548, 144)
     h.enter(proc, 208, 144, str(number))
     h.tap(548, 144)
+    # Erst der blaue Text „Gefiltert · Beleg-Nr. …“ unter dem Suchfeld
+    # bestätigt den Wechsel von der alten Liste zum Suchergebnis.
+    def filtered(rgb):
+        return sum(rgb[3*(1024*y+123):3*(1024*y+285)].count(bytes.fromhex("164eb2"))
+                   for y in range(182, 251)) > 80
+    h.wait_screen(proc, filtered, "Belegfilter wurde nicht übernommen")
 
 
 def storno_and_refund(proc, home):
     original = DAY["sales"][REVERSED_SALE - 1]
     history_search(proc, REVERSED_SALE)
 
-    def storno_y():
+    button = None
+    def storno_ready():
+        nonlocal button
         rgb = h.quiet(proc)
         edges = [y for y in range(260, 675)
                  if rgb[3*(1024*y+778):3*(1024*y+840)].count(STORNO_EDGE) > 45]
-        return (edges[0] + edges[-1]) // 2 if len(edges) >= 2 else None
-    h.wait_for(proc, storno_y, "Stornoknopf fehlt")
-    h.tap(800, storno_y(), ready=True)
+        center = (edges[0] + edges[1]) // 2 if len(edges) == 2 and edges[1] - edges[0] == 43 else None
+        stable = center is not None and button == center
+        button = center
+        return stable
+    h.wait_for(proc, storno_ready, "Stornoknopf fehlt")
+    h.tap(800, button, ready=True)
     h.enter(proc, 511, 494, "Falsches Gericht")
     h.tap(641, 603, ready=True)
     expect_sales(proc, home, DAY["receipts"])
@@ -239,7 +250,21 @@ def storno_and_refund(proc, home):
                       [("confirmed",)])
         h.expect_rows(proc, conn, "SELECT kind,amount_cents FROM journal_entries WHERE kind='card_refund'",
                       [("card_refund", -original["card"])])
+    # SQLite ist schon vor der Antwort an die Oberfläche aktualisiert.
+    # Erst nach der sichtbaren Erstattung ist der Verlauf wieder bedienbar.
+    # Stornierte Belege haben 86 % Deckkraft. Beim Compositing schwankt
+    # das Grün geringfügig. Rechts vom Text liegt ein durchgehender Streifen.
+    def refund_visible(rgb):
+        green = 0
+        for y in range(430, 640):
+            i = 3 * (1024*y + 800)
+            red, lime, blue = rgb[i:i+3]
+            if 223 <= red <= 233 and 243 <= lime <= 250 and 230 <= blue <= 240:
+                green += 1
+        return green >= 22
+    h.wait_screen(proc, refund_visible, "Bestätigung der Kartenerstattung fehlt im Verlauf")
     h.key("Escape")
+    h.wait_screen(proc, lambda rgb: rgb.count(FOOD) > 20000, "Verlauf noch offen")
 
 
 def close_shift(proc, home, screenshot_dir):
@@ -321,19 +346,54 @@ def daily_report(proc, home):
     return text
 
 
+def create_backup_button(proc):
+    """Erst nach Passwortprüfung und Scrollende genau einen Tipp senden."""
+    # Am linken Rand der Taste ist der Hintergrund nicht vom Text verdeckt.
+    # Vor dem ersten Absenden ist die Taste auch bei ungleichen Passwörtern
+    # blau. Daher zusätzlich die rote Feldmeldung und die ganze Höhe prüfen.
+    x = 105
+
+    def bounds(rgb):
+        left = b"".join(rgb[3*(1024*y+50):3*(1024*y+490)] for y in range(360, 680))
+        if DANGER in left:
+            return None
+        rows = [y for y in range(490, 682) if rgb[3*(1024*y+x):3*(1024*y+x+1)] == ACTIVE]
+        if len(rows) < 50 or rows[-1] - rows[0] + 1 != len(rows):
+            return None
+        return rows[0], rows[-1]
+
+    def ready():
+        h.xdo("mousemove", 200, 15)
+        first = bounds(h.quiet(proc))
+        if not first or bounds(h.quiet(proc)) != first:
+            return False
+        top, bottom = first
+        center = (top + bottom) // 2
+        h.xdo("mousemove", x, center)
+        rgb = h.quiet(proc)
+        # Beim Überfahren wird das Blau abgedunkelt. Die Mitte muss immer
+        # noch auf der Taste liegen, auch bei verspäteten Layoutänderungen.
+        for y in (center - 15, center, center + 15):
+            pixel = rgb[3*(1024*y+x):3*(1024*y+x+1)]
+            if pixel == ACTIVE or any(abs(c - ref) > 15 for c, ref in zip(pixel, ACTIVE)):
+                return False
+        h.click(x, center)
+        return True
+
+    h.wait_for(proc, ready, "Sicherung erstellen: Passwortfehler oder keine stabile Taste")
+
+
 def verified_backup(proc, target):
     h.tap(865, 108, ready=True)
     h.enter(proc, 268, 498, str(target))
     # Passwortfelder lassen sich nicht über die Zwischenablage zurücklesen.
-    # Der Erstellen-Knopf wird erst mit zwei gleichen, ausreichend langen
-    # Passwörtern aktiv; das ist der sichtbare Nachweis der Eingabe.
+    # Erst nach der vollständigen Eingabe darf die Feldmeldung verschwinden.
     for x in (156, 381):
         h.tap(x, 584, effect=False)
         h.xdo("type", "--delay", 60, BACKUP_PASSWORD)
     h.quiet(proc)
     h.xdo("mousemove", 500, 400, "click", "--repeat", 5, "--delay", 40, 5, "mousemove", 200, 15)
-    y = h.button_y(proc, 268, 520, 680)
-    h.tap(268, y, ready=True)
+    create_backup_button(proc)
     h.wait_for(proc, lambda: target.exists() and target.stat().st_size > 1000, "Sicherungsdatei fehlt")
     assert target.stat().st_mode & 0o777 == 0o600, oct(target.stat().st_mode)
     h.wait_screen(proc, lambda rgb: rgb.count(OK_GREEN) > 8000, "Erfolgsmeldung der Sicherung fehlt")

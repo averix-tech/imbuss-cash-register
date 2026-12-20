@@ -266,7 +266,7 @@ Imbuss-bude-Installation, kein Datenordner. Netzwerk getrennt.
 | 6 | Touch: Artikel, Beilagen, Menge, Zahlung, Bildschirmtastatur in Eingabefeldern | jede Berührung löst genau eine Aktion aus, kein Zoom, keine Textmarkierung beim Wischen |
 | 7 | Ersteinrichtung: Betrieb, Sortiment, eigene Taste anlegen | Änderungen nach Neustart vorhanden |
 | 8 | Gerätetest Drucker | Testbeleg mit Umlauten und lesbarem QR-Code |
-| 9 | Kassenlade laut Gerätetest der Ersteinrichtung | öffnet zuverlässig, schließt mechanisch sauber |
+| 9 | Kassenlade laut [Geräteprotokoll](geraeteabnahme.md) prüfen. Nach den Fehlertests Testbon und Lade erneut bestätigen, Kasse neu starten und in der Demoschicht einen Barverkauf buchen. | „Lade öffnen“ erscheint und löst genau einen Impuls aus. Die Lade schließt mechanisch sauber. |
 | 10 | Papier entnehmen, Barverkauf abschließen, Druck schlägt fehl; Papier einlegen, Beleg erneut drucken | genau ein Verkauf im Verlauf, Kopie als solche gekennzeichnet, kein zweiter Umsatz |
 | 11 | Drucker ausschalten, Verkauf, Drucker einschalten, Nachdruck | wie Nr. 10 |
 | 12 | Signaturkarte an separater Testkasse gemäß README prüfen, Karte ziehen, wieder stecken und Sammelbeleg erstellen | Ausfall wird angezeigt, Signatur nach Wiedereinstecken wieder aktiv |
@@ -305,7 +305,7 @@ am Stand gelten weiterhin Abschnitt 8 und das [Geräteprotokoll](geraeteabnahme.
 | --- | --- | --- |
 | Geld und RKSV | Der [Verkaufstag](../tests/desktop/trading-day.md) lief zweimal durch, einmal auf einem CPU-Kern. Vier Verkäufe, ein Storno, 27,70 € Umsatz, 124,60 € Soll und Ist. Der separate Kartensimulator prüfte acht Fiskalbelege einschließlich Ausfall und Sammelbeleg. | Kassen-ID, Steuersätze, echte Karte, Registrierung und Startbelegprüfung bestätigen. |
 | Offline und Datenbestand | Der PDF-Nachdruck nach Abbruch ließ Buchungen und Journal unverändert. Geprüfte Sicherung, Neustart und Wiederherstellung auf einer leeren Testkasse bestanden. Vertauschte Datenbanken wurden abgelehnt. | Offline-Start unter Windows und Wiederanlauf mit den vorgesehenen Datenträgern testen. |
-| Bedienung | Die Desktop-App öffnete die Ersteinrichtung. Der Belegkopf wurde gespeichert, der Gerätetest meldete die fehlende Windows-Anbindung unter Linux. Layoutprüfungen für Sortiment, Wiederanlauf und Belege bestanden. | Touch, Skalierung, Papierausgabe und Ladenöffnung am Terminal bestätigen. |
+| Bedienung | Die Desktop-App öffnete die Ersteinrichtung. Der Belegkopf wurde gespeichert, der Gerätetest meldete die fehlende Windows-Anbindung unter Linux. Nach simulierter Inbetriebnahme blieb der Probelauf gesperrt. Layoutprüfungen für Sortiment, Wiederanlauf und Belege bestanden. | Touch, Skalierung, Papierausgabe und Ladenöffnung am Terminal bestätigen. |
 | Sicherheit | Prüfsumme des Cross-Builds verifiziert, falsche Prüfsumme abgelehnt. Das Geräteprotokoll sendet feste Befehle. Die Wiederherstellung wies eine beschädigte Sicherung und einen falschen Belegnachweis ab. | Vertrauenswürdige Installationsquelle, Schutz des Kassenkontos und Zugriff auf PIN und Sicherungen prüfen. Codesignatur fehlt. |
 
 Diese Softwareprüfungen ersetzen weder die unabhängigen Reviews noch die Freigabe am Stand.

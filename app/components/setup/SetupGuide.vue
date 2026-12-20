@@ -21,7 +21,10 @@ type StepId = Exclude<SetupTarget, 'backup'>
 const props = defineProps<{
   /** Erledigte Schritte, z. B. ['business', 'catalog']. Unbekannte Einträge werden ignoriert. */
   completed: string[]
-  /** Demokasse: Belege sind Übungsbelege, kein Echtbetrieb. */
+  /**
+   * Demokasse: Belege sind Übungsbelege, kein Echtbetrieb. Nur dann wird der
+   * Probelauf angeboten; ohne bestätigten Demomodus gilt jede Buchung als echt.
+   */
   demo: boolean
 }>()
 
@@ -118,11 +121,15 @@ const STEPS: Step[] = [
   },
 ]
 
-const done = computed(() => new Set(props.completed.filter(id => STEPS.some(step => step.id === id))))
+/** Probelauf mit Testverkäufen nur auf der Demokasse, sonst entstehen echte Umsätze. */
+const trialAvailable = computed(() => props.demo === true)
+const applies = (id: StepId) => id !== 'shift' || trialAvailable.value
+const required = computed(() => STEPS.filter(step => applies(step.id)))
+const done = computed(() => new Set(props.completed.filter(id => required.value.some(step => step.id === id))))
 const doneCount = computed(() => done.value.size)
-const allDone = computed(() => doneCount.value === STEPS.length)
+const allDone = computed(() => doneCount.value === required.value.length)
 const fresh = computed(() => doneCount.value === 0)
-const nextStep = computed(() => STEPS.find(step => !done.value.has(step.id)))
+const nextStep = computed(() => required.value.find(step => !done.value.has(step.id)))
 const selectedId = ref<StepId>(nextStep.value?.id ?? 'business')
 const selected = computed(() => STEPS.find(step => step.id === selectedId.value) ?? STEPS[0]!)
 
@@ -131,12 +138,19 @@ watch(nextStep, (next, previous) => {
   if (next && next.id !== previous?.id && done.value.has(selectedId.value)) selectedId.value = next.id
 })
 
-function status(id: StepId): 'done' | 'next' | 'open' {
+function status(id: StepId): 'done' | 'next' | 'open' | 'skip' {
+  if (!applies(id)) return 'skip'
   if (done.value.has(id)) return 'done'
   return nextStep.value?.id === id ? 'next' : 'open'
 }
 
-const STATUS_TEXT = { done: 'Erledigt', next: 'Als Nächstes', open: 'Offen' } as const
+const STATUS_TEXT = { done: 'Erledigt', next: 'Als Nächstes', open: 'Offen', skip: 'Nur Demokasse' } as const
+
+/** Nie zum Probelauf führen, wenn kein bestätigter Demomodus vorliegt. */
+function go(id: StepId): void {
+  if (!applies(id)) return
+  emit('navigate', id)
+}
 </script>
 
 <template>
@@ -144,17 +158,17 @@ const STATUS_TEXT = { done: 'Erledigt', next: 'Als Nächstes', open: 'Offen' } a
     <header class="sg-head">
       <div class="sg-title">
         <h1 id="setup-guide-title">Ersteinrichtung</h1>
-        <p class="sg-progress-text">{{ doneCount }} von {{ STEPS.length }} Schritten erledigt</p>
+        <p class="sg-progress-text">{{ doneCount }} von {{ required.length }} Schritten erledigt</p>
       </div>
       <div
         class="sg-progress"
         role="progressbar"
         aria-label="Fortschritt der Ersteinrichtung"
         aria-valuemin="0"
-        :aria-valuemax="STEPS.length"
+        :aria-valuemax="required.length"
         :aria-valuenow="doneCount"
       >
-        <span :style="{ width: `${(doneCount / STEPS.length) * 100}%` }" />
+        <span :style="{ width: `${(doneCount / required.length) * 100}%` }" />
       </div>
       <button type="button" class="sg-later" @click="emit('dismiss')">
         <component :is="fresh ? X : Clock3" :size="20" aria-hidden="true" />
@@ -200,9 +214,16 @@ const STATUS_TEXT = { done: 'Erledigt', next: 'Als Nächstes', open: 'Offen' } a
           <CirclePlay :size="20" aria-hidden="true" />
           <span><strong>Demokasse:</strong> Hier entstehen nur Übungsbelege. Den Probelauf vor der RKSV-Inbetriebnahme abschließen.</span>
         </p>
+        <p v-else class="sg-banner sg-banner--live" role="note">
+          <ShieldCheck :size="20" aria-hidden="true" />
+          <span>
+            <strong>Kein bestätigter Demomodus.</strong> Im Echtbetrieb ist jeder reguläre Verkauf ein echter Umsatz mit Beleg und zählt im Tagesbericht.
+            Einen Probelauf mit Testverkäufen gibt es nur auf einer Demokasse.
+          </span>
+        </p>
 
         <p v-if="fresh" class="sg-intro">
-          Willkommen! In fünf Schritten wird der Stand startklar. Die Kasse arbeitet offline. Für die Registrierung ist Internet nötig.
+          Willkommen! In {{ required.length === 5 ? 'fünf' : 'vier' }} Schritten wird der Stand startklar. Die Kasse arbeitet offline. Für die Registrierung ist Internet nötig.
           Weiter geht es jederzeit unter „Schicht → Ersteinrichtung“. Wird ein defektes Gerät ersetzt,
           bitte zuerst die Sicherung wiederherstellen statt neu einzurichten.
         </p>
@@ -212,7 +233,7 @@ const STATUS_TEXT = { done: 'Erledigt', next: 'Als Nächstes', open: 'Offen' } a
             <span class="sg-card-icon" aria-hidden="true"><component :is="selected.icon" :size="28" /></span>
             <div>
               <h2 :id="`sg-step-${selected.id}`">{{ selected.title }}</h2>
-              <p>{{ selected.summary }}</p>
+              <p>{{ status(selected.id) === 'skip' ? 'Der Probelauf ist hier gesperrt.' : selected.summary }}</p>
             </div>
             <span class="sg-badge" :class="`sg-badge--${status(selected.id)}`">
               <CircleCheck v-if="status(selected.id) === 'done'" :size="18" aria-hidden="true" />
@@ -221,7 +242,14 @@ const STATUS_TEXT = { done: 'Erledigt', next: 'Als Nächstes', open: 'Offen' } a
             </span>
           </div>
 
-          <ul class="sg-tasks">
+          <div v-if="status(selected.id) === 'skip'" class="sg-note sg-note--live" role="note">
+            <p><strong>Kein Probelauf auf dieser Kasse.</strong></p>
+            <p>
+              Im Echtbetrieb wird jeder reguläre Verkauf als echter Umsatz gebucht. Auch Stornos bleiben im Tagesbericht. Bitte keine Übungsverkäufe buchen.
+            </p>
+            <p>Geübt wird auf einer separaten Demokasse. Drucker und Lade lassen sich hier ohne Buchung unter „Geräte“ prüfen.</p>
+          </div>
+          <ul v-else class="sg-tasks">
             <li v-for="task in selected.tasks" :key="task">{{ task }}</li>
           </ul>
 
@@ -232,13 +260,13 @@ const STATUS_TEXT = { done: 'Erledigt', next: 'Als Nächstes', open: 'Offen' } a
             Erst nach erfolgreicher Prüfung des Startbelegs gibt die Kasse den Echtbetrieb frei.
           </p>
 
-          <div class="sg-card-foot">
+          <div v-if="status(selected.id) !== 'skip'" class="sg-card-foot">
             <span class="sg-where">Kassenmenü · {{ selected.where }}</span>
             <button
               type="button"
               class="sg-go"
               :class="{ 'sg-go--secondary': status(selected.id) === 'done' }"
-              @click="emit('navigate', selected.id)"
+              @click="go(selected.id)"
             >
               {{ status(selected.id) === 'done' ? 'Erneut öffnen' : selected.action }}
               <ArrowRight :size="20" aria-hidden="true" />
@@ -381,6 +409,7 @@ ol { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: col
 .sg-banner svg { flex: 0 0 auto; margin-top: 2px; }
 .sg-banner--demo { background: #fff1d6; color: #6b3900; }
 .sg-banner--lock { background: #e8eef6; color: #233c57; }
+.sg-banner--live { background: #fdecea; color: #7c1f20; }
 
 .sg-card {
   display: flex;
@@ -417,9 +446,14 @@ h2 { margin: 0; font-size: 1.3rem; line-height: 1.25; }
 .sg-badge--done { background: #e3f6ea; color: #17603a; }
 .sg-badge--next { background: #e0eaff; color: #1849a9; }
 .sg-badge--open { background: #eef2f6; color: #465e78; }
+.sg-badge--skip { background: #fff4ed; color: #7a2709; }
 .sg-tasks { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; }
 .sg-tasks li::marker { color: var(--primary); }
 .sg-note { margin: 0; padding: 10px 12px; border-left: 4px solid #f5a524; background: #fffaf0; color: #5c3200; border-radius: 6px; }
+.sg-note--live { display: flex; flex-direction: column; gap: 6px; border-left-color: #c4320a; background: #fff4ed; color: #7a2709; }
+.sg-note--live p { margin: 0; }
+.sg-step--skip .sg-step-text small { color: #7a2709; font-weight: 700; }
+.sg-step--skip .sg-step-no { border-style: dashed; }
 .sg-card-foot { display: flex; align-items: center; justify-content: space-between; gap: 12px; flex-wrap: wrap; }
 .sg-where { color: var(--muted); font-size: .95rem; }
 .sg-go {

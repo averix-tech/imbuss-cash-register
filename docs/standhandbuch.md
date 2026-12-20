@@ -52,7 +52,10 @@ Die Ersteinrichtung öffnet sich beim ersten Start. Unter **Schicht →
 Ersteinrichtung** geht es später weiter. Nach dem Speichern von Belegkopf
 und Sortiment, der Bestätigung der Geräte und dem Abschluss einer Schicht
 mit Barverkauf markiert die Kasse die jeweiligen Schritte. Die Häkchen
-bleiben lokal im Benutzerprofil. Der Probelauf ersetzt keine Abnahme.
+bleiben lokal im Benutzerprofil. Die Gerätebestätigung liegt separat neben
+der Geräteauswahl und bleibt auch bei leerem WebView-Cache erhalten.
+Der Probelauf ist nur vor der Inbetriebnahme im bestätigten Demomodus möglich.
+Im Echtbetrieb gehen reguläre Verkäufe und Stornos in den Umsatz ein.
 
 Nach einem bestätigten Gerätetest mit Lade erscheint bei einer neuen
 Barbuchung (auch geteilt oder Storno mit Baranteil) **Lade öffnen**.
@@ -381,7 +384,10 @@ Prüfen: Im **Verlauf** steht der Verkauf genau einmal.
 3. Kabel zwischen Lade und Bondrucker sowie Schloss (Stellung „Betrieb“) prüfen.
 4. Leitung informieren. Bargeld beim Kassensturz wie gewohnt zählen.
 
-Hinweis: In dieser Fassung öffnet die Kasse die Lade nicht automatisch (Abschnitt 1).
+Bei unklarem Öffnungsimpuls die Lade beaufsichtigen. Unter **Schicht → Geräte**
+die Meldung lesen, den ausstehenden Geräteauftrag in Windows prüfen und
+gegebenenfalls abbrechen. Erst bei wirklich leerer Warteschlange **Warteschlange
+geprüft und leer** wählen. Dann Testbon und Lade erneut prüfen und bestätigen.
 
 ### 15.4 Unbekannter Zahlungsstatus
 

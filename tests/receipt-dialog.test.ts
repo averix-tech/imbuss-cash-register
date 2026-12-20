@@ -465,6 +465,21 @@ describe('Sonderbeleg drucken', () => {
     expect(Object.keys(wrapper.emitted()).filter(name => name !== 'click')).toEqual([])
   })
 
+  it('verlangt eine Antwort vor dem Schließen über X oder Escape', async () => {
+    vi.spyOn(window, 'print').mockImplementation(() => {})
+    const wrapper = special()
+    await wrapper.get('.receipt-print-button').trigger('click')
+    const close = wrapper.get('.receipt-icon-button')
+    expect(close.attributes('disabled')).toBeDefined()
+    await close.trigger('click')
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(wrapper.emitted('close')).toBeUndefined()
+    await wrapper.get('.receipt-not-printed').trigger('click')
+    expect(wrapper.get<HTMLButtonElement>('.receipt-icon-button').element.disabled).toBe(false)
+    window.dispatchEvent(new KeyboardEvent('keydown', { key: 'Escape' }))
+    expect(wrapper.emitted('close')).toHaveLength(1)
+  })
+
   it('meldet einen Druckfehler mit Wiederholung', async () => {
     vi.spyOn(window, 'print').mockImplementation(() => { throw new Error('kein Drucker') })
     const wrapper = special()
