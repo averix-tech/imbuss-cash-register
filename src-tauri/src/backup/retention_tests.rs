@@ -49,6 +49,55 @@ fn snapshot(root: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
     files
 }
 
+fn corrupt_catalog(set: &Path) {
+    let rows = Connection::open(set.join("demo.sqlite3"))
+        .unwrap()
+        .execute(
+            "UPDATE catalog_products SET name = x'FF' WHERE position = 0",
+            [],
+        )
+        .unwrap();
+    assert_eq!(rows, 1);
+}
+
+#[test]
+fn unreadable_current_catalog_requires_replacement_without_generation_change() {
+    let temp = Temp::new("aktuell-defekt");
+    let dir = &temp.0;
+    let root = dir.join("sicherungen");
+    let reg = Register::default();
+    reg.recover(dir).unwrap();
+    assert!(!maintain_at(&reg, dir, at(0)).unwrap().failed);
+    let original = set_path(&root, at(0));
+    let (_, generation) = reg.backup_identity(dir).unwrap();
+    corrupt_catalog(&original);
+    assert_eq!(verify_backup(&original).unwrap(), generation);
+    assert!(trial_restore(&original, &dir.join("defekt")).is_err());
+    drop(reg);
+
+    let restarted = Register::default();
+    restarted.recover(dir).unwrap();
+    assert_eq!(restarted.backup_identity(dir).unwrap().1, generation);
+    let blocked = root.join(format!(".neu-{}", stamp(at(1))));
+    File::create(&blocked).unwrap();
+    let status = maintain_at(&restarted, dir, at(1)).unwrap();
+    assert!(status.failed && status.overdue, "{status:?}");
+    fs::remove_file(blocked).unwrap();
+
+    let status = maintain_at(&restarted, dir, at(2)).unwrap();
+    assert!(
+        !status.failed && status.overdue && !status.cleanup_failed,
+        "{status:?}"
+    );
+    let replacement = set_path(&root, at(2));
+    assert_eq!(verify_backup(&replacement).unwrap(), generation);
+    trial_restore(&replacement, &dir.join("ersatz")).unwrap();
+    assert!(original.exists());
+    let status = maintain_at(&restarted, dir, at(3)).unwrap();
+    assert!(!status.failed && !status.overdue && !status.cleanup_failed);
+    assert!(!set_path(&root, at(3)).exists());
+}
+
 #[test]
 fn cleanup_removes_only_oldest_own_verified_backup_among_mixed_sets() {
     let own_temp = Temp::new("aufbewahrung-eigen");
@@ -93,6 +142,12 @@ fn cleanup_removes_only_oldest_own_verified_backup_among_mixed_sets() {
     let second = local(4, "Imbuss Stand 2");
     save(&other, &other_dir, 5, "Fremdbude mitte");
     let third = local(6, "Imbuss Stand 3");
+    // Eine Kopie mit führender Null hat denselben Prüfvermerk und Zeitstempel.
+    let duplicate = root.join(format!("stand-0{}", stamp(at(6))));
+    fs::create_dir(&duplicate).unwrap();
+    for file in ["geprueft", "demo.sqlite3", "checkout.sqlite3"] {
+        fs::copy(third.join(file), duplicate.join(file)).unwrap();
+    }
     let bad_marker = local(7, "Falscher Prüfvermerk");
     fs::write(
         bad_marker.join("geprueft"),
@@ -104,13 +159,7 @@ fn cleanup_removes_only_oldest_own_verified_backup_among_mixed_sets() {
     // SQLite ist intakt, aber der Artikelname lässt sich nicht mehr laden.
     // Eine gültige Prüfmarke allein belegt keine Wiederherstellbarkeit.
     let bad_catalog = local(9, "Lesefehler");
-    Connection::open(bad_catalog.join("demo.sqlite3"))
-        .unwrap()
-        .execute(
-            "UPDATE catalog_products SET name = x'FF' WHERE position = 0",
-            [],
-        )
-        .unwrap();
+    corrupt_catalog(&bad_catalog);
     assert!(trial_restore(&bad_catalog, &restore_temp.0.join("defekt")).is_err());
 
     // Nur der älteste eigene gültige Stand darf wegfallen. Alle anderen

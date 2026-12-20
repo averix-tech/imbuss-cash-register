@@ -263,6 +263,27 @@ fn own_checked(ts: u128, path: &Path, token: &str) -> Option<i64> {
     (id == token).then_some(saved)
 }
 
+/// Bei intakter Datenbankstruktur können z. B. Artikeldaten unlesbar sein.
+/// Lokale Kopierfehler erlauben keine Aussage über den Sicherungsstand.
+fn restorable_generation(
+    ts: u128,
+    path: &Path,
+    token: &str,
+    work: &Path,
+) -> Result<Option<i64>, String> {
+    let Some(saved) = own_checked(ts, path, token) else {
+        return Ok(None);
+    };
+    io(fs::create_dir(work))?;
+    let result = probe_checked(path, work);
+    io(fs::remove_dir_all(work))?;
+    match result {
+        Err(ProbeFailure::Local(_)) => Err(FAILED.into()),
+        Err(ProbeFailure::Check(_)) => Ok(None),
+        Ok(_) => Ok(Some(saved)),
+    }
+}
+
 pub fn maintain(register: &Register, dir: &Path) -> Result<Status, String> {
     let _guard = RUNNING.lock().map_err(|_| FAILED)?;
     maintain_at(register, dir, SystemTime::now())
@@ -295,72 +316,70 @@ fn maintain_at(register: &Register, dir: &Path, now: SystemTime) -> Result<Statu
         if let Some(ts) = name
             .strip_prefix("stand-")
             .and_then(|s| s.parse::<u128>().ok())
+            .filter(|ts| name == format!("stand-{ts}"))
         {
             sets.push((ts, entry.path()));
         }
     }
     sets.sort_unstable_by_key(|s| std::cmp::Reverse(s.0));
-    // Eine abgelaufene oder beschädigte Sicherung darf keine Warnung unterdrücken.
-    let mut overdue = true;
-    for (ts, path) in &sets {
-        if *ts > stamp || stamp - ts >= MAX_AGE.as_nanos() {
+    let work = root.join(format!(".neu-probe-{stamp}"));
+    // Den jüngsten wiederherstellbaren eigenen Stand innerhalb der Frist
+    // suchen. Die Bereinigung setzt danach beim nächsten Kandidaten fort.
+    let mut remaining = sets.as_slice();
+    let mut recent = None;
+    while let Some(((ts, path), rest)) = remaining.split_first() {
+        if *ts <= stamp && stamp - ts >= MAX_AGE.as_nanos() {
+            break;
+        }
+        remaining = rest;
+        if *ts > stamp {
             continue;
         }
-        let Some(saved) = own_checked(*ts, path, &token) else {
-            continue;
-        };
-        overdue = false;
-        if saved == generation {
-            return Ok(Status {
-                overdue: false,
-                failed: false,
-                cleanup_failed,
-            });
+        recent = restorable_generation(*ts, path, &token, &work)?;
+        if recent.is_some() {
+            break;
         }
-        break;
     }
-    if publish(register, dir, &root, stamp).is_err() {
+
+    let current = recent == Some(generation);
+    if !current && publish(register, dir, &root, stamp).is_err() {
         return Ok(Status {
-            overdue,
+            overdue: recent.is_none(),
             failed: true,
             cleanup_failed,
         });
     }
-    cleanup_failed |= prune(&sets, &root, stamp, &token).is_err();
+
+    // Auch ohne neue Generation eine fehlgeschlagene Bereinigung wiederholen.
+    // Zur aktuellen Sicherung kommen zwei Vorgänger. Bei einer neuen Generation
+    // ist der soeben geprüfte ältere Stand bereits der erste davon.
+    let keep = if !current && recent.is_some() { 1 } else { 2 };
+    cleanup_failed |= prune(remaining, keep, &token, &work).is_err();
     Ok(Status {
-        overdue: overdue && !sets.is_empty(),
+        overdue: recent.is_none() && !sets.is_empty(),
         failed: false,
         cleanup_failed,
     })
 }
 
-/// Nach erfolgreicher Veröffentlichung die zwei jüngsten geprüften eigenen
-/// Vorgänger behalten, unabhängig von MAX_AGE. Die Liste ist absteigend sortiert.
-fn prune(sets: &[(u128, PathBuf)], root: &Path, stamp: u128, token: &str) -> Result<(), String> {
-    if sets.len() <= 2 {
+fn prune(
+    sets: &[(u128, PathBuf)],
+    mut keep: usize,
+    token: &str,
+    work: &Path,
+) -> Result<(), String> {
+    if sets.len() <= keep {
         return Ok(());
     }
-    let work = root.join(format!(".neu-probe-{stamp}"));
-    let mut kept = 0;
     for (ts, path) in sets {
-        if *ts >= stamp || own_checked(*ts, path, token).is_none() {
+        if restorable_generation(*ts, path, token, work)?.is_none() {
             continue;
         }
-        // Auch bei intakter SQLite-Struktur können z. B. Artikeldaten
-        // unlesbar sein. Vor dem Zählen und Löschen isoliert öffnen.
-        io(fs::create_dir(&work))?;
-        let result = probe_checked(path, &work);
-        io(fs::remove_dir_all(&work))?;
-        match result {
-            Err(ProbeFailure::Local(_)) => return Err(FAILED.into()),
-            Err(ProbeFailure::Check(_)) => continue,
-            Ok(_) => {}
+        if keep > 0 {
+            keep -= 1;
+        } else {
+            io(fs::remove_dir_all(path))?;
         }
-        if kept < 2 {
-            kept += 1;
-            continue;
-        }
-        io(fs::remove_dir_all(path))?;
     }
     Ok(())
 }
@@ -502,16 +521,21 @@ mod tests {
         assert!(verify_backup(&newest).is_ok());
         assert!(newest.join("geprueft").is_file());
         assert_eq!(oldest.exists(), enforced);
-        // Derselbe Stand gilt weiterhin als aktuell und geprüft.
+        // Derselbe Stand ist aktuell, aber der Bereinigungsfehler bleibt sichtbar.
         let status = maintain_at(&reg, &dir, at + Duration::from_secs(1)).unwrap();
         assert!(!status.failed && !status.overdue);
+        assert_eq!(status.cleanup_failed, enforced);
+        assert_eq!(oldest.exists(), enforced);
         if enforced {
             fs::set_permissions(&oldest, fs::Permissions::from_mode(0o700)).unwrap();
         }
-        // Gelingt das Entfernen, bleibt es beim neuesten und zwei Vorgängern.
-        rename_business(&reg, &dir, "Stand 4");
+        // Ohne neue Generation erneut bereinigen, ohne eine Kopie anzulegen.
         let status = maintain_at(&reg, &dir, start + Duration::from_secs(5)).unwrap();
         assert!(!status.failed && !status.overdue && !status.cleanup_failed);
+        assert!(!oldest.exists());
+        for t in [times[1], times[2], at] {
+            assert!(verify_backup(&root.join(format!("stand-{}", stamp(t)))).is_ok());
+        }
         let sets = fs::read_dir(&root)
             .unwrap()
             .filter(|e| {

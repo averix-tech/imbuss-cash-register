@@ -371,15 +371,17 @@ probt sie den Neustart und liest das Sortiment, alle Parkbestellungen und
 alle Seiten des Verkaufsverlaufs. Erst danach erhält der Satz die Datei
 `geprueft` und seinen endgültigen Ordnernamen.
 
-Erst nach einer erfolgreichen Sicherung bereinigt die Kasse ältere Stände.
-Sie prüft die Kassenkennung und den Prüfvermerk und erprobt die
-Wiederherstellung in einem getrennten Ordner. Der neue Stand und die zwei
+Auch wenn seit der letzten Sicherung keine Daten geändert wurden, prüft die
+Kasse die Kassenkennung und den Prüfvermerk und erprobt die Wiederherstellung
+in einem getrennten Ordner. Fehlt ein aktueller, wiederherstellbarer Stand,
+legt sie vor der Bereinigung eine neue Sicherung an. Der aktuelle Stand und die zwei
 jüngsten wiederherstellbaren Vorgänger dieser Kasse bleiben erhalten.
 Fremde und beschädigte Stände bleiben unverändert und zählen dabei nicht mit.
 Sie können daher zusätzlichen Speicherplatz belegen. Bei einem Fehler erscheint ein
 Hinweis mit „Sicherung prüfen“. Fehlt eine aktuelle geprüfte Sicherung,
 weist die Kasse auf die Überfälligkeit hin. Freien Platz und Schreibrechte
-prüfen und die Kontrolle erneut starten.
+prüfen und „Sicherung prüfen“ wählen. Damit wiederholt die Kasse auch eine
+fehlgeschlagene Bereinigung, ohne dass dafür ein neuer Verkauf nötig ist.
 
 Lokale Kopien enthalten auch die RKSV-Konfiguration und den AES-Schlüssel.
 Das Gerät und den Datenordner vor unbefugtem Zugriff schützen. Wird die
