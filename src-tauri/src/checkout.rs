@@ -104,6 +104,10 @@ pub struct Checkout {
     result: Option<SaleResult>,
     #[serde(rename = "reversedBySaleId")]
     reversed_by_sale_id: Option<i64>,
+    /// Offene Phase-2-Anfrage, deren Steuersätze nach 0004 angepasst gelesen
+    /// wurden. Erst die Buchung schreibt die angepasste Anfrage ins Journal.
+    #[serde(skip)]
+    migrated: bool,
 }
 
 struct Session {
@@ -954,6 +958,7 @@ fn form_pair(journal: &Connection, token: Option<String>) -> Result<(), String> 
     )
     .map_err(|_| UNAVAILABLE)?;
     tx.commit().map_err(|_| UNAVAILABLE)?;
+    boundary("paar-journal");
     let tx = journal.unchecked_transaction().map_err(|_| UNAVAILABLE)?;
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS ledger.register_pair(slot INTEGER PRIMARY KEY CHECK(slot=1), token TEXT NOT NULL);",
@@ -967,9 +972,8 @@ fn form_pair(journal: &Connection, token: Option<String>) -> Result<(), String> 
     tx.commit().map_err(|_| UNAVAILABLE.into())
 }
 
-/// Prüft vor der Übernahme eines ungepaarten Altbestands, dass das Journal
-/// eindeutig zur Verkaufsdatei gehört: Bei vorhandenen Verkäufen muss sein
-/// letzter Vorgang genau der neueste Originalverkauf sein.
+/// Bei einem ungepaarten Altbestand muss das Journal den neuesten
+/// Originalverkauf oder eine noch offene Phase-2-Zahlung enthalten.
 fn verify_legacy(journal: &Connection, store: &Store) -> Result<(), String> {
     for table in ["reservation", "released"] {
         let rows: bool = journal
@@ -1004,7 +1008,7 @@ fn verify_legacy(journal: &Connection, store: &Store) -> Result<(), String> {
         (Some(newest), Some(json)) => {
             let request = parse_journal_request(&json).map_err(|_| LEGACY)?;
             if request.request_id != newest {
-                return Err(LEGACY.into());
+                return adopt_phase_two(journal, store, &json, request);
             }
             match store.status(&request) {
                 Ok(Some(_)) => Ok(()),
@@ -1012,6 +1016,89 @@ fn verify_legacy(journal: &Connection, store: &Store) -> Result<(), String> {
             }
         }
     }
+}
+
+/// Phase 2 (fb0d360) schrieb eine Anfrage erst nach der Buchung des
+/// vorherigen Journalvorgangs ins Journal und überschrieb dabei dessen
+/// Eintrag. Eine dort offene Zahlung steht deshalb nicht als neuester
+/// Verkauf in der Verkaufsdatei. Übernommen wird sie nur, wenn sie genau im
+/// Phase-2-Format vorliegt, ihre Buchungs-ID unbenutzt ist und die
+/// vollständige Statusprüfung (Katalog, Zahlungen, unverkaufte und exakt
+/// gleiche Parkbestellung) mit den migrierten Steuersätzen besteht.
+fn adopt_phase_two(
+    journal: &Connection,
+    store: &Store,
+    json: &str,
+    request: SaleRequest,
+) -> Result<(), String> {
+    if !open_phase_two(journal, json, &request.request_id)? {
+        return Err(LEGACY.into());
+    }
+    let candidate = migrated_rates(&request).unwrap_or(request);
+    match store.status(&candidate) {
+        Ok(None) => Ok(()),
+        _ => Err(LEGACY.into()),
+    }
+}
+
+/// Nur nach parse_journal_request aufrufen. Die Pflichtfelder sind bereits
+/// geprüft. Phase 2 hatte weder Trinkgeld noch einen Buchungsanker oder
+/// eigene Katalogrevisionen. Auch spätere Versionen schrieben zeitweise
+/// kein tipCents, ihre eigenen Steuersätze müssen unverändert bleiben.
+fn open_phase_two(journal: &Connection, json: &str, request_id: &str) -> Result<bool, String> {
+    let candidate: bool = journal
+        .query_row(
+            "SELECT NOT EXISTS(SELECT 1 FROM main.checkout_anchor)
+                AND NOT EXISTS(SELECT 1 FROM ledger.sales WHERE request_id=?1)
+                AND EXISTS(SELECT 1 FROM ledger.catalog_meta WHERE revision=1)",
+            [request_id],
+            |r| r.get(0),
+        )
+        .map_err(sql_error)?;
+    if !candidate {
+        return Ok(false);
+    }
+    let raw: serde_json::Value = serde_json::from_str(json).map_err(|_| UNKNOWN)?;
+    let fields =
+        |value: &serde_json::Value, count| value.as_object().is_some_and(|obj| obj.len() == count);
+    Ok(fields(&raw, 6)
+        && raw["payments"]
+            .as_array()
+            .is_some_and(|items| items.iter().all(|payment| fields(payment, 4)))
+        && raw["lines"].as_array().is_some_and(|items| {
+            items.iter().all(|line| {
+                fields(line, 8)
+                    && matches!(line["vatRate"].as_i64(), Some(10 | 20))
+                    && line["extras"]
+                        .as_array()
+                        .is_some_and(|extras| extras.iter().all(|extra| fields(extra, 3)))
+            })
+        }))
+}
+
+/// Wendet die Steuersatzänderung aus `migrations/0004_rates.sql` auf eine
+/// Phase-2-Anfrage an, wie sie die Migration für Parkpositionen ausführt:
+/// Ayran von 20 % auf 10 %, Kornspitz ohne Extras von 10 % auf 4,9 %.
+/// Kornspitz mit Extras bleibt bei 10 %. Nur die damaligen Katalogsätze
+/// werden umgestellt; Beträge, Zahlungen, IDs und Park-ID bleiben gleich.
+/// `None`, wenn keine Position betroffen ist.
+fn migrated_rates(request: &SaleRequest) -> Option<SaleRequest> {
+    let mut copy = request.clone();
+    let mut changed = false;
+    for line in &mut copy.lines {
+        let rate = match (
+            line.product_id.as_str(),
+            line.extras.is_empty(),
+            line.vat_rate,
+        ) {
+            ("ayran", _, 200) => 100,
+            ("kornspitz", true, 100) => 49,
+            _ => continue,
+        };
+        line.vat_rate = rate;
+        changed = true;
+    }
+    changed.then_some(copy)
 }
 
 /// Prüft eine mit [`Register::backup`] erstellte Kopie ausschließlich lesend:
@@ -1175,6 +1262,10 @@ impl Session {
             _ => UNAVAILABLE.to_owned(),
         })?;
         store.require_shifts();
+        if !initialized {
+            // Verkaufsdatei migriert, Journal noch unverändert.
+            boundary("verkaufsdatei-migriert");
+        }
         let ledger_data = store.has_records().map_err(|_| UNAVAILABLE)?;
         // Buchungen ohne zugehöriges Journal: kein leeres Journal anlegen.
         if ledger_data && (!journal_exists || empty(&journal_path)) {
@@ -1611,7 +1702,7 @@ impl Session {
             .optional()
             .map_err(sql_error)?;
         if let Some((json, card_confirmed)) = reserved {
-            let request: SaleRequest = serde_json::from_str(&json).map_err(|_| UNKNOWN)?;
+            let request = crate::store::parse_reservation_request(&json).map_err(|_| UNKNOWN)?;
             if request.payments.iter().any(|p| p.confirmed)
                 || (card_confirmed && !has_card(&request))
                 || self
@@ -1628,6 +1719,7 @@ impl Session {
                 card_confirmed,
                 result: None,
                 reversed_by_sale_id: None,
+                migrated: false,
             }));
         }
         self.last_checkout()
@@ -1643,6 +1735,17 @@ impl Session {
             .map_err(sql_error)?;
         let Some(json) = json else { return Ok(None) };
         let request = parse_journal_request(&json).map_err(|_| UNKNOWN)?;
+        // Eine noch offene Phase-2-Anfrage wird mit den migrierten
+        // Steuersätzen abgeglichen. Eine bereits gebuchte bleibt unverändert.
+        let migrated = if open_phase_two(&self.journal, &json, &request.request_id)? {
+            migrated_rates(&request)
+        } else {
+            None
+        };
+        let (request, migrated) = match migrated {
+            Some(copy) => (copy, true),
+            None => (request, false),
+        };
         let result = self.store.status(&request).map_err(storage_error)?;
         let reversed_by_sale_id = match &result {
             Some(sale) => self
@@ -1657,6 +1760,7 @@ impl Session {
             card_confirmed: false,
             result,
             reversed_by_sale_id,
+            migrated,
         }))
     }
 
@@ -1830,6 +1934,16 @@ impl Session {
                 return Err(UNKNOWN.into());
             }
             let tx = self.journal.unchecked_transaction().map_err(sql_error)?;
+            if current.migrated {
+                // Das Journal muss genau die gebuchte Anfrage enthalten.
+                let json = serde_json::to_string(request).map_err(|_| UNKNOWN)?;
+                let updated = tx
+                    .execute("UPDATE main.checkout SET request=?1 WHERE slot=1", [json])
+                    .map_err(sql_error)?;
+                if updated != 1 {
+                    return Err(UNKNOWN.into());
+                }
+            }
             Self::rotate(&tx)?;
             return tx.commit().map_err(sql_error);
         }
@@ -2033,6 +2147,8 @@ mod tests {
     mod fiscal_test;
     #[path = "pair_test.rs"]
     mod pair_test;
+    #[path = "phase_two_test.rs"]
+    mod phase_two_test;
     #[path = "recovery_test.rs"]
     mod recovery_test;
     fn bosna(id: &str) -> SaleRequest {

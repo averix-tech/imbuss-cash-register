@@ -727,6 +727,48 @@ def catalog_and_archive():
     print("Sortiment, eigene Taste, Sofortverkauf, Archiv und Parkbestellung nach Neustart geprüft.")
 
 
+def phase_two_payments():
+    """Öffnet echte Phase-2-Dateien direkt mit der gebauten Desktop-App."""
+    migrations = ROOT / "src-tauri" / "migrations"
+    schema = "".join((migrations / name).read_text() for name in ("0001_init.sql", "0002_orders_payments.sql"))
+    for method, tendered in [("cash", 500), ("card", 470)]:
+        step(f"Phase 2: geparkte Zahlung {method} fortsetzen")
+        home = tmp / f"phase-two-{method}"
+        directory = home / APP_ID
+        directory.mkdir(parents=True)
+        db = directory / "demo.sqlite3"
+        lines = [
+            dict(lineId="a1", productId="ayran", name="Ayran", unitPriceCents=250, quantity=1, vatRate=20, extras=[], note=""),
+            dict(lineId="k1", productId="kornspitz", name="Kornspitz", unitPriceCents=220, quantity=1, vatRate=10, extras=[], note=""),
+        ]
+        request = dict(requestId="alt", lines=lines, note="", discountCents=0, parkedOrderId="p2",
+                       payments=[dict(method=method, amountCents=470, tenderedCents=tendered, confirmed=True)])
+        with closing(sqlite3.connect(db)) as conn:
+            conn.executescript(schema + """
+                PRAGMA user_version=2;
+                INSERT INTO parked_orders VALUES ('p2','Theke','',0,datetime('now'),datetime('now'));
+                INSERT INTO parked_order_lines VALUES ('p2',0,'a1','ayran','Ayran',250,1,'[]','',20);
+                INSERT INTO parked_order_lines VALUES ('p2',1,'k1','kornspitz','Kornspitz',220,1,'[]','',10);
+            """)
+        with closing(sqlite3.connect(directory / "checkout.sqlite3")) as journal:
+            journal.execute("CREATE TABLE checkout(slot INTEGER PRIMARY KEY CHECK(slot=1), request TEXT NOT NULL)")
+            journal.execute("INSERT INTO checkout VALUES(1,?)", [json.dumps(request)])
+            journal.commit()
+        with launch(home) as proc:
+            main_window(proc)
+            wait_screen(proc, lambda rgb: rgb.count(PENDING) > 2500, "Offene Altzahlung fehlt")
+            tap(180, 680, ready=True)
+            wait_screen(proc, lambda rgb: rgb.count(SUCCESS) > 3000, "Altzahlung wurde nicht gebucht")
+        with launch(home) as proc, closing(sqlite3.connect(db)) as conn:
+            main_window(proc)
+            expect_rows(proc, conn, "SELECT request_id,parked_order_id,total_cents,change_cents FROM sales",
+                        [("alt", "p2", 470, tendered - 470)])
+            expect_rows(proc, conn, "SELECT method,amount_cents,confirmed FROM payments", [(method, 470, 1)])
+            expect_rows(proc, conn, "SELECT vat_permille FROM sale_lines ORDER BY line_index", [(100,), (49,)])
+            expect_rows(proc, conn, "SELECT id FROM parked_orders", [])
+    print("Phase 2: geparkter Ayran und Kornspitz nach Upgrade je einmal bar und mit Karte gebucht.")
+
+
 def parked_split_and_reversal():
     home = tmp / "parked"
     db = home / APP_ID / "demo.sqlite3"
@@ -816,7 +858,24 @@ def parked_split_and_reversal():
         tap(326, 265)  # Karte
         reserve(proc, home, "card", 490)
         confirm_card(proc, home, 435)
-        settle(proc)
+        with closing(sqlite3.connect(home / APP_ID / "checkout.sqlite3")) as journal:
+            request, confirmed = journal.execute("SELECT request,card_confirmed FROM reservation").fetchone()
+            payment = json.loads(request)
+            assert confirmed and payment["parkedOrderId"] == conn.execute("SELECT id FROM parked_orders").fetchone()[0]
+        # launch beendet die App hart, bevor der Verkauf gebucht wird.
+    step("Parken: bestätigte Bosna nach Abbruch genau einmal buchen")
+    with launch(home) as proc, closing(sqlite3.connect(db)) as conn:
+        main_window(proc)
+        settlement_ready(proc)
+        button_y(proc, 744, 470, 730)
+        if SCREENSHOT_DIR:
+            quiet(proc)
+            image = SCREENSHOT_DIR / f"imbuss-bosna-neustart-{os.getpid()}.png"
+            subprocess.run(["scrot", "-oz", str(image)], check=True, timeout=10)
+            print("Bestätigte Bosna nach Neustart:", image)
+        settle(proc, twice=True)
+        expect_rows(proc, conn, "SELECT request_id,parked_order_id,total_cents FROM sales WHERE id>2",
+                    [(payment["requestId"], payment["parkedOrderId"], 490)])
         wait_for(proc, lambda: conn.execute("SELECT COUNT(*) FROM parked_orders").fetchone() == (0,),
                  "Zweite Parkbestellung nicht abgerechnet")
         assert conn.execute("SELECT method, amount_cents, confirmed FROM payments WHERE sale_id=3").fetchall() == [
@@ -1019,7 +1078,7 @@ if __name__ == "__main__":
             parser = argparse.ArgumentParser()
             parser.add_argument("--group", choices=["catalog", "payments"])
             parser.add_argument("--screenshot-dir", type=Path,
-                                help="Bildschirmfoto nach dem Neustart im Druckabbruchtest ablegen")
+                                help="Bildschirmfotos nach Abbruch von Druck und Kartenzahlung ablegen")
             args = parser.parse_args()
             group = args.group
             SCREENSHOT_DIR = args.screenshot_dir
@@ -1028,6 +1087,7 @@ if __name__ == "__main__":
                 catalog_limit()
                 catalog_and_archive()
             if group != "catalog":
+                phase_two_payments()
                 startup_errors()
                 double_tap()
                 interrupted_sale()

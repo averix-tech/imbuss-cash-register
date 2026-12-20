@@ -453,6 +453,18 @@ wie `demo.sqlite3`. Beide Dateien gehören zusammen. Beim Start und nach
 einem Speicherfehler gleicht die Kasse den letzten Vorgang mit den
 gespeicherten Verkäufen ab.
 
+- Nach einem Versionswechsel kann auch eine bereits erfasste Bar- oder
+  Kartenzahlung aus Phase 2 offen sein. Namen der Parkbestellung, Positionen,
+  Betrag und Zahlungsart prüfen und „Verkauf fortsetzen“ wählen. Kein weiteres
+  Geld annehmen. Die Kasse übernimmt die ursprüngliche Buchungs-ID und entfernt
+  die zugehörige Parkbestellung erst beim Verkauf. Für offene Vorgänge mit
+  Ayran und Kornspitz folgt die USt derselben Umstellung wie die Parkpositionen.
+  Bereits gebuchte Verkäufe behalten ihre ursprünglichen Steuersätze.
+- Bei einer fehlenden Parkreferenz in einer gespeicherten Reservierung oder
+  einer Journalanfrage mit Zahlungsdaten sperrt die Kasse die Buchung.
+  Ein ausdrücklich gespeichertes `parkedOrderId: null` bezeichnet einen
+  Verkauf ohne Parkbestellung. Bei widersprüchlichen Daten den gemeinsamen
+  Bestand prüfen lassen und keine neue Zahlung auslösen.
 - Eine fehlende oder abweichende Datenbank sperrt den Start. Für die Wiederherstellung
   einen gemeinsamen konsistenten Stand beider Datenbanken verwenden.
 - „Zahlung abgleichen“ zeigt den vorbereiteten Betrag und eine gegebenenfalls

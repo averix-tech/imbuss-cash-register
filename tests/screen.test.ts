@@ -1491,3 +1491,123 @@ it('widerruft den gespeicherten Test bei fehlendem Drucker auch im Einrichtungsf
   await screen.get('.devices-layer header button').trigger('click')
   expect(screen.get('[data-step=devices]').text()).not.toContain('Erledigt')
 })
+
+/** Geparkte Bosna (4,90 €) und eine fremde Parkbestellung im Speicher. */
+function parkedBosnaStorage() {
+  const bosnaOrder: ParkedOrder = { id: 'park-bosna', name: 'Bosna Theke', lines: bosna.lines, note: '', discountCents: 0 }
+  const ayran: ParkedOrder = {
+    id: 'park-ayran', name: 'Tisch Ayran', note: '', discountCents: 0,
+    lines: [{ productId: 'ayran', name: 'Ayran', quantity: 1, unitPriceCents: 250, lineId: 'a1', extras: [], note: '', vatRate: 20 }],
+  }
+  const db = new Map<string, ParkedOrder>([[bosnaOrder.id, bosnaOrder], [ayran.id, ayran]])
+  const storage = { ...ledger(), listParked: vi.fn(async () => [...db.values()]) }
+  // Wie im Speicher: die Buchung entfernt nur die zugehörige Parkbestellung.
+  const saveSale = vi.fn(async (request: SaleRequest) => {
+    if (request.parkedOrderId) db.delete(request.parkedOrderId)
+    return createSaleResult(request, 41)
+  })
+  // Reservierte Kartenzahlung, wie sie das Journal liefert (Anteil noch unbestätigt).
+  const booked = createSaleRequest(bosnaOrder, 'bosna-karte',
+    [{ method: 'card', amountCents: 490, tenderedCents: 490, confirmed: true }], bosnaOrder.id)
+  const reserved: SaleRequest = { ...booked, payments: booked.payments.map(p => ({ ...p, confirmed: false })) }
+  return { db, storage, saveSale, reserved, bosnaOrder, ayran }
+}
+
+it('schließt eine geparkte Bosna mit bestätigter Karte nach Neustart ohne neue Terminalbestätigung ab', async () => {
+  const { db, storage, saveSale, reserved } = parkedBosnaStorage()
+  const recoverCheckout = vi.fn().mockResolvedValue({ request: reserved, result: null, reserved: true, cardConfirmed: true })
+  const screen = mount(RegisterScreen, { props: { storage, saveSale, recoverCheckout } })
+  await flushPromises()
+  // Richtige Bestellung, Zahlungsart und Betrag.
+  expect(screen.get('#order-heading').text()).toBe('Bosna Theke')
+  expect(screen.get('.order-line').text()).toContain('Bosna')
+  const dialog = screen.get('.settlement')
+  expect(dialog.text().replace(/\s/g, '')).toContain('KarteamTerminal€4,90')
+  expect(dialog.text()).toContain('Terminalzahlung bestätigt')
+  expect(dialog.text()).toContain('nicht erneut belasten')
+  expect(dialog.find('#payment-card-confirmed').exists()).toBe(false)
+  expect(dialog.text()).not.toContain('Baranteil')
+  expect(screen.get('.settle').text()).toBe('Verkauf buchen')
+  await screen.get('.settle').trigger('click')
+  await flushPromises()
+  // Genau eine Buchung mit ursprünglicher Buchungs- und Park-ID, ohne neue Reservierung oder Bestätigung.
+  expect(saveSale).toHaveBeenCalledTimes(1)
+  const [booked] = saveSale.mock.calls[0]!
+  expect(booked).toMatchObject({ requestId: 'bosna-karte', parkedOrderId: 'park-bosna' })
+  expect(booked.payments).toEqual([expect.objectContaining({ method: 'card', amountCents: 490, tenderedCents: 490, confirmed: true })])
+  expect(storage.reserve).not.toHaveBeenCalled()
+  expect(storage.confirmCard).not.toHaveBeenCalled()
+  expect(storage.discard).not.toHaveBeenCalled()
+  expect([...db.keys()]).toEqual(['park-ayran'])
+  expect(screen.get('[role="status"]').text().replace(/\s/g, '')).toContain('Nr.41·€4,90·Karte')
+  expect(screen.find('.order-line').exists()).toBe(false)
+})
+
+it('verlangt nach Neustart einer unklaren Kartenzahlung die Terminalprüfung vor der Buchung', async () => {
+  const { storage, saveSale, reserved } = parkedBosnaStorage()
+  const recoverCheckout = async () => ({ request: reserved, result: null, reserved: true, cardConfirmed: false })
+  const screen = mount(RegisterScreen, { props: { storage, saveSale, recoverCheckout } })
+  await flushPromises()
+  expect(screen.get('#order-heading').text()).toBe('Bosna Theke')
+  expect(screen.get('.recovered-card').text()).toContain('letzte Transaktion prüfen')
+  expect(screen.get('.settle').attributes('disabled')).toBeDefined()
+  await screen.get('.settle').trigger('click')
+  await flushPromises()
+  expect(saveSale).not.toHaveBeenCalled()
+  expect(screen.get('.product-button').attributes('disabled')).toBeDefined()
+})
+
+it('schützt die offene Bestellung bei fehlender oder abweichender Parkbestellung', async () => {
+  const cases: Array<[string, (db: Map<string, ParkedOrder>, order: ParkedOrder) => void, string]> = [
+    ['fehlt', db => { db.delete('park-bosna') }, 'Parkbestellung fehlt'],
+    ['abweichend', (db, order) => { db.set(order.id, { ...order, discountCents: 50 }) }, 'weicht von der gesicherten Zahlung ab'],
+    ['fremd', (db, order) => { db.set(order.id, { ...order, lines: [{ ...order.lines[0]!, quantity: 2 }] }) }, 'weicht von der gesicherten Zahlung ab'],
+  ]
+  for (const [name, change, message] of cases) {
+    const { db, storage, saveSale, reserved, bosnaOrder } = parkedBosnaStorage()
+    change(db, bosnaOrder)
+    for (const current of [
+      { request: reserved, result: null, reserved: true, cardConfirmed: true },
+      { request: { ...reserved, payments: reserved.payments.map(p => ({ ...p, confirmed: true })) }, result: null },
+    ]) {
+      const screen = mount(RegisterScreen, { props: { storage, saveSale, recoverCheckout: async () => current } })
+      await flushPromises()
+      expect(screen.get('[role="alertdialog"]').text(), name).toContain(message)
+      expect(screen.find('.settlement').exists(), name).toBe(false)
+      expect(screen.find('.workspace').exists(), name).toBe(false)
+      screen.unmount()
+    }
+    expect(saveSale, name).not.toHaveBeenCalled()
+    expect(storage.release, name).not.toHaveBeenCalled()
+    expect(storage.discard, name).not.toHaveBeenCalled()
+    expect(db.has('park-ayran'), name).toBe(true)
+  }
+})
+
+it('setzt eine vorbereitete Alt-Kartenzahlung der Bosna ohne neue Reservierung fort', async () => {
+  const { db, storage, saveSale, bosnaOrder } = parkedBosnaStorage()
+  // Phase-2-Journal: Zahlung bereits bestätigt und vorbereitet, ohne tipCents.
+  const prepared = createSaleRequest(bosnaOrder, 'alt-karte',
+    [{ method: 'card', amountCents: 490, tenderedCents: 490, confirmed: true }], bosnaOrder.id)
+  expect(prepared.payments[0]).not.toHaveProperty('tipCents')
+  const recoverCheckout = vi.fn().mockResolvedValue({ request: prepared, result: null })
+  const screen = mount(RegisterScreen, { props: { storage, saveSale, recoverCheckout } })
+  await flushPromises()
+  expect(screen.get('#order-heading').text()).toBe('Bosna Theke')
+  expect(screen.get('[role="alert"]').text().replace(/\s/g, '')).toContain('Karte€4,90')
+  expect(screen.get('.checkout-button').text()).toBe('Verkauf fortsetzen')
+  expect(screen.get('.product-button').attributes('disabled')).toBeDefined()
+  await Promise.all([screen.get('.checkout-button').trigger('click'), screen.get('.checkout-button').trigger('click')])
+  await flushPromises()
+  expect(saveSale).toHaveBeenCalledExactlyOnceWith(prepared, null)
+  expect(storage.reserve).not.toHaveBeenCalled()
+  expect(storage.confirmCard).not.toHaveBeenCalled()
+  expect([...db.keys()]).toEqual(['park-ayran'])
+  // Erneuter Start nach dem Verkauf: nur Kopie, keine weitere Buchung.
+  screen.unmount()
+  recoverCheckout.mockResolvedValue({ request: prepared, result: createSaleResult(prepared, 41) })
+  const again = mount(RegisterScreen, { props: { storage, saveSale, recoverCheckout } })
+  await flushPromises()
+  expect(again.get('.recovery-help').text()).toContain('bereits gebucht')
+  expect(saveSale).toHaveBeenCalledTimes(1)
+})

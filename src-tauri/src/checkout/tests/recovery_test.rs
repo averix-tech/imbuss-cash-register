@@ -31,7 +31,7 @@ fn quiet_crashes() {
 /// beendeter Prozess: keine weiteren Schreibzugriffe dieser Instanz).
 /// Liefert die Grenze oder `None`, wenn der Ablauf vorher fertig war, sowie
 /// alle bis dahin passierten Grenzen.
-fn crash_at(n: usize, flow: impl FnOnce()) -> (Option<&'static str>, Vec<&'static str>) {
+pub(super) fn crash_at(n: usize, flow: impl FnOnce()) -> (Option<&'static str>, Vec<&'static str>) {
     quiet_crashes();
     let seen = Rc::new(RefCell::new(Vec::new()));
     let log = Rc::clone(&seen);
@@ -911,4 +911,372 @@ fn failed_control_write_after_commit_requires_reconciliation_before_success() {
     assert_eq!(current.result, Some(reg.save(bosna("voll"), None).unwrap()));
     assert_eq!(sales_with(&dir.0, "voll"), 1);
     assert_settled(&dir.0, "Kontrollstand nachgeholt");
+}
+
+/// Geparkte Bosna (4,90 €) und eine fremde Parkbestellung, die nie
+/// angetastet werden darf.
+fn park_bosna_and_ayran(register: &Register, dir: &Path) -> (ParkedOrder, ParkedOrder) {
+    let bosna_order = ParkedOrder {
+        id: "park-bosna".into(),
+        name: "Bosna Theke".into(),
+        lines: bosna("vorlage").lines,
+        note: String::new(),
+        discount_cents: 0,
+    };
+    let ayran = catalog::product("ayran").unwrap();
+    let ayran_order = ParkedOrder {
+        id: "park-ayran".into(),
+        name: "Tisch Ayran".into(),
+        lines: vec![SaleLine {
+            product_id: "ayran".into(),
+            name: ayran.name.clone(),
+            unit_price_cents: ayran.unit_price_cents,
+            quantity: 1,
+            line_id: "a1".into(),
+            extras: Vec::new(),
+            note: String::new(),
+            vat_rate: ayran.vat_rate,
+        }],
+        note: String::new(),
+        discount_cents: 0,
+    };
+    register.park_order(dir, bosna_order.clone()).unwrap();
+    register.park_order(dir, ayran_order.clone()).unwrap();
+    (bosna_order, ayran_order)
+}
+
+/// Unbestätigte Kartenreservierung der geparkten Bosna über 490 Cent.
+fn parked_card_request(id: &str) -> SaleRequest {
+    let mut request = card_request(id);
+    assert_eq!(request.payments[0].amount_cents, 490);
+    request.parked_order_id = Some("park-bosna".into());
+    request
+}
+
+fn parked_ids(dir: &Path) -> Vec<String> {
+    let conn = Connection::open(dir.join("demo.sqlite3")).unwrap();
+    let mut statement = conn
+        .prepare("SELECT id FROM parked_orders ORDER BY id")
+        .unwrap();
+    let ids = statement
+        .query_map([], |r| r.get(0))
+        .unwrap()
+        .collect::<Result<Vec<String>, _>>()
+        .unwrap();
+    ids
+}
+
+/// Ändert die gespeicherte Anfrage im Journal (Reservierung oder Vorgang).
+fn edit_journal(dir: &Path, table: &str, expression: &str) {
+    sql(
+        &dir.join("checkout.sqlite3"),
+        &format!("UPDATE main.{table} SET request = {expression} WHERE slot=1"),
+    );
+}
+
+/// Genau ein Verkauf der Bosna mit Karte und Park-ID, nur die zugehörige
+/// Parkbestellung ist entfernt.
+fn assert_one_parked_card_sale(dir: &Path, request_id: &str, context: &str) {
+    let ledger = dir.join("demo.sqlite3");
+    assert_eq!(sales_with(dir, request_id), 1, "{context}");
+    assert_eq!(count(&ledger, "SELECT COUNT(*) FROM sales"), 1, "{context}");
+    assert_eq!(
+        count(
+            &ledger,
+            &format!(
+                "SELECT COUNT(*) FROM sales WHERE request_id='{request_id}' \
+                 AND parked_order_id='park-bosna' AND total_cents=490"
+            )
+        ),
+        1,
+        "{context}"
+    );
+    assert_eq!(
+        count(
+            &ledger,
+            "SELECT COUNT(*) FROM payments WHERE method='card' AND confirmed=1 AND amount_cents=490"
+        ),
+        1,
+        "{context}"
+    );
+    assert_eq!(parked_ids(dir), vec!["park-ayran".to_string()], "{context}");
+}
+
+/// Unterbrochene, extern bereits bestätigte Kartenzahlung einer geparkten
+/// Bosna: Abbruch an jeder Commit-Grenze, danach mehrere Neustarts. Der
+/// Abschluss braucht nach gespeicherter Bestätigung keine neue
+/// Terminalbestätigung, behält Buchungs- und Park-ID und bucht genau einmal.
+#[test]
+fn parked_bosna_card_payment_resumes_once_across_crashes_and_restarts() {
+    let base = Directory::new();
+    let request = parked_card_request("bosna-karte");
+    let booked = planned(&request);
+    let mut covered = std::collections::BTreeSet::new();
+    for n in 1.. {
+        let dir = base.0.join(format!("park-abbruch-{n}"));
+        let register = Register::default();
+        register.recover(&dir).unwrap();
+        ensure_shift(&register, &dir);
+        park_bosna_and_ayran(&register, &dir);
+        let (point, seen) = crash_at(n, || {
+            register.reserve(&dir, request.clone(), None).unwrap();
+            register.confirm_card(&dir, "bosna-karte").unwrap();
+            register.save(booked.clone(), None).unwrap();
+        });
+        drop(register);
+        let Some(point) = point else {
+            assert_one_parked_card_sale(&dir, "bosna-karte", "ohne Abbruch");
+            break;
+        };
+        covered.insert(point);
+        let context = format!("Abbruch {n} bei {point}");
+        let card_committed = seen.contains(&"karte-bestaetigt");
+        // Wiederholte Neustarts vor dem Abschluss ändern nichts.
+        let mut open = None;
+        for restart in 0..3 {
+            let register = Register::default();
+            open = register
+                .recover(&dir)
+                .unwrap_or_else(|e| panic!("{context}, Neustart {restart}: {e}"));
+            if open.as_ref().is_some_and(|c| c.result.is_none()) {
+                assert_eq!(sales_with(&dir, "bosna-karte"), 0, "{context}");
+                assert_eq!(parked_ids(&dir).len(), 2, "{context}");
+            }
+        }
+        let register = Register::default();
+        register.recover(&dir).unwrap();
+        let result = match open {
+            None => {
+                assert!(!seen.contains(&"reserviert"), "{context}");
+                register.reserve(&dir, request.clone(), None).unwrap();
+                register.confirm_card(&dir, "bosna-karte").unwrap();
+                register.save(booked.clone(), None).unwrap()
+            }
+            Some(c) if c.reserved => {
+                assert_eq!(c.request, request, "{context}");
+                assert_eq!(c.request.parked_order_id.as_deref(), Some("park-bosna"));
+                assert_eq!(c.card_confirmed, card_committed, "{context}");
+                if !c.card_confirmed {
+                    // Ohne gespeicherte Bestätigung bleibt der Abschluss gesperrt.
+                    assert!(register.save(booked.clone(), None).is_err(), "{context}");
+                    assert_eq!(sales_with(&dir, "bosna-karte"), 0, "{context}");
+                    // Erst die Terminalbestätigung dieser Zahlung gibt sie frei.
+                    register.recover(&dir).unwrap();
+                    register.confirm_card(&dir, "bosna-karte").unwrap();
+                }
+                register.save(booked.clone(), None).unwrap()
+            }
+            Some(c) => {
+                // Vorbereiteter Vorgang: ohne neue Reservierung fortsetzen.
+                assert_eq!(c.request, booked, "{context}");
+                assert!(card_committed, "{context}");
+                assert!(
+                    register.reserve(&dir, request.clone(), None).is_err(),
+                    "{context}"
+                );
+                let result = register.save(booked.clone(), None).unwrap();
+                if let Some(earlier) = c.result {
+                    assert_eq!(earlier, result, "{context}");
+                }
+                result
+            }
+        };
+        assert_eq!(result.request_id, "bosna-karte", "{context}");
+        assert_eq!(result.total_cents, 490, "{context}");
+        assert_eq!(result.change_cents, 0, "{context}");
+        assert_one_parked_card_sale(&dir, "bosna-karte", &context);
+        assert_settled(&dir, &context);
+        drop(register);
+        // Wiederholte Neustarts nach dem Verkauf: gleiches Ergebnis, keine neue Buchung.
+        for restart in 0..3 {
+            let register = Register::default();
+            let again = register.recover(&dir).unwrap().unwrap();
+            assert_eq!(again.result, Some(result.clone()), "{context}, {restart}");
+            assert_eq!(register.save(booked.clone(), None).unwrap(), result);
+            assert_one_parked_card_sale(&dir, "bosna-karte", &context);
+            assert_settled(&dir, &context);
+        }
+    }
+    for expected in [
+        "reserviert",
+        "karte-bestaetigt",
+        "verkauf-vorbereitet",
+        "verkauf-gespeichert",
+        "verankert",
+    ] {
+        assert!(covered.contains(expected), "{expected}: {covered:?}");
+    }
+}
+
+/// Eine Reservierung ohne `parkedOrderId` wird vor der Buchung gesperrt,
+/// auch über Neustarts. Erst die unveränderte Reservierung wird mit der
+/// bereits gespeicherten Kartenbestätigung genau einmal gebucht.
+#[test]
+fn reservation_without_parked_reference_is_blocked_before_booking() {
+    let dir = Directory::new();
+    let request = parked_card_request("ohne-park");
+    let register = Register::default();
+    register.recover(&dir.0).unwrap();
+    ensure_shift(&register, &dir.0);
+    park_bosna_and_ayran(&register, &dir.0);
+    register.reserve(&dir.0, request.clone(), None).unwrap();
+    register.confirm_card(&dir.0, "ohne-park").unwrap();
+    drop(register);
+    let original = Connection::open(dir.0.join("checkout.sqlite3"))
+        .unwrap()
+        .query_row("SELECT request FROM reservation WHERE slot=1", [], |r| {
+            r.get::<_, String>(0)
+        })
+        .unwrap();
+
+    for damage in [
+        "json_remove(request, '$.parkedOrderId')",
+        "json_set(request, '$.parkedOrderId', '')",
+        "json_set(request, '$.parkedOrderId', 7)",
+        "json_remove(request, '$.lines[0].lineId')",
+        "json_remove(request, '$.payments[0].amountCents')",
+        "json_set(request, '$.payments[0].amountCents', 4.9)",
+    ] {
+        edit_journal(&dir.0, "reservation", damage);
+        for restart in 0..2 {
+            let register = Register::default();
+            assert_eq!(
+                register.recover(&dir.0).unwrap_err(),
+                UNKNOWN,
+                "{damage}, Neustart {restart}"
+            );
+            assert!(register.save(planned(&request), None).is_err(), "{damage}");
+            assert!(register.confirm_card(&dir.0, "ohne-park").is_err());
+            assert!(register.release(&dir.0, "ohne-park").is_err());
+        }
+        assert_eq!(sales_with(&dir.0, "ohne-park"), 0, "{damage}");
+        assert_eq!(parked_ids(&dir.0).len(), 2, "{damage}");
+        edit_journal(&dir.0, "reservation", &format!("'{original}'"));
+    }
+
+    // Unverändert: Bestätigung bleibt erhalten, genau ein Verkauf.
+    let register = Register::default();
+    let open = register.recover(&dir.0).unwrap().unwrap();
+    assert!(open.reserved && open.card_confirmed);
+    let result = register.save(planned(&request), None).unwrap();
+    assert_eq!(result.total_cents, 490);
+    drop(register);
+    let register = Register::default();
+    assert_eq!(
+        register.recover(&dir.0).unwrap().unwrap().result,
+        Some(result)
+    );
+    assert_one_parked_card_sale(&dir.0, "ohne-park", "nach Reparatur");
+}
+
+/// Ausdrücklich gespeichertes `null` ist eine gültige Reservierung ohne
+/// Parkbestellung. Sie wird mit gespeicherter Bestätigung gebucht und
+/// lässt alle Parkbestellungen unberührt.
+#[test]
+fn explicit_null_parked_reference_is_resumed_exactly_once() {
+    let dir = Directory::new();
+    let request = card_request("ohne-parkbezug");
+    let register = Register::default();
+    register.recover(&dir.0).unwrap();
+    ensure_shift(&register, &dir.0);
+    park_bosna_and_ayran(&register, &dir.0);
+    register.reserve(&dir.0, request.clone(), None).unwrap();
+    register.confirm_card(&dir.0, "ohne-parkbezug").unwrap();
+    drop(register);
+    let stored: Value = serde_json::from_str(
+        &Connection::open(dir.0.join("checkout.sqlite3"))
+            .unwrap()
+            .query_row("SELECT request FROM reservation WHERE slot=1", [], |r| {
+                r.get::<_, String>(0)
+            })
+            .unwrap(),
+    )
+    .unwrap();
+    assert_eq!(stored["parkedOrderId"], Value::Null);
+    let mut result = None;
+    for restart in 0..3 {
+        let register = Register::default();
+        let open = register.recover(&dir.0).unwrap().unwrap();
+        assert_eq!(open.reserved, restart == 0);
+        assert_eq!(open.card_confirmed, restart == 0);
+        assert_eq!(open.request.parked_order_id, None);
+        let saved = register.save(planned(&request), None).unwrap();
+        if let Some(first) = &result {
+            assert_eq!(first, &saved, "Neustart {restart}");
+        }
+        result = Some(saved);
+        assert_eq!(sales_with(&dir.0, "ohne-parkbezug"), 1);
+        assert_eq!(parked_ids(&dir.0).len(), 2);
+    }
+}
+
+/// Vorbereiteter Vorgang (Journal geschrieben, Verkauf noch offen): ohne
+/// `parkedOrderId` gesperrt; unverändert und als Altzahlung ohne
+/// `tipCents` ohne neue Reservierung und ohne neue Kartenbestätigung genau
+/// einmal abgeschlossen.
+#[test]
+fn prepared_parked_bosna_without_reference_is_blocked_and_legacy_form_resumes() {
+    let base = Directory::new();
+    for legacy in [false, true] {
+        let dir = base.0.join(if legacy { "alt" } else { "neu" });
+        let request = parked_card_request("vorbereitet");
+        let booked = planned(&request);
+        let register = Register::default();
+        register.recover(&dir).unwrap();
+        ensure_shift(&register, &dir);
+        park_bosna_and_ayran(&register, &dir);
+        register.reserve(&dir, request.clone(), None).unwrap();
+        register.confirm_card(&dir, "vorbereitet").unwrap();
+        // Abbruch direkt nach dem Vorbereiten, vor der Verkaufsdatei.
+        let mut seen = Vec::new();
+        for n in 1.. {
+            let (point, passed) = crash_at(n, || {
+                register.save(booked.clone(), None).unwrap();
+            });
+            assert!(point.is_some());
+            if point == Some("verkauf-vorbereitet") {
+                seen = passed;
+                break;
+            }
+            register.recover(&dir).unwrap();
+        }
+        assert!(seen.contains(&"verkauf-vorbereitet"));
+        drop(register);
+        assert_eq!(sales_with(&dir, "vorbereitet"), 0);
+
+        edit_journal(&dir, "checkout", "json_remove(request, '$.parkedOrderId')");
+        let register = Register::default();
+        assert_eq!(register.recover(&dir).unwrap_err(), UNKNOWN);
+        assert!(register.save(booked.clone(), None).is_err());
+        drop(register);
+        assert_eq!(sales_with(&dir, "vorbereitet"), 0);
+        assert_eq!(parked_ids(&dir).len(), 2);
+        edit_journal(
+            &dir,
+            "checkout",
+            "json_set(request, '$.parkedOrderId', 'park-bosna')",
+        );
+        if legacy {
+            edit_journal(
+                &dir,
+                "checkout",
+                "json_remove(request, '$.payments[0].tipCents')",
+            );
+        }
+
+        for restart in 0..3 {
+            let register = Register::default();
+            let open = register.recover(&dir).unwrap().unwrap();
+            assert!(!open.reserved, "{legacy} {restart}");
+            assert_eq!(open.request, booked, "{legacy} {restart}");
+            assert_eq!(open.request.parked_order_id.as_deref(), Some("park-bosna"));
+            // Keine neue Reservierung und keine neue Kartenbestätigung nötig.
+            assert!(register.reserve(&dir, request.clone(), None).is_err());
+            assert!(register.confirm_card(&dir, "vorbereitet").is_err());
+            let result = register.save(booked.clone(), None).unwrap();
+            assert_eq!(result.total_cents, 490);
+            assert_one_parked_card_sale(&dir, "vorbereitet", &format!("{legacy} {restart}"));
+            assert_settled(&dir, &format!("{legacy} {restart}"));
+        }
+    }
 }

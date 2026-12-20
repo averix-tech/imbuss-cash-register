@@ -63,7 +63,15 @@ D-Bus-Sitzung unter X11. Er prüft den Fensterfokus und liest Texteingaben
 in der isolierten Zwischenablage zurück. Vor dem Fortfahren vergleicht er
 erwartete Park- und Zahlungsvorgänge mit SQLite.
 
-Die Gruppe `payments` eröffnet über die Oberfläche eine Schicht mit 100 €
+Die Gruppe `payments` startet die App mit zwei temporären Phase-2-Beständen.
+Für die geparkte Bestellung mit Ayran und Kornspitz prüft sie nach dem Upgrade
+Bar- und Kartenzahlung, Rückgeld, Steuersätze und die ursprünglichen IDs.
+Sie beendet die App auch zwischen Kartenbestätigung und Buchung einer
+geparkten Bosna. Nach dem Neustart muss ein Doppeltipp genau einen Verkauf
+über 490 Cent erzeugen. Mit `--screenshot-dir /tmp/ordner` lassen sich die
+Neustarts nach Kartenbestätigung und Druckabbruch im vorhandenen Ordner festhalten.
+
+Für den regulären Betrieb eröffnet der Test über die Oberfläche eine Schicht mit 100 €
 Anfangsbestand. Nach einem Verkauf über 17,10 € öffnet sie Beleg und
 Küchenbon und prüft den echten Druckpfad der WebKitGTK-Ansicht: Der
 Druckknopf des Belegs öffnet den GTK-Systemdruckdialog, nach dem Abbruch bestätigt der

@@ -2480,3 +2480,300 @@ fn every_durable_change_advances_ledger_generation_once() {
         "bestätigte Erstattung bleibt unverändert"
     );
 }
+
+/// Gespeicherte Anfrage als JSON-Objekt, wie sie Journal und Reservierung ablegen.
+fn stored_value(request: &SaleRequest) -> serde_json::Value {
+    serde_json::to_value(request).unwrap()
+}
+
+/// Phase-2-Form: Zahlungen kannten noch kein `tipCents`.
+fn without_tips(mut value: serde_json::Value) -> serde_json::Value {
+    for payment in value["payments"].as_array_mut().unwrap() {
+        payment.as_object_mut().unwrap().remove("tipCents");
+    }
+    value
+}
+
+fn parse_both(value: &serde_json::Value) -> [Result<SaleRequest, String>; 2] {
+    let json = value.to_string();
+    [
+        parse_journal_request(&json),
+        parse_reservation_request(&json),
+    ]
+}
+
+#[test]
+fn stored_requests_require_explicit_parked_reference() {
+    let order = sample_request("park-ref");
+
+    // Fehlende Parkreferenz wird in Journal und Reservierung gesperrt.
+    let mut missing = stored_value(&order);
+    missing.as_object_mut().unwrap().remove("parkedOrderId");
+    for result in parse_both(&missing) {
+        let error = result.unwrap_err();
+        assert!(error.contains("keine Parkreferenz"), "{error}");
+    }
+
+    // Ausdrücklich gespeichertes JSON-null bleibt zulässig.
+    let explicit_null = stored_value(&order);
+    assert!(explicit_null["parkedOrderId"].is_null());
+    for result in parse_both(&explicit_null) {
+        assert_eq!(result.unwrap(), order);
+    }
+
+    let duplicate = explicit_null
+        .to_string()
+        .replacen('{', r#"{"parkedOrderId":"park-7","#, 1);
+    assert!(parse_journal_request(&duplicate).is_err());
+    assert!(parse_reservation_request(&duplicate).is_err());
+
+    // Gültige Park-ID wird unverändert übernommen.
+    let mut with_park = order.clone();
+    with_park.parked_order_id = Some("park-7".into());
+    for result in parse_both(&stored_value(&with_park)) {
+        assert_eq!(result.unwrap(), with_park);
+    }
+
+    // Leere, unsichtbare, zu lange oder falsch typisierte Referenzen sind gesperrt.
+    let invalid_refs = [
+        serde_json::json!(""),
+        serde_json::json!("   "),
+        serde_json::json!("park\u{7}"),
+        serde_json::json!("\u{200b}"),
+        serde_json::json!("p".repeat(MAX_ID_LEN + 1)),
+        serde_json::json!(7),
+        serde_json::json!(false),
+        serde_json::json!([]),
+        serde_json::json!({ "id": "park-7" }),
+    ];
+    for reference in invalid_refs {
+        let mut value = stored_value(&order);
+        value["parkedOrderId"] = reference.clone();
+        for result in parse_both(&value) {
+            let error = result.unwrap_err();
+            assert!(
+                error.contains("ungültige Parkreferenz"),
+                "{reference}: {error}"
+            );
+        }
+    }
+}
+
+#[test]
+fn reservation_has_no_phase_one_exception() {
+    let food = catalog::product("kaesekrainer").unwrap();
+    let legacy = serde_json::json!({
+        "requestId": "old",
+        "lines": [{
+            "productId": food.product_id,
+            "name": food.name,
+            "unitPriceCents": food.unit_price_cents,
+            "quantity": 1
+        }]
+    });
+    assert!(parse_journal_request(&legacy.to_string()).is_ok());
+    let error = parse_reservation_request(&legacy.to_string()).unwrap_err();
+    assert!(error.starts_with("Gespeicherte Reservierung"), "{error}");
+    assert!(error.contains("Zahlungsdaten"), "{error}");
+}
+
+#[test]
+fn stored_requests_reject_damaged_lines_and_payments() {
+    let base = stored_value(&split_request("damaged"));
+    type Damage = fn(&mut serde_json::Value);
+    let damages: Vec<(&str, Damage)> = vec![
+        ("ohne requestId", |v| {
+            v.as_object_mut().unwrap().remove("requestId");
+        }),
+        ("requestId als Zahl", |v| v["requestId"] = 5.into()),
+        ("ohne note", |v| {
+            v.as_object_mut().unwrap().remove("note");
+        }),
+        ("ohne discountCents", |v| {
+            v.as_object_mut().unwrap().remove("discountCents");
+        }),
+        ("Rabatt als Kommazahl", |v| v["discountCents"] = 0.5.into()),
+        ("lines fehlt", |v| {
+            v.as_object_mut().unwrap().remove("lines");
+        }),
+        ("lines leer", |v| v["lines"] = serde_json::json!([])),
+        ("lines als Objekt", |v| v["lines"] = serde_json::json!({})),
+        ("Position null", |v| v["lines"][0] = serde_json::Value::Null),
+        ("Position ohne lineId", |v| {
+            v["lines"][0].as_object_mut().unwrap().remove("lineId");
+        }),
+        ("Position ohne vatRate", |v| {
+            v["lines"][1].as_object_mut().unwrap().remove("vatRate");
+        }),
+        ("Position ohne extras", |v| {
+            v["lines"][0].as_object_mut().unwrap().remove("extras");
+        }),
+        ("Position ohne Menge", |v| {
+            v["lines"][0].as_object_mut().unwrap().remove("quantity");
+        }),
+        ("Preis in Euro statt Cent", |v| {
+            v["lines"][0]["unitPriceCents"] = 4.9.into()
+        }),
+        ("Menge als Text", |v| v["lines"][0]["quantity"] = "2".into()),
+        ("payments fehlt", |v| {
+            v.as_object_mut().unwrap().remove("payments");
+        }),
+        ("payments null", |v| v["payments"] = serde_json::Value::Null),
+        ("payments leer", |v| v["payments"] = serde_json::json!([])),
+        ("payments als Objekt", |v| {
+            v["payments"] = serde_json::json!({ "method": "cash" })
+        }),
+        ("Zahlung null", |v| {
+            v["payments"][0] = serde_json::Value::Null
+        }),
+        ("Zahlung ohne Betrag", |v| {
+            v["payments"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("amountCents");
+        }),
+        ("Zahlung ohne Bestätigung", |v| {
+            v["payments"][1]
+                .as_object_mut()
+                .unwrap()
+                .remove("confirmed");
+        }),
+        ("Zahlung ohne Methode", |v| {
+            v["payments"][1].as_object_mut().unwrap().remove("method");
+        }),
+        ("Zahlung ohne gegebenen Betrag", |v| {
+            v["payments"][0]
+                .as_object_mut()
+                .unwrap()
+                .remove("tenderedCents");
+        }),
+        ("Betrag als Kommazahl", |v| {
+            v["payments"][1]["amountCents"] = 12.5.into()
+        }),
+        ("unbekannte Zahlungsart", |v| {
+            v["payments"][0]["method"] = "voucher".into()
+        }),
+        ("Trinkgeld null", |v| {
+            v["payments"][0]["tipCents"] = serde_json::Value::Null
+        }),
+        ("kein Objekt", |v| *v = serde_json::json!([1, 2])),
+    ];
+    for (name, damage) in damages {
+        let mut value = base.clone();
+        damage(&mut value);
+        for result in parse_both(&value) {
+            assert!(result.is_err(), "{name} wurde akzeptiert: {value}");
+        }
+    }
+    for broken in ["", "{", "null", "\"text\""] {
+        assert!(parse_journal_request(broken).is_err());
+        assert!(parse_reservation_request(broken).is_err());
+    }
+}
+
+#[test]
+fn phase_two_payments_without_tips_keep_parked_references() {
+    let db = TempDb::new("phase-two-open");
+    let ayran = ParkedOrder {
+        id: "park-ayran".into(),
+        name: "Tisch Ayran".into(),
+        lines: vec![product_line("ayran", "a1", 2)],
+        note: String::new(),
+        discount_cents: 0,
+    };
+    let kornspitz = ParkedOrder {
+        id: "park-kornspitz".into(),
+        name: "Kornspitz to go".into(),
+        lines: vec![product_line("kornspitz", "k1", 3)],
+        note: String::new(),
+        discount_cents: 0,
+    };
+    // Ayran für 5,00 € mit 10,00 € bar bezahlt, Kornspitz mit Karte.
+    let mut cash_order = parked_sale_request("open-cash", &ayran, false);
+    cash_order.payments = vec![cash(500, 1000)];
+    let mut card_order = parked_sale_request("open-card", &kornspitz, false);
+    card_order.payments = vec![card(660)];
+
+    let cash_json = without_tips(stored_value(&cash_order)).to_string();
+    let card_json = without_tips(stored_value(&card_order)).to_string();
+    assert!(!cash_json.contains("tipCents"));
+    {
+        let store = Store::open(&db.path).unwrap();
+        store.park_order(&ayran).unwrap();
+        store.park_order(&kornspitz).unwrap();
+    }
+    for _restart in 0..3 {
+        let store = Store::open(&db.path).unwrap();
+        for (json, original) in [(&cash_json, &cash_order), (&card_json, &card_order)] {
+            let journal = parse_journal_request(json).unwrap();
+            let reservation = parse_reservation_request(json).unwrap();
+            assert_eq!(&journal, original);
+            assert_eq!(journal, reservation);
+            assert_eq!(journal.payments[0].tip_cents, 0);
+            let result = match store.status(&journal).unwrap() {
+                Some(done) => done,
+                None => store.save_demo_sale(journal.clone()).unwrap(),
+            };
+            assert_eq!(result.request_id, original.request_id);
+        }
+        let sales = store.list_sales().unwrap();
+        assert_eq!(sales.len(), 2, "keine Doppelbuchung nach Neustart");
+        assert!(store.list_parked_orders().unwrap().is_empty());
+        let cash_sale = sales.iter().find(|s| s.request_id == "open-cash").unwrap();
+        assert_eq!(cash_sale.total_cents, 500);
+        assert_eq!(cash_sale.change_cents, 500);
+        assert_eq!(cash_sale.parked_order_id.as_deref(), Some("park-ayran"));
+        let card_sale = sales.iter().find(|s| s.request_id == "open-card").unwrap();
+        assert_eq!(card_sale.total_cents, 660);
+        assert_eq!(card_sale.change_cents, 0);
+        assert_eq!(card_sale.parked_order_id.as_deref(), Some("park-kornspitz"));
+    }
+}
+
+#[test]
+fn interrupted_bosna_card_reservation_books_exactly_once() {
+    let db = TempDb::new("bosna-resume");
+    let bosna = ParkedOrder {
+        id: "park-bosna".into(),
+        name: "Bosna Theke".into(),
+        lines: vec![product_line("bosna", "b1", 1)],
+        note: String::new(),
+        discount_cents: 0,
+    };
+    let mut order = parked_sale_request("bosna-card", &bosna, false);
+    order.payments = vec![card(490)];
+    let reservation_json = serde_json::to_string(&order).unwrap();
+    {
+        let store = Store::open(&db.path).unwrap();
+        store.park_order(&bosna).unwrap();
+    }
+    // Neustart vor der Buchung: Reservierung ist lesbar, aber noch nicht gebucht.
+    {
+        let store = Store::open(&db.path).unwrap();
+        let reservation = parse_reservation_request(&reservation_json).unwrap();
+        assert!(store.status(&reservation).unwrap().is_none());
+        let saved = store.save_demo_sale(reservation).unwrap();
+        assert_eq!(saved.total_cents, 490);
+        assert_eq!(saved.change_cents, 0);
+    }
+    // Wiederholte Neustarts dürfen nicht erneut buchen.
+    for _ in 0..3 {
+        let store = Store::open(&db.path).unwrap();
+        let reservation = parse_reservation_request(&reservation_json).unwrap();
+        let status = store.status(&reservation).unwrap().unwrap();
+        assert_eq!(status.total_cents, 490);
+        let again = store.save_demo_sale(reservation).unwrap();
+        assert_eq!(again.sale_id, status.sale_id);
+        let sales = store.list_sales().unwrap();
+        assert_eq!(sales.len(), 1);
+        assert_eq!(sales[0].payments.len(), 1);
+        assert_eq!(sales[0].payments[0].method, PaymentMethod::Card);
+        assert_eq!(sales[0].payments[0].amount_cents, 490);
+        assert!(store.get_parked_order("park-bosna").unwrap().is_none());
+    }
+
+    // Dieselbe Reservierung ohne Parkreferenz bleibt vor der Buchung gesperrt.
+    let mut damaged = stored_value(&order);
+    damaged.as_object_mut().unwrap().remove("parkedOrderId");
+    assert!(parse_reservation_request(&damaged.to_string()).is_err());
+}

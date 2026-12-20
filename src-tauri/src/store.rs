@@ -1944,16 +1944,103 @@ fn load_parked_order(conn: &Connection, id: &str) -> Result<Option<ParkedOrder>,
 
 /// Liest eine Journalanfrage. Nur die vollständige, eindeutige alte
 /// Phase-1-Form mit exakt `requestId`, `lines` und den vier ursprünglichen
-/// Positionsfeldern wird verlustfrei überführt. Jede andere Anfrage ohne
-/// Zahlungsdaten wird gesperrt.
+/// Positionsfeldern wird verlustfrei überführt. Jede andere Anfrage muss die
+/// vollständige moderne Struktur einschließlich ausdrücklichem `parkedOrderId`
+/// (JSON-null oder gültige Park-ID) haben, sonst wird sie gesperrt.
 pub fn parse_journal_request(json: &str) -> Result<SaleRequest, String> {
-    let raw: serde_json::Value = serde_json::from_str(json)
-        .map_err(|_| "Gespeicherte Journalanfrage ist ungültig.".to_string())?;
-    let object = raw
-        .as_object()
-        .ok_or_else(|| "Gespeicherte Journalanfrage ist ungültig.".to_string())?;
+    parse_stored_request(json, "Gespeicherte Journalanfrage", true)
+}
+
+/// Liest eine gespeicherte Zahlungsreservierung mit derselben strikten
+/// Strukturprüfung wie moderne Journalanfragen. Eine Phase-1-Ausnahme gibt
+/// es hier nicht, weil Reservierungen erst mit Zahlungsdaten entstanden sind.
+pub fn parse_reservation_request(json: &str) -> Result<SaleRequest, String> {
+    parse_stored_request(json, "Gespeicherte Reservierung", false)
+}
+
+/// Prüft die Struktur einer modernen gespeicherten Anfrage, bevor serde
+/// fehlende Felder still mit Standardwerten auffüllen kann. `tipCents` darf
+/// fehlen, weil Phase-2-Zahlungen es noch nicht kannten.
+fn check_stored_structure(
+    object: &serde_json::Map<String, serde_json::Value>,
+    label: &str,
+) -> Result<(), String> {
+    let invalid = || format!("{label} ist ungültig.");
+    let incomplete = || format!("{label} ist unvollständig.");
+    let missing_payments = || format!("{label} enthält keine Zahlungsdaten.");
+
+    match object.get("requestId") {
+        Some(serde_json::Value::String(_)) => {}
+        Some(_) => return Err(invalid()),
+        None => return Err(incomplete()),
+    }
+    let payments = match object.get("payments") {
+        None | Some(serde_json::Value::Null) => return Err(missing_payments()),
+        Some(serde_json::Value::Array(items)) if items.is_empty() => return Err(missing_payments()),
+        Some(serde_json::Value::Array(items)) => items,
+        Some(_) => return Err(invalid()),
+    };
+    for payment in payments {
+        let fields = payment.as_object().ok_or_else(invalid)?;
+        if !["method", "amountCents", "tenderedCents", "confirmed"]
+            .iter()
+            .all(|key| fields.contains_key(*key))
+        {
+            return Err(format!("{label} enthält unvollständige Zahlungsdaten."));
+        }
+        if fields
+            .get("tipCents")
+            .is_some_and(serde_json::Value::is_null)
+        {
+            return Err(invalid());
+        }
+    }
+    if !object.contains_key("discountCents") || !object.contains_key("note") {
+        return Err(incomplete());
+    }
+    let lines = match object.get("lines") {
+        Some(serde_json::Value::Array(items)) if !items.is_empty() => items,
+        Some(serde_json::Value::Array(_)) | None => return Err(incomplete()),
+        Some(_) => return Err(invalid()),
+    };
+    for line in lines {
+        let fields = line.as_object().ok_or_else(invalid)?;
+        if ![
+            "productId",
+            "name",
+            "unitPriceCents",
+            "quantity",
+            "lineId",
+            "vatRate",
+            "extras",
+            "note",
+        ]
+        .iter()
+        .all(|key| fields.contains_key(*key))
+        {
+            return Err(format!("{label} enthält unvollständige Positionen."));
+        }
+    }
+    match object.get("parkedOrderId") {
+        None => Err(format!("{label} enthält keine Parkreferenz.")),
+        Some(serde_json::Value::Null) => Ok(()),
+        Some(serde_json::Value::String(id)) => validate_parked_id(id)
+            .map_err(|_| format!("{label} enthält eine ungültige Parkreferenz.")),
+        Some(_) => Err(format!("{label} enthält eine ungültige Parkreferenz.")),
+    }
+}
+
+fn parse_stored_request(
+    json: &str,
+    label: &str,
+    allow_phase_one: bool,
+) -> Result<SaleRequest, String> {
+    let invalid = || format!("{label} ist ungültig.");
+    let raw: serde_json::Value = serde_json::from_str(json).map_err(|_| invalid())?;
+    let object = raw.as_object().ok_or_else(invalid)?;
     let raw_lines = object.get("lines").and_then(|value| value.as_array());
-    let strict_legacy = object.len() == 2
+    let strict_legacy = allow_phase_one
+        && object.len() == 2
         && object.contains_key("requestId")
         && raw_lines.is_some_and(|lines| {
             !lines.is_empty()
@@ -1968,32 +2055,13 @@ pub fn parse_journal_request(json: &str) -> Result<SaleRequest, String> {
                 })
         });
     if !strict_legacy {
-        if !object.contains_key("payments") {
-            return Err("Gespeicherte Journalanfrage enthält keine Zahlungsdaten.".to_string());
-        }
-        if !object.contains_key("discountCents")
-            || !object.contains_key("note")
-            || !raw_lines.is_some_and(|lines| {
-                !lines.is_empty()
-                    && lines.iter().all(|l| {
-                        ["lineId", "vatRate", "extras", "note"]
-                            .iter()
-                            .all(|key| l.get(key).is_some())
-                    })
-            })
-        {
-            return Err("Gespeicherte Journalanfrage ist unvollständig.".into());
-        }
-        let request: SaleRequest = serde_json::from_value(raw)
-            .map_err(|_| "Gespeicherte Journalanfrage ist ungültig.".to_string())?;
-        if request.payments.is_empty() {
-            return Err("Gespeicherte Journalanfrage enthält keine Zahlungsdaten.".to_string());
-        }
-        return Ok(request);
+        check_stored_structure(object, label)?;
+        // Aus dem Original lesen. Der Umweg über Value würde doppelte
+        // Schlüssel wie zwei widersprüchliche Parkreferenzen verschlucken.
+        return serde_json::from_str(json).map_err(|_| invalid());
     }
 
-    let mut request: SaleRequest = serde_json::from_value(raw)
-        .map_err(|_| "Gespeicherte Journalanfrage ist ungültig.".to_string())?;
+    let mut request: SaleRequest = serde_json::from_str(json).map_err(|_| invalid())?;
     let mut total_cents: i64 = 0;
     for (index, line) in request.lines.iter_mut().enumerate() {
         line.line_id = format!("legacy-{index}");
@@ -2495,7 +2563,7 @@ fn allocate_discount(
 }
 
 fn validate_parked_id(id: &str) -> Result<(), String> {
-    if id.trim().is_empty() {
+    if !id.chars().any(is_visible_char) {
         return Err("Park-ID darf nicht leer sein".into());
     }
     if id.len() > MAX_ID_LEN || id.chars().any(char::is_control) {
@@ -2524,9 +2592,7 @@ fn validate_sale(request: &SaleRequest) -> Result<ValidatedSale, String> {
     let order = calculate_order(&request.lines, &request.note, request.discount_cents)?;
     let parked_order_id = match &request.parked_order_id {
         Some(id) => {
-            if id.trim().is_empty() || id.len() > MAX_ID_LEN || id.chars().any(char::is_control) {
-                return Err("parkedOrderId ist ungültig.".into());
-            }
+            validate_parked_id(id)?;
             Some(id.clone())
         }
         None => None,

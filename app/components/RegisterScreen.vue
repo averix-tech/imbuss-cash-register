@@ -738,6 +738,20 @@ const recoveryHelp = computed(() => {
   return ''
 })
 
+/**
+ * Parkbestellung einer gesicherten Zahlung. Sie muss vorhanden und
+ * unverändert sein; eine fehlende oder abweichende Bestellung unter
+ * derselben ID bleibt geschützt und sperrt den Abschluss.
+ */
+async function paidParkedOrder(request: SaleRequest): Promise<ParkedOrder | undefined> {
+  if (!request.parkedOrderId || !props.storage) return undefined
+  const order = (await props.storage.listParked()).find(o => o.id === request.parkedOrderId)
+  if (!order) throw new Error('Zugehörige Parkbestellung fehlt.')
+  const paid = { id: order.id, name: order.name, lines: request.lines, note: request.note, discountCents: request.discountCents }
+  if (!sameOrder(order, paid)) throw new Error('Parkbestellung weicht von der gesicherten Zahlung ab. Bitte Speicher prüfen.')
+  return order
+}
+
 let recoverToken = 0
 async function recover() {
   // Nur die jüngste Prüfung darf den Zustand setzen (verzögerte Antworten verwerfen).
@@ -773,11 +787,9 @@ async function recover() {
       const raw = current.request
       const request = createSaleRequest(raw, raw.requestId, raw.payments.map(p => ({ ...p, confirmed: true })), raw.parkedOrderId ?? undefined)
       if (active && JSON.stringify(active) !== JSON.stringify(request)) throw new Error('Abweichende Reservierung.')
-      if (request.parkedOrderId && props.storage) {
-        const order = (await props.storage.listParked()).find(o => o.id === request.parkedOrderId)
-        if (!order) throw new Error('Zugehörige Parkbestellung fehlt.')
-        resume(order)
-      }
+      const order = await paidParkedOrder(request)
+      if (token !== recoverToken) return
+      if (order) resume(order)
       active = request
       draft.value = createOrderDraft(request.lines, request.note, request.discountCents)
       showReservation(request, true, !!current.cardConfirmed)
@@ -823,7 +835,14 @@ async function recover() {
     }
     if (current.result) confirmSale(request, current.result, true, current.reversedBySaleId)
     else {
+      // Bereits vorbereitete Zahlung: ohne neue Reservierung mit derselben
+      // ID fortsetzen und die zugehörige Parkbestellung anzeigen.
+      const order = await paidParkedOrder(request)
+      if (token !== recoverToken) return
       reservation.value = undefined
+      parked.value = order
+      changedSincePark.value = false
+      parkId = order?.id
       pending(request, 'Buchung noch offen.')
     }
   } catch (problem) {
