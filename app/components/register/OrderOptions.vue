@@ -27,6 +27,7 @@ const emit = defineEmits<{
 }>()
 
 const dialog = ref<HTMLElement>()
+const euroField = ref<HTMLInputElement>()
 const noteInput = ref(props.note)
 const mode = ref<DiscountMode>(props.discountCents > 0 ? 'fixed' : 'none')
 const percentInput = ref('')
@@ -123,7 +124,13 @@ function onKeydown(event: KeyboardEvent): void {
 
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
-  nextTick(() => dialog.value?.focus())
+  nextTick(() => {
+    if (euroField.value && calculation.value.error && !locked.value) {
+      euroField.value.focus()
+      euroField.value.select()
+      euroField.value.scrollIntoView?.({ block: 'center' })
+    } else dialog.value?.focus()
+  })
 })
 
 onUnmounted(() => {
@@ -244,6 +251,7 @@ onUnmounted(() => {
             <div class="input-row">
               <input
                 id="order-options-euro"
+                ref="euroField"
                 v-model="euroInput"
                 type="text"
                 inputmode="decimal"

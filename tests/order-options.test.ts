@@ -1,5 +1,5 @@
 // @vitest-environment jsdom
-import { enableAutoUnmount, mount } from '@vue/test-utils'
+import { enableAutoUnmount, flushPromises, mount } from '@vue/test-utils'
 import { afterEach, expect, it, vi } from 'vitest'
 import OrderOptions from '../app/components/register/OrderOptions.vue'
 import { MAX_NOTE_LENGTH } from '../app/domain/register'
@@ -10,6 +10,18 @@ afterEach(() => vi.restoreAllMocks())
 function normalize(text: string): string {
   return text.replace(/\u00a0/g, ' ')
 }
+
+it('fokussiert bei zu hohem Parkrabatt den Eurobetrag zur direkten Korrektur', async () => {
+  const wrapper = mount(OrderOptions, {
+    attachTo: document.body,
+    props: { note: 'Abholung', discountCents: 700, subtotalCents: 490 },
+  })
+  await flushPromises()
+  const field = wrapper.get<HTMLInputElement>('#order-options-euro').element
+  expect(document.activeElement).toBe(field)
+  expect(field.selectionStart).toBe(0)
+  expect(field.selectionEnd).toBe(field.value.length)
+})
 
 it('speichert Bestellnotiz und festen Rabatt mit Kommaeingabe', async () => {
   const wrapper = mount(OrderOptions, {

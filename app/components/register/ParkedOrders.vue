@@ -77,7 +77,8 @@ function parkCurrent(): void {
 
 function requestResume(order: ParkedOrder): void {
   if (locked.value) return
-  if (hasOpenOrder.value) {
+  // Auch ohne Positionen können Notiz und Rabatt noch ungespeichert sein.
+  if (hasOpenOrder.value || (props.currentId && props.modified)) {
     pendingResume.value = order
     return
   }
@@ -198,6 +199,13 @@ onUnmounted(() => {
             <template v-if="currentId && !modified">
               Wenn Sie „{{ pendingResume.name }}“ wiederaufnehmen, wird „{{ currentName }}“ geschlossen.
               Sie bleibt unverändert gespeichert.
+            </template>
+            <template v-else-if="!hasOpenOrder || blockedReason">
+              Wenn Sie „{{ pendingResume.name }}“ wiederaufnehmen, gehen ungespeicherte Änderungen
+              an „{{ currentName }}“ einschließlich Notiz und Rabatt verloren.
+              Wählen Sie „Abbrechen“, um die Änderungen zu behalten.
+              <template v-if="!hasOpenOrder">Fügen Sie vor dem Speichern Ersatzartikel hinzu.</template>
+              <template v-else>Fügen Sie vor dem Speichern Artikel hinzu oder verringern Sie den Rabatt.</template>
             </template>
             <template v-else>
               Wenn Sie „{{ pendingResume.name }}“ wiederaufnehmen, wird Ihre aktuelle Bestellung

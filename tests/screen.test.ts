@@ -648,7 +648,7 @@ function discountedDuerumOrder() {
   return { order, db, storage, saveSale }
 }
 
-async function openDiscountedDuerum() {
+async function resumeDiscountedDuerum() {
   const fixture = discountedDuerumOrder()
   const screen = mount(RegisterScreen, { props: { storage: fixture.storage, saveSale: fixture.saveSale } })
   await flushPromises()
@@ -658,6 +658,12 @@ async function openDiscountedDuerum() {
   await flushPromises()
   expect(screen.get('#order-heading').text()).toBe('Firma Huber')
   expect(screen.findAll('.order-line')).toHaveLength(2)
+  return { ...fixture, screen }
+}
+
+async function openDiscountedDuerum() {
+  const fixture = await resumeDiscountedDuerum()
+  const { screen } = fixture
   // Alle bisherigen Positionen über die Oberfläche entfernen.
   for (let i = 0; i < 2; i++) await screen.get('.remove-button').trigger('click')
   await flushPromises()
@@ -669,8 +675,52 @@ async function openDiscountedDuerum() {
     await flushPromises()
   }
   const total = () => screen.get('.total-value').text().replace(/\s/g, '')
-  return { ...fixture, screen, add, total }
+  return { ...fixture, add, total }
 }
+
+it('behält geänderte Notiz und Rabatt beim Abbrechen der Wiederaufnahme ohne Positionen', async () => {
+  const { screen, storage } = await resumeDiscountedDuerum()
+  await screen.get('.checkout .options').trigger('click')
+  await screen.get('#order-options-note').setValue('Abholung 14:00')
+  await screen.get('#order-options-euro').setValue('6,00')
+  await screen.get('.dialog-actions .primary-button').trigger('click')
+  for (let i = 0; i < 2; i++) await screen.get('.remove-button').trigger('click')
+  await screen.get('.park').trigger('click')
+  await flushPromises()
+  expect(screen.get('.park-form button').attributes('disabled')).toBeDefined()
+  await screen.get('.resume-button').trigger('click')
+  const hint = screen.get('#parked-conflict-hint').text()
+  expect(hint).toContain('Notiz und Rabatt')
+  expect(hint).toContain('Ersatzartikel')
+  await screen.get('.conflict .secondary-button').trigger('click')
+  await screen.get('.dialog-actions .secondary-button').trigger('click')
+  expect(screen.find('.order-line').exists()).toBe(false)
+  await screen.get('[aria-label^="Bosna hinzufügen"]').trigger('click')
+  const options = screen.get('.checkout .options')
+  expect(options.text()).toContain('Abholung 14:00')
+  expect(options.text().replace(/\s/g, '')).toContain('−€6,00')
+  expect(screen.get('.checkout-button').attributes('disabled')).toBeDefined()
+  expect(storage.park).not.toHaveBeenCalled()
+  expect(storage.discard).not.toHaveBeenCalled()
+})
+
+it('erklärt die Rabattsperre beim Wechsel und setzt Verwerfen nach bestätigter Wiederaufnahme zurück', async () => {
+  const { screen, add, total } = await openDiscountedDuerum()
+  await add('Bosna')
+  await screen.get('.clear-button').trigger('click')
+  expect(screen.get('.clear-button').text()).toBe('Verwerfen')
+  await screen.get('.park').trigger('click')
+  await flushPromises()
+  await screen.get('.resume-button').trigger('click')
+  const hint = screen.get('#parked-conflict-hint').text()
+  expect(hint).toContain('Abbrechen')
+  expect(hint).toContain('verringern Sie den Rabatt')
+  expect(hint).not.toContain('Parken Sie')
+  await screen.get('.conflict .danger-button').trigger('click')
+  expect(total()).toBe('€32,00')
+  expect(screen.get('.clear-button').text()).toBe('Leeren')
+  expect(screen.find('.clear-warning').exists()).toBe(false)
+})
 
 /** Kassieren und Aktualisieren der Parkbestellung bleiben ohne Schreibvorgang gesperrt. */
 async function expectNoSaveOrCheckout(screen: ReturnType<typeof mount>, storage: ReturnType<typeof discountedDuerumOrder>['storage'], saveSale: ReturnType<typeof discountedDuerumOrder>['saveSale'], label: string) {

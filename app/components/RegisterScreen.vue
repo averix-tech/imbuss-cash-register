@@ -548,6 +548,7 @@ function resume(order: ParkedOrder) {
   draft.value = createOrderDraft(order.lines, order.note, order.discountCents)
   parked.value = order
   changedSincePark.value = false
+  confirmClear.value = false
   parkId = order.id
   active = undefined
   closeDialog()
@@ -1113,12 +1114,12 @@ function checkout() {
           <!-- Hinweise und Belegaktionen scrollen; Summe und Hauptaktion bleiben sichtbar. -->
           <div class="checkout-messages">
             <p v-if="confirmClear && parked" class="notice notice--warning clear-warning" role="alert">
-              Änderungen an „{{ parked.name }}“ sind nicht gespeichert. Erneut „Verwerfen“ tippen löscht sie
-              oder unter „Parken &amp; öffnen“ aktualisieren.
+              Änderungen an „{{ parked.name }}“ sind nicht gespeichert. „Verwerfen“ löscht diese Änderungen.
+              <template v-if="!orderBlocked">Zum Speichern unter „Parken &amp; öffnen“ aktualisieren.</template>
             </p>
             <p v-if="parked && !summary.itemCount" class="notice notice--success">
               Ersatzartikel wählen. Notiz und Rabatt ({{ formatEuro(draft.discountCents) }}) bleiben erhalten.
-              „Leeren“ verlässt die Parkbestellung.
+              <template v-if="!confirmClear">„Leeren“ verlässt die Parkbestellung.</template>
             </p>
             <p v-if="discountWarning" class="notice notice--warning discount-warning" role="status">
               {{ discountWarning }}
