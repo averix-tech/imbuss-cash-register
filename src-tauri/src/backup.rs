@@ -5,7 +5,7 @@ use rusqlite::{Connection, OpenFlags};
 use serde::Serialize;
 use std::{
     fs::{self, File},
-    path::Path,
+    path::{Path, PathBuf},
     sync::Mutex,
     time::{Duration, SystemTime, UNIX_EPOCH},
 };
@@ -241,6 +241,28 @@ fn publish(register: &Register, dir: &Path, root: &Path, stamp: u128) -> Result<
     result
 }
 
+/// Prüft Datenbankpaar, Prüfvermerk und Zugehörigkeit zur aktuellen Kasse.
+fn own_checked(ts: u128, path: &Path, token: &str) -> Option<i64> {
+    for name in ["demo.sqlite3", "checkout.sqlite3", "geprueft"] {
+        if !fs::symlink_metadata(path.join(name)).ok()?.is_file() {
+            return None;
+        }
+    }
+    let saved = verify_backup(path).ok()?;
+    if fs::read_to_string(path.join("geprueft")).ok()? != format!("{ts} {saved}") {
+        return None;
+    }
+    let id =
+        Connection::open_with_flags(path.join("demo.sqlite3"), OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .and_then(|db| {
+                db.query_row("SELECT token FROM register_pair WHERE slot=1", [], |r| {
+                    r.get::<_, String>(0)
+                })
+            })
+            .ok()?;
+    (id == token).then_some(saved)
+}
+
 pub fn maintain(register: &Register, dir: &Path) -> Result<Status, String> {
     let _guard = RUNNING.lock().map_err(|_| FAILED)?;
     maintain_at(register, dir, SystemTime::now())
@@ -284,24 +306,9 @@ fn maintain_at(register: &Register, dir: &Path, now: SystemTime) -> Result<Statu
         if *ts > stamp || stamp - ts >= MAX_AGE.as_nanos() {
             continue;
         }
-        let Ok(saved) = verify_backup(path) else {
+        let Some(saved) = own_checked(*ts, path, &token) else {
             continue;
         };
-        if fs::read_to_string(path.join("geprueft")).ok() != Some(format!("{ts} {saved}")) {
-            continue;
-        }
-        let id = Connection::open_with_flags(
-            path.join("demo.sqlite3"),
-            OpenFlags::SQLITE_OPEN_READ_ONLY,
-        )
-        .and_then(|db| {
-            db.query_row("SELECT token FROM register_pair WHERE slot=1", [], |r| {
-                r.get::<_, String>(0)
-            })
-        });
-        if id.as_ref().ok() != Some(&token) {
-            continue;
-        }
         overdue = false;
         if saved == generation {
             return Ok(Status {
@@ -319,22 +326,43 @@ fn maintain_at(register: &Register, dir: &Path, now: SystemTime) -> Result<Statu
             cleanup_failed,
         });
     }
-    // Erst nach erfolgreicher Veröffentlichung die zwei jüngsten Vorgänger
-    // behalten. Ein Fehler beim Entfernen ändert nichts an der neuen,
-    // geprüften Sicherung und wird getrennt gemeldet.
-    for (ts, path) in sets.iter().skip(2) {
-        if let Ok(saved) = verify_backup(path) {
-            if fs::read_to_string(path.join("geprueft")).ok() != Some(format!("{ts} {saved}")) {
-                continue;
-            }
-            cleanup_failed |= fs::remove_dir_all(path).is_err();
-        }
-    }
+    cleanup_failed |= prune(&sets, &root, stamp, &token).is_err();
     Ok(Status {
         overdue: overdue && !sets.is_empty(),
         failed: false,
         cleanup_failed,
     })
+}
+
+/// Nach erfolgreicher Veröffentlichung die zwei jüngsten geprüften eigenen
+/// Vorgänger behalten, unabhängig von MAX_AGE. Die Liste ist absteigend sortiert.
+fn prune(sets: &[(u128, PathBuf)], root: &Path, stamp: u128, token: &str) -> Result<(), String> {
+    if sets.len() <= 2 {
+        return Ok(());
+    }
+    let work = root.join(format!(".neu-probe-{stamp}"));
+    let mut kept = 0;
+    for (ts, path) in sets {
+        if *ts >= stamp || own_checked(*ts, path, token).is_none() {
+            continue;
+        }
+        // Auch bei intakter SQLite-Struktur können z. B. Artikeldaten
+        // unlesbar sein. Vor dem Zählen und Löschen isoliert öffnen.
+        io(fs::create_dir(&work))?;
+        let result = probe_checked(path, &work);
+        io(fs::remove_dir_all(&work))?;
+        match result {
+            Err(ProbeFailure::Local(_)) => return Err(FAILED.into()),
+            Err(ProbeFailure::Check(_)) => continue,
+            Ok(_) => {}
+        }
+        if kept < 2 {
+            kept += 1;
+            continue;
+        }
+        io(fs::remove_dir_all(path))?;
+    }
+    Ok(())
 }
 
 mod protected;
@@ -344,6 +372,9 @@ pub use protected::{export_protected, inspect_protected, restore_protected, Back
 
 #[cfg(test)]
 mod fiscal_tests;
+
+#[cfg(test)]
+mod retention_tests;
 
 #[cfg(test)]
 mod tests {
