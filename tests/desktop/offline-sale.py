@@ -727,13 +727,38 @@ def catalog_and_archive():
     print("Sortiment, eigene Taste, Sofortverkauf, Archiv und Parkbestellung nach Neustart geprüft.")
 
 
+def review_phase_two(proc, directory):
+    """Ohne Parkreferenz bleibt die Kasse bis zur unabhängigen Prüfung gesperrt."""
+    wid = xdo("search", "--sync", "--onlyvisible", "--name", "Imbuss-bude.*Demomodus").splitlines()[0]
+    xdo("windowsize", "--sync", wid, 1024, 768)
+    xdo("windowfocus", wid)
+    wait_screen(proc, lambda rgb: rgb.count(bytes.fromhex("fff4de")) > 10000, "Bestandsprüfung fehlt")
+    y = button_y(proc, 874, 530, 755, bytes.fromhex("dce5ef"))
+    if SCREENSHOT_DIR:
+        image = SCREENSHOT_DIR / f"imbuss-bestandspruefung-{os.getpid()}.png"
+        quiet(proc)
+        subprocess.run(["scrot", "-oz", str(image)], check=True, timeout=10)
+        print("Bestandsprüfung:", image)
+    click(800, y)
+    quiet(proc)
+    for name in ("demo.sqlite3", "checkout.sqlite3"):
+        with closing(sqlite3.connect(directory / name)) as conn:
+            expect_rows(proc, conn, "SELECT name FROM sqlite_master WHERE name='register_pair'", [])
+    assert not (directory / "register.control").exists()
+    tap(137, y - 70)
+    tap(800, button_y(proc, 874, 530, 755))
+    wait_screen(proc, lambda rgb: rgb.count(PENDING) > 2500, "Offene Zahlung nach Freigabe fehlt")
+    with closing(sqlite3.connect(directory / "demo.sqlite3")) as conn:
+        expect_rows(proc, conn, "SELECT request_id FROM sales", [("K-2026-1207",)])
+
+
 def phase_two_payments():
     """Öffnet echte Phase-2-Dateien direkt mit der gebauten Desktop-App."""
     migrations = ROOT / "src-tauri" / "migrations"
     schema = "".join((migrations / name).read_text() for name in ("0001_init.sql", "0002_orders_payments.sql"))
-    for method, tendered in [("cash", 500), ("card", 470)]:
-        step(f"Phase 2: geparkte Zahlung {method} fortsetzen")
-        home = tmp / f"phase-two-{method}"
+    for method, tendered, park in [("cash", 500, "p2"), ("card", 470, "p2"), ("card", 470, None)]:
+        step(f"Phase 2: Zahlung {method} fortsetzen, Parkreferenz {park}")
+        home = tmp / f"phase-two-{method}-{park}"
         directory = home / APP_ID
         directory.mkdir(parents=True)
         db = directory / "demo.sqlite3"
@@ -741,7 +766,7 @@ def phase_two_payments():
             dict(lineId="a1", productId="ayran", name="Ayran", unitPriceCents=250, quantity=1, vatRate=20, extras=[], note=""),
             dict(lineId="k1", productId="kornspitz", name="Kornspitz", unitPriceCents=220, quantity=1, vatRate=10, extras=[], note=""),
         ]
-        request = dict(requestId="alt", lines=lines, note="", discountCents=0, parkedOrderId="p2",
+        request = dict(requestId="K-2026-1208", lines=lines, note="", discountCents=0, parkedOrderId=park,
                        payments=[dict(method=method, amountCents=470, tenderedCents=tendered, confirmed=True)])
         with closing(sqlite3.connect(db)) as conn:
             conn.executescript(schema + """
@@ -750,23 +775,36 @@ def phase_two_payments():
                 INSERT INTO parked_order_lines VALUES ('p2',0,'a1','ayran','Ayran',250,1,'[]','',20);
                 INSERT INTO parked_order_lines VALUES ('p2',1,'k1','kornspitz','Kornspitz',220,1,'[]','',10);
             """)
+            if not park:
+                conn.executescript("""
+                    INSERT INTO sales (id, request_id, created_at, is_demo_bar_sale, total_cents, change_cents)
+                    VALUES (1,'K-2026-1207','2026-12-18T10:00:00.000Z',1,250,250);
+                    INSERT INTO sale_lines VALUES (1,1,0,'a1','ayran','Ayran',250,1,'[]','',20,250,0,250);
+                    INSERT INTO payments VALUES (1,1,0,'cash',250,500,1,250);
+                    INSERT INTO sale_vat VALUES (1,20,250,208,42);
+                """)
         with closing(sqlite3.connect(directory / "checkout.sqlite3")) as journal:
             journal.execute("CREATE TABLE checkout(slot INTEGER PRIMARY KEY CHECK(slot=1), request TEXT NOT NULL)")
             journal.execute("INSERT INTO checkout VALUES(1,?)", [json.dumps(request)])
             journal.commit()
         with launch(home) as proc:
-            main_window(proc)
+            if park:
+                main_window(proc)
+            else:
+                review_phase_two(proc, directory)
             wait_screen(proc, lambda rgb: rgb.count(PENDING) > 2500, "Offene Altzahlung fehlt")
             tap(180, 680, ready=True)
             wait_screen(proc, lambda rgb: rgb.count(SUCCESS) > 3000, "Altzahlung wurde nicht gebucht")
         with launch(home) as proc, closing(sqlite3.connect(db)) as conn:
             main_window(proc)
-            expect_rows(proc, conn, "SELECT request_id,parked_order_id,total_cents,change_cents FROM sales",
-                        [("alt", "p2", 470, tendered - 470)])
-            expect_rows(proc, conn, "SELECT method,amount_cents,confirmed FROM payments", [(method, 470, 1)])
-            expect_rows(proc, conn, "SELECT vat_permille FROM sale_lines ORDER BY line_index", [(100,), (49,)])
-            expect_rows(proc, conn, "SELECT id FROM parked_orders", [])
-    print("Phase 2: geparkter Ayran und Kornspitz nach Upgrade je einmal bar und mit Karte gebucht.")
+            previous = [] if park else [("K-2026-1207", None, 250, 250)]
+            expect_rows(proc, conn, "SELECT request_id,parked_order_id,total_cents,change_cents FROM sales ORDER BY id",
+                        previous + [(request["requestId"], park, 470, tendered - 470)])
+            sale = " WHERE sale_id=(SELECT MAX(id) FROM sales)"
+            expect_rows(proc, conn, "SELECT method,amount_cents,confirmed FROM payments" + sale, [(method, 470, 1)])
+            expect_rows(proc, conn, "SELECT vat_permille FROM sale_lines" + sale + " ORDER BY line_index", [(100,), (49,)])
+            expect_rows(proc, conn, "SELECT id FROM parked_orders", [] if park else [("p2",)])
+    print("Phase 2: Bar und Karte mit Parkreferenz sowie offene Karte nach Bestandsprüfung je einmal gebucht.")
 
 
 def parked_split_and_reversal():

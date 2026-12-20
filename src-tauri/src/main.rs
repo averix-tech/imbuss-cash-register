@@ -316,6 +316,11 @@ fn storage_ready(app: &tauri::App) -> bool {
     loop {
         let check = data_dir(app.handle()).and_then(|dir| app.state::<Register>().recover(&dir));
         let Err(message) = check else { return true };
+        // Nur die Altbestandsprüfung benötigt die interaktive WebView.
+        // Der Registerzustand bleibt bis zur ausdrücklichen Freigabe gesperrt.
+        if message == checkout::LEGACY_REVIEW {
+            return true;
+        }
         // Reiner Text: Das Laden von Theme-Symbolen kann temporäre Dateien erfordern.
         let dialog = Dialog::with_buttons(
             Some("Imbuss-bude – Speicherfehler"),
@@ -481,6 +486,7 @@ fn main() {
             recovery::restore_protected,
             recovery::continuity,
             recovery::accept_restore,
+            recovery::approve_legacy,
             get_catalog,
             save_catalog
         ])

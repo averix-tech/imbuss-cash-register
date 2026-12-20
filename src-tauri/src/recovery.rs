@@ -221,13 +221,37 @@ pub fn restore_protected(
     )
 }
 
+#[derive(serde::Serialize)]
+#[serde(untagged)]
+pub enum Startup {
+    Normal(Continuity),
+    Review {
+        mode: &'static str,
+        review: Box<checkout::LegacyReview>,
+    },
+}
+
 #[tauri::command(async)]
-pub fn continuity(
+pub fn continuity(app: tauri::AppHandle, register: State<'_, Register>) -> Result<Startup, String> {
+    let dir = super::data_dir(&app)?;
+    match register.recover(&dir) {
+        Ok(_) => register.continuity(&dir).map(Startup::Normal),
+        Err(error) if error == checkout::LEGACY_REVIEW => Ok(Startup::Review {
+            mode: "legacy",
+            review: Box::new(register.legacy_review(&dir)?),
+        }),
+        Err(error) => Err(error),
+    }
+}
+
+#[tauri::command(async)]
+pub fn approve_legacy(
     app: tauri::AppHandle,
     register: State<'_, Register>,
+    review: checkout::LegacyReview,
 ) -> Result<Continuity, String> {
     let dir = super::data_dir(&app)?;
-    register.recover(&dir)?;
+    register.approve_legacy(&dir, &review)?;
     register.continuity(&dir)
 }
 

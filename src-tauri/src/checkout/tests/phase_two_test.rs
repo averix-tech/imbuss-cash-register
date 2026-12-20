@@ -3,7 +3,10 @@
 //! Journal mit genau einer `checkout`-Zeile im damaligen JSON-Format. Nach dem
 //! Upgrade entsteht genau ein Verkauf, nur die zugehörige Parkbestellung
 //! verschwindet, Beträge und Zahlungen bleiben gleich und keine Karte wird
-//! erneut verlangt, auch nach Abbrüchen und mehreren Neustarts.
+//! erneut verlangt, auch nach Abbrüchen und mehreren Neustarts. Ohne
+//! passende Parkbestellung ist die Zugehörigkeit nicht eindeutig: Der Start
+//! hält vor der Paarbildung an, bis die Bestandsprüfung ausdrücklich
+//! freigegeben wurde.
 use super::recovery_test::crash_at;
 use super::*;
 use crate::store::SaleLine;
@@ -420,6 +423,69 @@ fn assert_completed(dir: &Path, case: &Case, prior: bool, context: &str) {
     assert!(pending.is_none() && known == ledger, "{context}");
 }
 
+/// Ohne Paarbildung, Kontrollstand und Einrichtungsmarke angehalten.
+fn assert_unpaired(dir: &Path, context: &str) {
+    assert!(!dir.join(control::FILE).exists(), "{context}");
+    assert!(!dir.join(control::MARKER).exists(), "{context}");
+    for file in [LEDGER, JOURNAL] {
+        assert_eq!(
+            count(
+                &dir.join(file),
+                "SELECT COUNT(*) FROM sqlite_master WHERE name IN ('register_pair','legacy_approval')"
+            ),
+            0,
+            "{context} {file}"
+        );
+    }
+}
+
+/// Öffnet nach dem Upgrade. Ohne Parkreferenz erst nach ausdrücklicher
+/// Prüfung und Freigabe; mit passender Parkbestellung automatisch.
+fn open_upgraded(register: &Register, dir: &Path, case: &Case) -> Result<Option<Checkout>, String> {
+    match register.recover(dir) {
+        Err(error) if error == LEGACY_REVIEW && case.parked.is_none() => {
+            let review = register.legacy_review(dir)?;
+            register.approve_legacy(dir, &review)
+        }
+        other => other,
+    }
+}
+
+/// Prüft Inhalt und Unveränderlichkeit der lesenden Vorschau.
+fn checked_review(dir: &Path, case: &Case, prior: bool, context: &str) -> LegacyReview {
+    let register = Register::default();
+    assert_eq!(
+        register.recover(dir).unwrap_err(),
+        LEGACY_REVIEW,
+        "{context}"
+    );
+    let review = register.legacy_review(dir).unwrap();
+    assert_eq!(review.reason, LegacyReason::NoParkedReference, "{context}");
+    assert_open_request(case, &review.request, context);
+    assert_eq!(review.total_cents, case.total, "{context}");
+    assert_eq!(
+        review.card_payment,
+        case.payments.iter().any(|p| p.card),
+        "{context}"
+    );
+    assert_eq!(review.sale_count, i64::from(prior), "{context}");
+    assert_eq!(
+        review
+            .last_sale
+            .as_ref()
+            .map(|s| (s.sale_id, s.request_id.as_str(), s.total_cents)),
+        prior.then_some((1, "p2-vorher", 250)),
+        "{context}"
+    );
+    assert_eq!(review.parked_orders, 1, "{context}");
+    assert_eq!(review.digest.len(), 64, "{context}");
+    // Die Vorschau schreibt nichts: wiederholt identisch, weiter ungepaart.
+    assert_eq!(register.legacy_review(dir).unwrap(), review, "{context}");
+    assert!(register.save(planned(&review.request), None).is_err());
+    assert_unpaired(dir, context);
+    review
+}
+
 #[test]
 fn open_phase_two_payments_complete_once_after_upgrade() {
     let base = Directory::new();
@@ -428,6 +494,25 @@ fn open_phase_two_payments_complete_once_after_upgrade() {
             let context = format!("{} vorher={prior}", case.name);
             let dir = base.0.join(context.replace([' ', '='], "-"));
             let original = phase_two(&dir, &case, prior);
+            if case.parked.is_none() {
+                // Nicht eindeutig: jeder automatische Start hält vor der Paarbildung.
+                for _ in 0..3 {
+                    assert_eq!(
+                        Register::default().recover(&dir).unwrap_err(),
+                        LEGACY_REVIEW,
+                        "{context}"
+                    );
+                    assert_unpaired(&dir, &context);
+                    assert_eq!(sales(&dir), i64::from(prior), "{context}");
+                }
+                let review = checked_review(&dir, &case, prior, &context);
+                let approved = Register::default()
+                    .approve_legacy(&dir, &review)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(approved.request, review.request, "{context}");
+                assert_eq!(approved.result, None, "{context}");
+            }
             let mut open = None;
             // Mehrere Neustarts vor dem Abschluss ändern nichts.
             for restart in 0..3 {
@@ -526,9 +611,9 @@ fn interrupted_upgrade_resumes_exactly_once_across_restarts() {
             let context = format!("{} Abbruch {n}", case.name);
             let dir = base.0.join(context.replace(' ', "-"));
             phase_two(&dir, &case, true);
-            let (point, _) = crash_at(n, || {
+            let (point, seen) = crash_at(n, || {
                 let register = Register::default();
-                let open = register.recover(&dir).unwrap().unwrap();
+                let open = open_upgraded(&register, &dir, &case).unwrap().unwrap();
                 register.save(open.request, None).unwrap();
             });
             let Some(point) = point else {
@@ -537,11 +622,20 @@ fn interrupted_upgrade_resumes_exactly_once_across_restarts() {
             };
             covered.insert(point);
             let context = format!("{context} bei {point}");
-            // Neustarts vor dem Abschluss lassen den Stand unverändert.
+            if case.parked.is_none() && !seen.contains(&"paar-journal") {
+                // Vor gespeicherter Freigabe bleibt der Start angehalten.
+                assert_eq!(
+                    Register::default().recover(&dir).unwrap_err(),
+                    LEGACY_REVIEW,
+                    "{context}"
+                );
+                assert_unpaired(&dir, &context);
+            }
+            // Neustarts vor dem Abschluss lassen den Stand unverändert; eine
+            // gespeicherte Freigabe gilt ohne erneute Prüfung weiter.
             for _ in 0..2 {
                 let register = Register::default();
-                let open = register
-                    .recover(&dir)
+                let open = open_upgraded(&register, &dir, &case)
                     .unwrap_or_else(|e| panic!("{context}: {e}"))
                     .unwrap();
                 assert!(!open.reserved, "{context}");
@@ -549,7 +643,10 @@ fn interrupted_upgrade_resumes_exactly_once_across_restarts() {
                 assert!(sales(&dir) <= 2, "{context}");
             }
             let register = Register::default();
-            let open = register.recover(&dir).unwrap().unwrap();
+            let open = register
+                .recover(&dir)
+                .unwrap_or_else(|e| panic!("{context}: {e}"))
+                .unwrap();
             let result = match open.result {
                 Some(result) => result,
                 None => {
@@ -718,4 +815,274 @@ fn later_checkout_without_tip_preserves_custom_rate() {
         count(&dir.0.join(LEDGER), "SELECT vat_permille FROM sale_lines"),
         200
     );
+}
+
+fn approvals(dir: &Path) -> i64 {
+    let journal = Connection::open(dir.join(JOURNAL)).unwrap();
+    let exists: bool = journal
+        .query_row(
+            "SELECT EXISTS(SELECT 1 FROM sqlite_master WHERE name='legacy_approval')",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    if !exists {
+        return 0;
+    }
+    journal
+        .query_row("SELECT COUNT(*) FROM legacy_approval", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// Befund f-mxvfhymtd3sp: Zwei unabhängig erzeugte Phase-2-Bestände mit
+/// gleichem Standardkatalog. Vertauschte Journale mit `parkedOrderId: null`
+/// werden nie automatisch verbunden, auch ohne vorherige Verkäufe und über
+/// mehrere Neustarts. Eine Parkreferenz, die nur im anderen Bestand
+/// existiert, bleibt gesperrt.
+#[test]
+fn swapped_independent_phase_two_journals_are_never_paired_automatically() {
+    let base = Directory::new();
+    let all = cases();
+    let first = &all[0]; // Ayran bar, ohne Parkreferenz
+    let second = &all[3]; // Kornspitz Karte, ohne Parkreferenz
+    let parked_case = &all[1]; // Ayran + Kornspitz Karte, geparkt
+    for prior in [true, false] {
+        let a = base.0.join(format!("bestand-a-{prior}"));
+        let b = base.0.join(format!("bestand-b-{prior}"));
+        let c = base.0.join(format!("bestand-c-{prior}"));
+        phase_two(&a, first, prior);
+        phase_two(&b, second, prior);
+        phase_two(&c, parked_case, prior);
+        // Gleicher Standardkatalog und dieselben Anzahlen, aber ein eigener
+        // Datenbestand. Ohne Vorverkauf unterscheidet nur die Parkliste die Kassen.
+        sql(
+            &b.join(LEDGER),
+            "UPDATE parked_orders SET name='Theke B';
+             UPDATE sales SET request_id='b-vorher';",
+        );
+        sql(
+            &b.join(JOURNAL),
+            "UPDATE checkout SET request=json_set(request,'$.requestId','p2-fremd');",
+        );
+        // Prüfung des echten Bestands A vor dem Vertauschen.
+        let genuine = Register::default().legacy_review(&a).unwrap();
+        // Journale A und B vertauschen.
+        let journal_a = base.0.join(format!("journal-a-{prior}"));
+        fs::copy(a.join(JOURNAL), &journal_a).unwrap();
+        fs::copy(b.join(JOURNAL), a.join(JOURNAL)).unwrap();
+        fs::copy(&journal_a, b.join(JOURNAL)).unwrap();
+        for (dir, foreign_id) in [(&a, "p2-fremd"), (&b, "p2-offen")] {
+            let context = format!("{} vorher={prior}", dir.display());
+            for _ in 0..3 {
+                let register = Register::default();
+                assert_eq!(
+                    register.recover(dir).unwrap_err(),
+                    LEGACY_REVIEW,
+                    "{context}"
+                );
+                assert!(register.save(planned(&bosna("x")), None).is_err());
+                assert!(register.reserve(dir, card_request("x"), None).is_err());
+                assert_unpaired(dir, &context);
+                assert_eq!(sales(dir), i64::from(prior), "{context}");
+            }
+            // Die Vorschau zeigt die fremde Zahlung zur Gegenprüfung.
+            let review = Register::default().legacy_review(dir).unwrap();
+            assert_eq!(review.request.request_id, foreign_id, "{context}");
+            assert_eq!(review.request.parked_order_id, None, "{context}");
+            assert_unpaired(dir, &context);
+        }
+        // Freigabe von A gilt weder für die eigene Verkaufsdatei mit fremdem
+        // Journal noch für das eigene Journal mit fremder Verkaufsdatei.
+        for dir in [&a, &b] {
+            assert_eq!(
+                Register::default()
+                    .approve_legacy(dir, &genuine)
+                    .unwrap_err(),
+                LEGACY_STALE
+            );
+            assert_unpaired(dir, "veraltete Freigabe");
+            assert_eq!(sales(dir), i64::from(prior));
+        }
+
+        // Journal mit Parkreferenz aus Bestand C in Bestand A: gesperrt.
+        fs::copy(c.join(JOURNAL), a.join(JOURNAL)).unwrap();
+        for _ in 0..2 {
+            assert_eq!(Register::default().recover(&a).unwrap_err(), LEGACY);
+            assert_eq!(Register::default().legacy_review(&a).unwrap_err(), LEGACY);
+        }
+        assert_unpaired(&a, "fremde Parkreferenz");
+        // Bestand C mit eigenem Journal wird automatisch übernommen.
+        let open = Register::default().recover(&c).unwrap().unwrap();
+        assert_eq!(open.request.parked_order_id.as_deref(), Some("p2-tisch"));
+        assert_eq!(approvals(&c), 0);
+    }
+}
+
+/// Verweigerte, veraltete oder veränderte Freigaben verbinden nichts. Eine
+/// gültige Prüfung schließt die Altzahlung genau einmal ab, auch nach einem
+/// Abbruch mitten in der Paarbildung und mehreren Neustarts.
+#[test]
+fn stale_or_altered_approvals_are_refused_and_legitimate_payment_resumes() {
+    let base = Directory::new();
+    let case = &cases()[3]; // Kornspitz Karte ohne Parkreferenz
+    let dir = base.0.join("bestand");
+    phase_two(&dir, case, true);
+    let review = checked_review(&dir, case, true, "erste Prüfung");
+
+    // Verweigert: ohne Freigabe bleibt jeder Start angehalten.
+    for _ in 0..2 {
+        assert_eq!(
+            Register::default().recover(&dir).unwrap_err(),
+            LEGACY_REVIEW
+        );
+    }
+
+    // Veränderte Vorschau (Betrag, Zahlungsart, Kennung) wird abgelehnt.
+    let mut altered = review.clone();
+    altered.request.payments[0].amount_cents += 1;
+    let mut method = review.clone();
+    method.card_payment = false;
+    let mut digest = review.clone();
+    digest.digest = "A".repeat(64);
+    for wrong in [altered, method, digest] {
+        assert_eq!(
+            Register::default()
+                .approve_legacy(&dir, &wrong)
+                .unwrap_err(),
+            LEGACY_STALE
+        );
+        assert_unpaired(&dir, "veränderte Freigabe");
+    }
+
+    // Änderung einer der beiden Dateien nach der Prüfung: veraltet.
+    let stale: [(&str, &str, &str); 3] = [
+        (
+            LEDGER,
+            "UPDATE sales SET created_at='2026-12-18T10:00:01.000Z' WHERE id=1;",
+            "UPDATE sales SET created_at='2026-12-18T10:00:00.000Z' WHERE id=1;",
+        ),
+        (
+            LEDGER,
+            "UPDATE parked_orders SET name='Tisch 8' WHERE id='p2-andere';",
+            "UPDATE parked_orders SET name='Tisch 9' WHERE id='p2-andere';",
+        ),
+        (
+            JOURNAL,
+            "UPDATE checkout SET request=json_set(request,'$.note','x');",
+            "UPDATE checkout SET request=json_set(request,'$.note','');",
+        ),
+    ];
+    for (file, change, undo) in stale {
+        sql(&dir.join(file), change);
+        assert_eq!(
+            Register::default()
+                .approve_legacy(&dir, &review)
+                .unwrap_err(),
+            LEGACY_STALE,
+            "{change}"
+        );
+        assert_unpaired(&dir, change);
+        sql(&dir.join(file), undo);
+    }
+    // Unverändert wiederhergestellt: dieselbe Prüfung ist wieder gültig.
+    assert_eq!(Register::default().legacy_review(&dir).unwrap(), review);
+
+    // Abbruch nach dem ersten Paarschritt der Freigabe.
+    let mut n = 1;
+    let point = loop {
+        let (point, _) = crash_at(n, || {
+            Register::default().approve_legacy(&dir, &review).unwrap();
+        });
+        match point {
+            Some("paar-journal") | None => break point,
+            Some(_) => n += 1,
+        }
+    };
+    assert_eq!(point, Some("paar-journal"));
+    assert_eq!(approvals(&dir), 1);
+    // Daten nach dem Abbruch verändert: gespeicherte Freigabe gilt nicht.
+    sql(
+        &dir.join(LEDGER),
+        "UPDATE parked_orders SET name='Tisch 8' WHERE id='p2-andere';",
+    );
+    assert_eq!(
+        Register::default().recover(&dir).unwrap_err(),
+        LEGACY_REVIEW
+    );
+    sql(
+        &dir.join(LEDGER),
+        "UPDATE parked_orders SET name='Tisch 9' WHERE id='p2-andere';",
+    );
+    // Unverändert: der normale Start setzt die Paarbildung ohne neue Prüfung fort.
+    for _ in 0..2 {
+        let register = Register::default();
+        let open = register.recover(&dir).unwrap().unwrap();
+        assert_eq!(open.request, review.request);
+        assert_eq!(open.result, None);
+        assert_eq!(sales(&dir), 1);
+    }
+    let register = Register::default();
+    register.recover(&dir).unwrap();
+    let result = register.save(review.request.clone(), None).unwrap();
+    assert_eq!(register.save(review.request.clone(), None).unwrap(), result);
+    assert_completed(&dir, case, true, "nach Freigabe");
+    drop(register);
+    for _ in 0..2 {
+        let register = Register::default();
+        assert_eq!(
+            register.recover(&dir).unwrap().unwrap().result,
+            Some(result.clone())
+        );
+        assert_completed(&dir, case, true, "Neustart");
+    }
+    // Gepaarter Bestand: keine weitere Prüfung, erneute Freigabe öffnet nur.
+    assert_eq!(
+        Register::default().legacy_review(&dir).unwrap_err(),
+        LEGACY_NO_REVIEW
+    );
+    let again = Register::default()
+        .approve_legacy(&dir, &review)
+        .unwrap()
+        .unwrap();
+    assert_eq!(again.result, Some(result));
+    assert_eq!(sales(&dir), 2);
+    assert_eq!(approvals(&dir), 1);
+}
+
+/// Phase-1-Zahlung in einer Verkaufsdatei ohne Verkäufe: ebenfalls erst
+/// nach ausdrücklicher Prüfung, danach genau ein Verkauf.
+#[test]
+fn phase_one_open_payment_without_sales_needs_review() {
+    let dir = Directory::new();
+    fs::create_dir_all(&dir.0).unwrap();
+    sql(
+        &dir.0.join(LEDGER),
+        include_str!("../../../migrations/0001_init.sql"),
+    );
+    sql(
+        &dir.0.join(JOURNAL),
+        "CREATE TABLE checkout (slot INTEGER PRIMARY KEY CHECK(slot=1), request TEXT NOT NULL); \
+         INSERT INTO checkout VALUES(1, '{\"requestId\":\"erst\",\"lines\":[{\"productId\":\"bosna\",\"name\":\"Bosna\",\"unitPriceCents\":490,\"quantity\":1}]}');",
+    );
+    for _ in 0..2 {
+        assert_eq!(
+            Register::default().recover(&dir.0).unwrap_err(),
+            LEGACY_REVIEW
+        );
+        assert_unpaired(&dir.0, "phase 1");
+    }
+    let register = Register::default();
+    let review = register.legacy_review(&dir.0).unwrap();
+    assert_eq!(review.reason, LegacyReason::NoPriorSale);
+    assert_eq!((review.total_cents, review.sale_count), (490, 0));
+    let open = register.approve_legacy(&dir.0, &review).unwrap().unwrap();
+    assert_eq!(register.save(open.request, None).unwrap().total_cents, 490);
+    drop(register);
+    assert!(Register::default()
+        .recover(&dir.0)
+        .unwrap()
+        .unwrap()
+        .result
+        .is_some());
+    assert_eq!(sales(&dir.0), 1);
 }

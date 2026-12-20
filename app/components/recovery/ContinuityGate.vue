@@ -3,6 +3,9 @@ import { invoke } from '@tauri-apps/api/core'
 import { ShieldAlert } from '@lucide/vue'
 import { onMounted, ref } from 'vue'
 
+import LegacyCheck from './LegacyCheck.vue'
+import type { LegacyReview } from './types'
+
 type Status = {
   mode: 'productive' | 'hold' | 'trial'
   hold: 'transfer' | 'controlLost' | null
@@ -12,22 +15,34 @@ type Status = {
 
 const emit = defineEmits<{ ready: [] }>()
 const status = ref<Status>()
+const review = ref<LegacyReview>()
+
+function cancelReview() {
+  review.value = undefined
+  error.value = 'Die Dateien bleiben getrennt. Bei Unklarheiten die Kasse schließen und beide Dateien aus derselben Sicherung prüfen lassen.'
+}
 const busy = ref(false)
 const error = ref('')
 const qr = ref('')
 const checked = ref(false)
 
-async function check(accept = false) {
-  if (busy.value || (accept && !checked.value)) return
+async function check(action: 'continuity' | 'accept_restore' | 'approve_legacy' = 'continuity') {
+  if (busy.value || (action === 'accept_restore' && !checked.value) || (action === 'approve_legacy' && !review.value)) return
   busy.value = true
   error.value = ''
   try {
     const evidence = status.value?.evidence === 'lastReceipt'
       ? { kind: 'lastReceipt', qrCode: qr.value.trim() } : { kind: 'noFiscalHistory' }
-    const result = await invoke<Status>(accept ? 'accept_restore' : 'continuity', accept ? { evidence } : {})
+    const payload = action === 'approve_legacy' ? { review: review.value }
+      : action === 'accept_restore' ? { evidence } : {}
+    const result = await invoke<Status | { mode: 'legacy', review: LegacyReview }>(action, payload)
+    review.value = undefined
+    checked.value = false
     if (result.mode === 'productive') emit('ready')
+    else if (result.mode === 'legacy') review.value = result.review
     else status.value = result
   } catch (reason) {
+    review.value = undefined
     checked.value = false
     error.value = typeof reason === 'string' ? reason : 'Speicher und Schreibrechte prüfen. Bis zum erfolgreichen Abgleich nicht kassieren.'
   } finally {
@@ -39,11 +54,12 @@ onMounted(() => check())
 
 <template>
   <main class="gate">
-    <section :aria-busy="busy">
+    <LegacyCheck v-if="review" :review="review" :busy="busy" @approve="check('approve_legacy')" @cancel="cancelReview" />
+    <section v-else :aria-busy="busy">
       <ShieldAlert :size="32" />
       <h1>{{ status ? 'Kontinuität prüfen' : 'Kassenstand prüfen' }}</h1>
       <p v-if="error" role="alert">{{ error }}</p>
-      <form v-if="status" @submit.prevent="check(true)">
+      <form v-if="status" @submit.prevent="check('accept_restore')">
         <strong>Verkauf gesperrt · {{ status.fiscalReceipts }} Fiskalbelege</strong>
         <p v-if="status.hold === 'controlLost'">Der lokale Kontrollstand fehlt oder ist unlesbar.</p>
         <p>Nur den neuesten Stand verwenden. Die bisherige Kasse darf nicht parallel weiterlaufen. Offene Zahlungen vor dem Fortsetzen mit Bargeld und Terminal abgleichen.</p>

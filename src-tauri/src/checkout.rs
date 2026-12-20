@@ -85,6 +85,78 @@ pub const FULL: &str = "Der Speicher ist voll. Der Vorgang wurde nicht als gebuc
 pub const IO: &str = "Schreibfehler des lokalen Speichers. Der Buchungsstatus wird beim nächsten Abgleich geklärt. Bitte nicht erneut kassieren, sondern die Kasse neu starten und den Verkauf abgleichen.";
 const LEGACY: &str = "Der vorhandene Altbestand ist nicht eindeutig: Das Zahlungsjournal passt nicht zur letzten Buchung der Verkaufsdatei. Bitte beide Dateien aus derselben Sicherung wiederherstellen oder den Bestand vor der Weiterarbeit abgleichen lassen. Es wurde nichts gebucht.";
 
+/// Automatischer Start angehalten: Ein Altbestand mit offener Zahlung ist
+/// der Verkaufsdatei nicht eindeutig zuzuordnen. Es wurde weder gepaart noch
+/// ein Kontrollstand angelegt noch gebucht. Weiter nur über
+/// [`Register::legacy_review`] und [`Register::approve_legacy`].
+pub const LEGACY_REVIEW: &str = "Altbestand mit offener Zahlung: Es ist nicht eindeutig, ob das Zahlungsjournal zu dieser Verkaufsdatei gehört. Bitte die offene Zahlung und den Bestand prüfen und ausdrücklich freigeben. Es wurde nichts verbunden oder gebucht.";
+/// Die Freigabe passt nicht mehr zu den aktuellen Daten beider Dateien.
+pub const LEGACY_STALE: &str = "Die geprüften Bestandsdaten haben sich seit der Prüfung geändert. Bitte den Bestand erneut prüfen. Es wurde nichts verbunden oder gebucht.";
+/// Für diesen Bestand gibt es keine ausdrückliche Bestandsprüfung.
+pub const LEGACY_NO_REVIEW: &str = "Für diesen Kassenbestand ist keine Bestandsprüfung vorgesehen.";
+
+/// Grund der ausdrücklichen Bestandsprüfung.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum LegacyReason {
+    /// Offene Phase-2-Zahlung ohne Parkbestellung (`parkedOrderId: null`).
+    NoParkedReference,
+    /// Offene Phase-1-Zahlung in einer Verkaufsdatei ohne Verkäufe.
+    NoPriorSale,
+}
+
+/// Neuester Verkauf der Verkaufsdatei zur Gegenprüfung.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacySale {
+    pub sale_id: i64,
+    pub request_id: String,
+    pub created_at: String,
+    pub total_cents: i64,
+}
+
+/// Lesende Vorschau eines nicht eindeutig zuordenbaren Altbestands.
+/// `digest` bindet die Freigabe an den vollständigen, unveränderten Inhalt
+/// beider Dateien (ohne Paarkennung und Generationszähler).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, serde::Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct LegacyReview {
+    pub reason: LegacyReason,
+    /// Offene Zahlung, wie sie nach der Freigabe abgeschlossen wird.
+    pub request: SaleRequest,
+    pub total_cents: i64,
+    /// Enthält einen bereits am Terminal bestätigten Kartenanteil.
+    pub card_payment: bool,
+    pub sale_count: i64,
+    pub last_sale: Option<LegacySale>,
+    pub parked_orders: i64,
+    pub digest: String,
+}
+
+/// Ergebnis der Altbestandsprüfung vor der Paarbildung.
+enum Legacy {
+    Clear,
+    Review(Box<LegacyReview>),
+}
+
+/// Umgang mit einem prüfpflichtigen Altbestand beim Öffnen.
+enum Approval {
+    /// Normaler Start: ohne gespeicherte passende Freigabe anhalten.
+    Auto,
+    /// Nur die Vorschau ermitteln, nichts paaren.
+    Preview(Option<Box<LegacyReview>>),
+    /// Ausdrückliche Freigabe genau dieser Prüfung.
+    Approve(Box<LegacyReview>),
+}
+
+/// Paar-Metadaten, die nicht zum geprüften Inhalt gehören.
+const PAIR_META: [&str; 4] = [
+    "register_pair",
+    "register_generation",
+    "register_pending",
+    "legacy_approval",
+];
+
 /// Tabellen des Journals. Zeilen entstehen erst durch die jeweiligen Abläufe.
 const JOURNAL_SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS main.checkout(slot INTEGER PRIMARY KEY CHECK(slot=1), request TEXT NOT NULL);
@@ -299,7 +371,7 @@ impl Register {
     /// bis [`Register::accept_restore`] gegen Buchungen gesperrt
     /// ([`Register::continuity`]).
     pub fn recover(&self, dir: &Path) -> Result<Option<Checkout>, String> {
-        self.open_checked(dir, Mode::Productive)
+        self.open_checked(dir, Mode::Productive, Approval::Auto)
     }
 
     /// Isolierte Probeöffnung eines wiederhergestellten Stands.
@@ -311,16 +383,62 @@ impl Register {
     /// funktionieren. Ein späteres produktives `recover` desselben
     /// Verzeichnisses behandelt den Stand weiterhin als übertragen.
     pub fn recover_trial(&self, dir: &Path) -> Result<Option<Checkout>, String> {
-        self.open_checked(dir, Mode::Trial)
+        self.open_checked(dir, Mode::Trial, Approval::Auto)
     }
 
-    fn open_checked(&self, dir: &Path, mode: Mode) -> Result<Option<Checkout>, String> {
+    /// Lesende Bestandsprüfung eines Altbestands, dessen automatischer Start
+    /// mit [`LEGACY_REVIEW`] angehalten hat. Liefert offene Zahlung, Beträge,
+    /// Zahlungsart und den neuesten Verkauf. Es wird weder gepaart noch ein
+    /// Kontrollstand angelegt noch gebucht; nur die beim Start ohnehin
+    /// erfolgende Schemaanpassung der Verkaufsdatei kann vorher stattfinden.
+    /// Ohne prüfpflichtigen Bestand: [`LEGACY_NO_REVIEW`]. Die Kasse bleibt
+    /// danach bis zu `recover` oder `approve_legacy` gesperrt.
+    pub fn legacy_review(&self, dir: &Path) -> Result<LegacyReview, String> {
+        let mut state = self.0.lock().map_err(|_| UNAVAILABLE)?;
+        state.session = None;
+        state.blocked = true;
+        state.trial = false;
+        let mut approval = Approval::Preview(None);
+        let outcome = Session::open(dir, &mut state.lock, Mode::Trial, &mut approval);
+        match (outcome, approval) {
+            (Err(error), Approval::Preview(Some(review))) if error == LEGACY_REVIEW => Ok(*review),
+            (Err(error), _) => Err(error),
+            (Ok(_), _) => Err(LEGACY_NO_REVIEW.into()),
+        }
+    }
+
+    /// Ausdrückliche Freigabe nach [`Register::legacy_review`]. Gilt nur,
+    /// wenn die erneut ermittelte Prüfung in allen Feldern einschließlich
+    /// `digest` übereinstimmt, sonst [`LEGACY_STALE`]. Danach wird das Paar
+    /// gebildet (die Prüfkennung bleibt im Journal) und die Kasse wie mit
+    /// `recover` geöffnet; die offene Zahlung wird anschließend mit `save`
+    /// ohne neue Kartenzahlung abgeschlossen. Wiederholbar: Nach einem Abbruch
+    /// gilt die gespeicherte Freigabe beim nächsten Start, solange die Daten
+    /// unverändert sind. Ein bereits gepaarter Bestand öffnet normal.
+    pub fn approve_legacy(
+        &self,
+        dir: &Path,
+        review: &LegacyReview,
+    ) -> Result<Option<Checkout>, String> {
+        self.open_checked(
+            dir,
+            Mode::Productive,
+            Approval::Approve(Box::new(review.clone())),
+        )
+    }
+
+    fn open_checked(
+        &self,
+        dir: &Path,
+        mode: Mode,
+        mut approval: Approval,
+    ) -> Result<Option<Checkout>, String> {
         let mut state = self.0.lock().map_err(|_| UNAVAILABLE)?;
         // Nach einem E/A-Fehler niemals die alte Verbindung weiterverwenden.
         state.session = None;
         state.blocked = true;
         state.trial = mode == Mode::Trial;
-        let session = Session::open(dir, &mut state.lock, mode)?;
+        let session = Session::open(dir, &mut state.lock, mode, &mut approval)?;
         let current = session.recover_current()?;
         state.session = Some(session);
         state.blocked = false;
@@ -352,7 +470,7 @@ impl Register {
         }
         state.session = None;
         state.blocked = true;
-        let session = Session::open(dir, &mut state.lock, Mode::Productive)?;
+        let session = Session::open(dir, &mut state.lock, Mode::Productive, &mut Approval::Auto)?;
         session.recover_current()?;
         // Ein abgelehnter Nachweis ändert nichts: die Kasse bleibt lesbar gesperrt.
         let accepted = session
@@ -484,7 +602,7 @@ impl Register {
             } else {
                 Mode::Productive
             };
-            let session = Session::open(dir, &mut state.lock, mode)?;
+            let session = Session::open(dir, &mut state.lock, mode, &mut Approval::Auto)?;
             state.session = Some(session);
         }
         let session = state.session.as_ref().ok_or(UNAVAILABLE)?;
@@ -933,14 +1051,21 @@ fn table_exists(journal: &Connection, table: &str) -> Result<bool, String> {
 /// zuerst das Journal, danach die Verkaufsdatei. Ein Abbruch dazwischen
 /// hinterlässt einen einseitigen Teilstand, den der nächste Start mit
 /// derselben Kennung fortsetzt.
-fn form_pair(journal: &Connection, token: Option<String>) -> Result<(), String> {
+/// Eine ausdrückliche Freigabe (`approved`) wird im selben ersten Schritt
+/// dauerhaft festgehalten, damit ein Abbruch danach ohne neue Prüfung
+/// fortgesetzt wird.
+fn form_pair(
+    journal: &Connection,
+    tx: rusqlite::Transaction<'_>,
+    token: Option<String>,
+    approved: Option<&str>,
+) -> Result<(), String> {
     let token = match token {
         Some(token) => token,
         None => journal
             .query_row("SELECT hex(randomblob(16))", [], |r| r.get(0))
             .map_err(|_| UNAVAILABLE)?,
     };
-    let tx = journal.unchecked_transaction().map_err(|_| UNAVAILABLE)?;
     tx.execute_batch(
         "DROP TABLE IF EXISTS main.register_pending;
          CREATE TABLE IF NOT EXISTS main.register_pair(slot INTEGER PRIMARY KEY CHECK(slot=1), token TEXT NOT NULL);",
@@ -957,9 +1082,28 @@ fn form_pair(journal: &Connection, token: Option<String>) -> Result<(), String> 
         [],
     )
     .map_err(|_| UNAVAILABLE)?;
+    if let Some(digest) = approved {
+        tx.execute_batch(
+            "CREATE TABLE IF NOT EXISTS main.legacy_approval(slot INTEGER PRIMARY KEY CHECK(slot=1), digest TEXT NOT NULL, approved_at TEXT NOT NULL);",
+        )
+        .map_err(|_| UNAVAILABLE)?;
+        tx.execute(
+            "INSERT OR REPLACE INTO main.legacy_approval(slot,digest,approved_at) \
+             VALUES(1,?1,strftime('%Y-%m-%dT%H:%M:%fZ','now'))",
+            [digest],
+        )
+        .map_err(|_| UNAVAILABLE)?;
+    }
     tx.commit().map_err(|_| UNAVAILABLE)?;
     boundary("paar-journal");
-    let tx = journal.unchecked_transaction().map_err(|_| UNAVAILABLE)?;
+    let tx =
+        rusqlite::Transaction::new_unchecked(journal, rusqlite::TransactionBehavior::Immediate)
+            .map_err(sql_error)?;
+    if let Some(expected) = approved {
+        if stock_digest(&tx)? != expected {
+            return Err(LEGACY_STALE.into());
+        }
+    }
     tx.execute_batch(
         "CREATE TABLE IF NOT EXISTS ledger.register_pair(slot INTEGER PRIMARY KEY CHECK(slot=1), token TEXT NOT NULL);",
     )
@@ -973,8 +1117,12 @@ fn form_pair(journal: &Connection, token: Option<String>) -> Result<(), String> 
 }
 
 /// Bei einem ungepaarten Altbestand muss das Journal den neuesten
-/// Originalverkauf oder eine noch offene Phase-2-Zahlung enthalten.
-fn verify_legacy(journal: &Connection, store: &Store) -> Result<(), String> {
+/// Originalverkauf oder eine noch offene Zahlung enthalten. Eine offene
+/// Zahlung gilt nur dann automatisch als zugehörig, wenn sie eine exakt
+/// passende, unverkaufte Parkbestellung dieser Verkaufsdatei abschließt.
+/// Format, unbenutzte Buchungs-ID und Standardkatalog allein belegen keine
+/// Zugehörigkeit: Dann ist eine ausdrückliche Bestandsprüfung nötig.
+fn verify_legacy(journal: &Connection, store: &Store) -> Result<Legacy, String> {
     for table in ["reservation", "released"] {
         let rows: bool = journal
             .query_row(
@@ -1001,44 +1149,182 @@ fn verify_legacy(journal: &Connection, store: &Store) -> Result<(), String> {
         })
         .optional()
         .map_err(|_| PAIR)?;
-    match (newest, checkout) {
-        // Ohne Verkäufe kann höchstens ein offener Erstverkauf vorliegen.
-        (None, _) => Ok(()),
-        (Some(_), None) => Err(LEGACY.into()),
-        (Some(newest), Some(json)) => {
-            let request = parse_journal_request(&json).map_err(|_| LEGACY)?;
-            if request.request_id != newest {
-                return adopt_phase_two(journal, store, &json, request);
-            }
-            match store.status(&request) {
-                Ok(Some(_)) => Ok(()),
-                _ => Err(LEGACY.into()),
-            }
-        }
+    let json = match (&newest, checkout) {
+        (None, None) => return Ok(Legacy::Clear),
+        (Some(_), None) => return Err(LEGACY.into()),
+        (_, Some(json)) => json,
+    };
+    let request = parse_journal_request(&json).map_err(|_| LEGACY)?;
+    if newest.as_deref() == Some(request.request_id.as_str()) {
+        return match store.status(&request) {
+            Ok(Some(_)) => Ok(Legacy::Clear),
+            _ => Err(LEGACY.into()),
+        };
     }
+    adopt_open(journal, store, &json, request, newest.is_none())
 }
 
-/// Phase 2 (fb0d360) schrieb eine Anfrage erst nach der Buchung des
-/// vorherigen Journalvorgangs ins Journal und überschrieb dabei dessen
-/// Eintrag. Eine dort offene Zahlung steht deshalb nicht als neuester
-/// Verkauf in der Verkaufsdatei. Übernommen wird sie nur, wenn sie genau im
-/// Phase-2-Format vorliegt, ihre Buchungs-ID unbenutzt ist und die
-/// vollständige Statusprüfung (Katalog, Zahlungen, unverkaufte und exakt
-/// gleiche Parkbestellung) mit den migrierten Steuersätzen besteht.
-fn adopt_phase_two(
+/// Offene Zahlung eines ungepaarten Altbestands. Phase 2 (fb0d360) schrieb
+/// eine Anfrage erst nach der Buchung des vorherigen Journalvorgangs und
+/// überschrieb dessen Eintrag; die offene Zahlung steht deshalb nicht als
+/// neuester Verkauf in der Verkaufsdatei. In Frage kommt nur eine Anfrage
+/// im Phase-2-Format mit unbenutzter Buchungs-ID oder, ohne jeden Verkauf,
+/// eine Phase-1-Anfrage. Beide müssen die vollständige Statusprüfung
+/// (Katalog, Zahlungen, Parkbestellung) mit den migrierten Sätzen bestehen.
+fn adopt_open(
     journal: &Connection,
     store: &Store,
     json: &str,
     request: SaleRequest,
-) -> Result<(), String> {
-    if !open_phase_two(journal, json, &request.request_id)? {
+    no_sales: bool,
+) -> Result<Legacy, String> {
+    let phase_two = open_phase_two(journal, json, &request.request_id)?;
+    if !phase_two && !no_sales {
         return Err(LEGACY.into());
     }
-    let candidate = migrated_rates(&request).unwrap_or(request);
-    match store.status(&candidate) {
-        Ok(None) => Ok(()),
-        _ => Err(LEGACY.into()),
+    let candidate = if phase_two {
+        migrated_rates(&request).unwrap_or(request)
+    } else {
+        request
+    };
+    if !matches!(store.status(&candidate), Ok(None)) {
+        return Err(LEGACY.into());
     }
+    // Die Statusprüfung hat die exakt gleiche, unverkaufte Parkbestellung
+    // dieser Verkaufsdatei nachgewiesen: eindeutig zugeordnet.
+    if candidate.parked_order_id.is_some() {
+        return Ok(Legacy::Clear);
+    }
+    let reason = if phase_two {
+        LegacyReason::NoParkedReference
+    } else {
+        LegacyReason::NoPriorSale
+    };
+    Ok(Legacy::Review(Box::new(legacy_review(
+        journal, candidate, reason,
+    )?)))
+}
+
+/// Stellt die lesende Vorschau samt Prüfkennung zusammen.
+fn legacy_review(
+    journal: &Connection,
+    request: SaleRequest,
+    reason: LegacyReason,
+) -> Result<LegacyReview, String> {
+    let total_cents = request
+        .payments
+        .iter()
+        .try_fold(0i64, |sum, p| sum.checked_add(p.amount_cents))
+        .ok_or(LEGACY)?;
+    let card_payment = has_card(&request);
+    let (sale_count, parked_orders): (i64, i64) = journal
+        .query_row(
+            "SELECT (SELECT COUNT(*) FROM ledger.sales), (SELECT COUNT(*) FROM ledger.parked_orders)",
+            [],
+            |r| Ok((r.get(0)?, r.get(1)?)),
+        )
+        .map_err(sql_error)?;
+    let last_sale = journal
+        .query_row(
+            "SELECT id, request_id, created_at, total_cents FROM ledger.sales ORDER BY id DESC LIMIT 1",
+            [],
+            |r| {
+                Ok(LegacySale {
+                    sale_id: r.get(0)?,
+                    request_id: r.get(1)?,
+                    created_at: r.get(2)?,
+                    total_cents: r.get(3)?,
+                })
+            },
+        )
+        .optional()
+        .map_err(sql_error)?;
+    Ok(LegacyReview {
+        reason,
+        request,
+        total_cents,
+        card_payment,
+        sale_count,
+        last_sale,
+        parked_orders,
+        digest: stock_digest(journal)?,
+    })
+}
+
+/// Prüfkennung über den vollständigen Inhalt beider Dateien: Tabellen mit
+/// Schema und allen Zeilen in stabiler Reihenfolge, ohne Paar-Metadaten.
+/// Zeilen einzeln einlesen, auch bei einer umfangreichen Verkaufshistorie.
+/// Jede Änderung an Verkäufen, Zahlungen, Parkbestellungen, Katalog oder
+/// Journal ergibt eine andere Kennung.
+fn stock_digest(journal: &Connection) -> Result<String, String> {
+    use rusqlite::types::ValueRef;
+    use sha2::{Digest, Sha256};
+    fn field(out: &mut Sha256, tag: u8, bytes: &[u8]) {
+        out.update([tag]);
+        out.update((bytes.len() as u64).to_be_bytes());
+        out.update(bytes);
+    }
+    let mut data = Sha256::new();
+    for schema in ["main", "ledger"] {
+        let tables: Vec<(String, String)> = {
+            let mut stmt = journal
+                .prepare(&format!(
+                    "SELECT name, ifnull(sql,'') FROM {schema}.sqlite_master \
+                     WHERE type='table' AND name NOT LIKE 'sqlite_%' ORDER BY name"
+                ))
+                .map_err(sql_error)?;
+            let rows = stmt
+                .query_map([], |r| Ok((r.get(0)?, r.get(1)?)))
+                .map_err(sql_error)?
+                .collect::<Result<Vec<_>, _>>()
+                .map_err(sql_error)?;
+            rows
+        };
+        for (name, sql) in tables {
+            if PAIR_META.contains(&name.as_str()) {
+                continue;
+            }
+            field(&mut data, b'S', schema.as_bytes());
+            field(&mut data, b'T', name.as_bytes());
+            field(&mut data, b'D', sql.as_bytes());
+            let mut stmt = journal
+                .prepare(&format!(
+                    "SELECT * FROM {schema}.\"{}\" ORDER BY rowid",
+                    name.replace('"', "\"\"")
+                ))
+                .map_err(sql_error)?;
+            let columns = stmt.column_count();
+            let mut rows = stmt.query([]).map_err(sql_error)?;
+            while let Some(row) = rows.next().map_err(sql_error)? {
+                data.update(b"R");
+                for index in 0..columns {
+                    match row.get_ref(index).map_err(sql_error)? {
+                        ValueRef::Null => field(&mut data, b'n', &[]),
+                        ValueRef::Integer(v) => field(&mut data, b'i', &v.to_be_bytes()),
+                        ValueRef::Real(v) => field(&mut data, b'r', &v.to_bits().to_be_bytes()),
+                        ValueRef::Text(v) => field(&mut data, b't', v),
+                        ValueRef::Blob(v) => field(&mut data, b'b', v),
+                    }
+                }
+            }
+        }
+    }
+    Ok(format!("{:x}", data.finalize()))
+}
+
+/// Gespeicherte Prüfkennung einer bereits erteilten Freigabe.
+fn stored_approval(journal: &Connection) -> Result<Option<String>, String> {
+    if !table_exists(journal, "legacy_approval")? {
+        return Ok(None);
+    }
+    journal
+        .query_row(
+            "SELECT digest FROM main.legacy_approval WHERE slot=1",
+            [],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| PAIR.into())
 }
 
 /// Nur nach parse_journal_request aufrufen. Die Pflichtfelder sind bereits
@@ -1190,7 +1476,13 @@ pub fn verify_backup(dir: &Path) -> Result<i64, String> {
 }
 
 impl Session {
-    fn open(dir: &Path, guard: &mut Option<RegisterLock>, mode: Mode) -> Result<Self, String> {
+    fn open(
+        dir: &Path,
+        guard: &mut Option<RegisterLock>,
+        mode: Mode,
+        approval: &mut Approval,
+    ) -> Result<Self, String> {
+        let preview = matches!(approval, Approval::Preview(_));
         private_directory(dir).map_err(|_| UNAVAILABLE)?;
         // Die Sperre gilt genau für das geöffnete Verzeichnis.
         if guard.as_ref().is_some_and(|locked| locked.0 != dir) {
@@ -1291,20 +1583,64 @@ impl Session {
         let ledger_token = pair_token(&journal, "ledger")?;
         let paired = matches!((&journal_token, &ledger_token), (Some(a), Some(b)) if a == b);
         if !initialized && !paired {
+            // Während des Abgleichs beide Dateien gegen weitere Schreiber
+            // sperren, bis die geprüfte Freigabe im Journal feststeht.
+            let tx = rusqlite::Transaction::new_unchecked(
+                &journal,
+                rusqlite::TransactionBehavior::Immediate,
+            )
+            .map_err(sql_error)?;
             let data = ledger_data || has_journal_data(&journal)?;
             if !data {
+                if preview {
+                    return Err(LEGACY_NO_REVIEW.into());
+                }
                 // Erststart oder abgebrochene Einrichtung ohne Daten.
-                form_pair(&journal, None)?;
+                if matches!(approval, Approval::Approve(_)) {
+                    return Err(LEGACY_STALE.into());
+                }
+                form_pair(&journal, tx, None, None)?;
             } else {
                 // Zwei verschiedene bestehende Paare werden nie vereinigt.
                 if journal_token.is_some() && ledger_token.is_some() {
                     return Err(PAIR.into());
                 }
                 // Altbestand oder einseitiger Teilstand einer unterbrochenen
-                // Übernahme: nur bei eindeutig passendem Journal fortsetzen.
-                verify_legacy(&journal, &store)?;
-                form_pair(&journal, journal_token.or(ledger_token))?;
+                // Übernahme: nur bei eindeutig passendem Journal oder nach
+                // ausdrücklicher Freigabe genau dieses Inhalts fortsetzen.
+                let approved = match verify_legacy(&journal, &store)? {
+                    Legacy::Clear if preview => return Err(LEGACY_NO_REVIEW.into()),
+                    Legacy::Clear if matches!(approval, Approval::Approve(_)) => {
+                        return Err(LEGACY_STALE.into())
+                    }
+                    Legacy::Clear => None,
+                    Legacy::Review(review) => match approval {
+                        Approval::Preview(slot) => {
+                            *slot = Some(review);
+                            return Err(LEGACY_REVIEW.into());
+                        }
+                        Approval::Approve(expected) if **expected == *review => Some(review.digest),
+                        Approval::Approve(_) => return Err(LEGACY_STALE.into()),
+                        Approval::Auto => {
+                            // Abbruch nach erteilter Freigabe: unverändert fortsetzen.
+                            if stored_approval(&journal)?.as_deref() == Some(review.digest.as_str())
+                            {
+                                Some(review.digest)
+                            } else {
+                                return Err(LEGACY_REVIEW.into());
+                            }
+                        }
+                    },
+                };
+                form_pair(
+                    &journal,
+                    tx,
+                    journal_token.or(ledger_token),
+                    approved.as_deref(),
+                )?;
             }
+        } else if preview {
+            return Err(LEGACY_NO_REVIEW.into());
         } else if !paired {
             // Im Vorgängerformat kann die Verkaufsdatei den vorgemerkten
             // Token schon übernommen haben. Nur upgrade_generation kennt ihn.

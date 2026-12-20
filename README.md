@@ -453,6 +453,17 @@ wie `demo.sqlite3`. Beide Dateien gehören zusammen. Beim Start und nach
 einem Speicherfehler gleicht die Kasse den letzten Vorgang mit den
 gespeicherten Verkäufen ab.
 
+- Bei alten Dateien ohne gemeinsame Kassenkennung kann die Kasse eine
+  offene Zahlung ohne Parkbestellung nicht automatisch zuordnen. Der Start
+  hält dann bei „Gehören beide Dateien zur selben Kasse?“ an. Vergleichen
+  Sie die offene Zahlung mit dem Terminal bzw. dem erhaltenen Bargeld und den
+  letzten Beleg mit Ihren eigenen Aufzeichnungen. Nur wenn beide Dateien
+  nachweislich zur gleichen Kasse und zum gleichen Stand gehören, das
+  Kontrollkästchen antippen und „Dateien verbinden“ wählen. Diese Freigabe
+  löst noch keine Buchung aus. Ändert sich der Inhalt vor der Freigabe,
+  müssen Sie ihn erneut prüfen.
+- Bei Zweifeln „Gesperrt lassen“ wählen, die App beenden und die Herkunft
+  beider Dateien klären. Keine Zahlung erneut anfordern.
 - Nach einem Versionswechsel kann auch eine bereits erfasste Bar- oder
   Kartenzahlung aus Phase 2 offen sein. Namen der Parkbestellung, Positionen,
   Betrag und Zahlungsart prüfen und „Verkauf fortsetzen“ wählen. Kein weiteres

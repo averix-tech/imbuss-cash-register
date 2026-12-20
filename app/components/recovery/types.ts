@@ -51,3 +51,15 @@ export type OpenDraft = {
   itemCount: number
   totalCents: number
 }
+
+/** Geprüfter Altbestand. Die Freigabe übermittelt die unveränderte Vorschau. */
+export type LegacyReview = {
+  reason: 'noParkedReference' | 'noPriorSale'
+  request: Omit<import('../../domain/register').SaleRequest, 'parkedOrderId'> & { parkedOrderId: null }
+  totalCents: number
+  cardPayment: boolean
+  saleCount: number
+  lastSale: { saleId: number, requestId: string, createdAt: string, totalCents: number } | null
+  parkedOrders: number
+  digest: string
+}

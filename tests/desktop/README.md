@@ -63,9 +63,12 @@ D-Bus-Sitzung unter X11. Er prüft den Fensterfokus und liest Texteingaben
 in der isolierten Zwischenablage zurück. Vor dem Fortfahren vergleicht er
 erwartete Park- und Zahlungsvorgänge mit SQLite.
 
-Die Gruppe `payments` startet die App mit zwei temporären Phase-2-Beständen.
+Die Gruppe `payments` startet die App mit drei temporären Phase-2-Beständen.
 Für die geparkte Bestellung mit Ayran und Kornspitz prüft sie nach dem Upgrade
 Bar- und Kartenzahlung, Rückgeld, Steuersätze und die ursprünglichen IDs.
+Bei einer offenen Kartenzahlung ohne Parkreferenz prüft sie, dass die Dateien
+vor der ausdrücklichen Bestätigung getrennt bleiben. Erst nach der Bestätigung
+und dem separaten Fortsetzen darf genau ein weiterer Verkauf entstehen.
 Sie beendet die App auch zwischen Kartenbestätigung und Buchung einer
 geparkten Bosna. Nach dem Neustart muss ein Doppeltipp genau einen Verkauf
 über 490 Cent erzeugen. Mit `--screenshot-dir /tmp/ordner` lassen sich die
