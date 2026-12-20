@@ -71,6 +71,12 @@ const calculation = computed<{ discountCents: number, error: string }>(() => {
       error: 'Bitte geben Sie einen gültigen Eurobetrag mit höchstens zwei Nachkommastellen und ohne Leerzeichen im Betrag ein.',
     }
   }
+  if (cents === props.discountCents && cents > 0 && cents >= props.subtotalCents) {
+    return {
+      discountCents: 0,
+      error: `Der Rabatt muss kleiner als ${formatEuro(props.subtotalCents)} sein. Bitte den Betrag verringern oder „Kein Rabatt“ wählen.`,
+    }
+  }
   try {
     return { discountCents: calculateFixedDiscount(props.subtotalCents, cents), error: '' }
   } catch (error) {

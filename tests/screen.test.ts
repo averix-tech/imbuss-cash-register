@@ -625,6 +625,183 @@ it('erhält Park-ID, Notiz und Rabatt beim vollständigen Positionsaustausch bis
   })
 })
 
+// Sechs Dürüm (39,00 €) mit 7 € Rabatt: Ersatz durch zwei Bosna ergibt 9,80 € − 7,00 € = 2,80 €.
+function discountedDuerumOrder() {
+  const duerum = { productId: 'duerum', name: 'Dürüm', unitPriceCents: 650, vatRate: 10, note: '' }
+  const order: ParkedOrder = {
+    id: 'park-duerum-7', name: 'Firma Huber', note: 'Abholung 12:30', discountCents: 700,
+    lines: [
+      { ...duerum, lineId: 'd-mild', quantity: 4, extras: [] },
+      { ...duerum, lineId: 'd-scharf', quantity: 2, extras: [{ id: 'scharf', name: 'Scharf', priceCents: 0 }] },
+    ],
+  }
+  const db = new Map<string, ParkedOrder>([[order.id, order]])
+  const storage = {
+    ...ledger(),
+    listParked: vi.fn(async () => [...db.values()]),
+    park: vi.fn(async (updated: ParkedOrder) => { db.set(updated.id, updated); return updated }),
+  }
+  const saveSale = vi.fn(async (request: SaleRequest) => {
+    if (request.parkedOrderId) db.delete(request.parkedOrderId)
+    return createSaleResult(request, 77)
+  })
+  return { order, db, storage, saveSale }
+}
+
+async function openDiscountedDuerum() {
+  const fixture = discountedDuerumOrder()
+  const screen = mount(RegisterScreen, { props: { storage: fixture.storage, saveSale: fixture.saveSale } })
+  await flushPromises()
+  await screen.get('.park').trigger('click')
+  await flushPromises()
+  await screen.get('[data-parked-id="park-duerum-7"] .resume-button').trigger('click')
+  await flushPromises()
+  expect(screen.get('#order-heading').text()).toBe('Firma Huber')
+  expect(screen.findAll('.order-line')).toHaveLength(2)
+  // Alle bisherigen Positionen über die Oberfläche entfernen.
+  for (let i = 0; i < 2; i++) await screen.get('.remove-button').trigger('click')
+  await flushPromises()
+  expect(screen.find('.order-line').exists()).toBe(false)
+  expect(screen.get('#order-heading').text()).toBe('Firma Huber')
+  expect(screen.text().replace(/\s/g, '')).toContain('NotizundRabatt(€7,00)bleibenerhalten')
+  const add = async (name: string) => {
+    await screen.get(`[aria-label^="${name} hinzufügen"]`).trigger('click')
+    await flushPromises()
+  }
+  const total = () => screen.get('.total-value').text().replace(/\s/g, '')
+  return { ...fixture, screen, add, total }
+}
+
+/** Kassieren und Aktualisieren der Parkbestellung bleiben ohne Schreibvorgang gesperrt. */
+async function expectNoSaveOrCheckout(screen: ReturnType<typeof mount>, storage: ReturnType<typeof discountedDuerumOrder>['storage'], saveSale: ReturnType<typeof discountedDuerumOrder>['saveSale'], label: string) {
+  const checkout = screen.get('.checkout-button')
+  expect(screen.get('.total-value').text()).toBe('Rabatt prüfen')
+  expect(screen.get('.discount-warning').text()).toContain('Rabatt verringern')
+  expect(checkout.attributes('disabled'), label).toBeDefined()
+  await checkout.trigger('click')
+  await flushPromises()
+  expect(screen.find('.confirm-button').exists(), label).toBe(false)
+  await screen.get('.park').trigger('click')
+  await flushPromises()
+  const update = screen.get('.park-form button[type="submit"]')
+  expect(screen.get('.park-blocked').text()).toContain('Rabatt verringern')
+  expect(update.text(), label).toContain('Aktualisieren')
+  expect(update.attributes('disabled'), label).toBeDefined()
+  await screen.get('.park-form').trigger('submit')
+  await flushPromises()
+  await screen.get('.dialog-head .icon-button').trigger('click')
+  await flushPromises()
+  expect(screen.find('.park-form').exists(), label).toBe(false)
+  expect(storage.park, label).not.toHaveBeenCalled()
+  expect(storage.reserve, label).not.toHaveBeenCalled()
+  expect(saveSale, label).not.toHaveBeenCalled()
+}
+
+it('ersetzt sechs Dürüm mit 7 € Rabatt durch zwei Bosna und kassiert 2,80 € unter derselben Parkreferenz', async () => {
+  const { screen, add, total, storage, saveSale, db } = await openDiscountedDuerum()
+
+  // Erste Bosna: 4,90 € liegen unter dem Rabatt von 7,00 €.
+  await add('Bosna')
+  const lines = screen.findAll('.order-line')
+  expect(lines).toHaveLength(1)
+  expect(lines[0]!.text()).toContain('Bosna')
+  expect(screen.get('#order-heading').text()).toBe('Firma Huber')
+  const options = screen.get('.checkout .options')
+  expect(options.attributes('disabled')).toBeUndefined()
+  expect(options.text()).toContain('Abholung 12:30')
+  expect(options.text().replace(/\s/g, '')).toContain('−€7,00')
+  await expectNoSaveOrCheckout(screen, storage, saveSale, 'Rabatt über Bestellwert')
+
+  // Der übernommene Rabatt muss ohne erneute Eingabe wirksam werden.
+  await add('Bosna')
+  expect(screen.get('.checkout-button').attributes('disabled')).toBeUndefined()
+  expect(total()).toBe('€2,80')
+  expect(screen.get('.checkout .options').text().replace(/\s/g, '')).toContain('−€7,00')
+  expect(storage.park).not.toHaveBeenCalled()
+
+  // Barzahlung bis zum Abschluss.
+  await screen.get('.checkout-button').trigger('click')
+  await flushPromises()
+  expect(storage.park).toHaveBeenCalledTimes(1)
+  await screen.get('.quick-button').trigger('click')
+  await screen.get('.confirm-button').trigger('click')
+  await flushPromises()
+  await screen.get('.settle').trigger('click')
+  await flushPromises()
+  expect(screen.get('[role="status"]').text().replace(/\s/g, '')).toContain('€2,80')
+
+  const bosnaOnly = [{ productId: 'bosna', name: 'Bosna', quantity: 2, unitPriceCents: 490, extras: [] }]
+  const saved = storage.park.mock.calls[0]![0]
+  expect(saved).toMatchObject({ id: 'park-duerum-7', name: 'Firma Huber', note: 'Abholung 12:30', discountCents: 700, lines: bosnaOnly })
+  expect(saved.lines).toHaveLength(1)
+  expect(storage.reserve).toHaveBeenCalledTimes(1)
+  const reserved = storage.reserve.mock.calls[0]![0]
+  expect(saveSale).toHaveBeenCalledTimes(1)
+  const sold = saveSale.mock.calls[0]![0]
+  for (const request of [reserved, sold]) {
+    expect(request).toMatchObject({
+      parkedOrderId: 'park-duerum-7', note: 'Abholung 12:30', discountCents: 700,
+      lines: bosnaOnly, payments: [{ method: 'cash', amountCents: 280 }],
+    })
+    expect(request.lines).toHaveLength(1)
+    expect(request.payments).toHaveLength(1)
+  }
+  expect(sold.requestId).toBe(reserved.requestId)
+  expect(db.has('park-duerum-7')).toBe(false)
+})
+
+it('erlaubt eine Rabattkorrektur nach dem ersten Ersatzartikel', async () => {
+  const { screen, add, total, storage } = await openDiscountedDuerum()
+  await add('Bosna')
+  // Rabattbearbeitung bleibt erreichbar; Rabatt gleich Bestellwert ist nicht übernehmbar.
+  await screen.get('.checkout .options').trigger('click')
+  expect(screen.get<HTMLInputElement>('#order-options-note').element.value).toBe('Abholung 12:30')
+  const apply = () => screen.get('.dialog-actions .primary-button')
+  await screen.get('[data-mode="fixed"]').trigger('click')
+  await screen.get('#order-options-euro').setValue('4,90')
+  expect(apply().attributes('disabled')).toBeDefined()
+  expect(screen.get('.dialog-summary [role="alert"]').exists()).toBe(true)
+  await apply().trigger('click')
+  expect(screen.find('#order-options-euro').exists()).toBe(true)
+
+  // Tatsächliche Korrektur auf 2,00 €: Bestellung wird gültig (2,90 €), ohne sofortigen Schreibvorgang.
+  await screen.get('#order-options-euro').setValue('2,00')
+  expect(apply().attributes('disabled')).toBeUndefined()
+  expect(screen.get('.preview-total').text().replace(/\s/g, '')).toBe('€2,90')
+  await apply().trigger('click')
+  await flushPromises()
+  expect(screen.find('#order-options-euro').exists()).toBe(false)
+  expect(total()).toBe('€2,90')
+  expect(screen.get('.checkout .options').text().replace(/\s/g, '')).toContain('−€2,00')
+  expect(screen.get('.checkout-button').attributes('disabled')).toBeUndefined()
+  expect(storage.park).not.toHaveBeenCalled()
+  expect(screen.get('.checkout .options').text()).toContain('Abholung 12:30')
+  await screen.get('.park').trigger('click')
+  await flushPromises()
+  expect(screen.get('.park-form button[type="submit"]').attributes('disabled')).toBeUndefined()
+  await screen.get('.park-form').trigger('submit')
+  await flushPromises()
+  expect(storage.park).toHaveBeenCalledExactlyOnceWith(expect.objectContaining({
+    id: 'park-duerum-7', note: 'Abholung 12:30', discountCents: 200,
+  }))
+})
+
+it('sperrt Kassieren und Aktualisieren, solange der Rabatt genau den Bestellwert erreicht', async () => {
+  const { screen, add, total, storage, saveSale } = await openDiscountedDuerum()
+  // Käsekrainer 4,50 € + Ayran 2,50 € = 7,00 € = Rabatt.
+  await add('Käsekrainer')
+  await add('Ayran')
+  expect(screen.findAll('.order-line')).toHaveLength(2)
+  expect(screen.get('.checkout .options').attributes('disabled')).toBeUndefined()
+  await expectNoSaveOrCheckout(screen, storage, saveSale, 'Rabatt gleich Bestellwert')
+  // Erst eine weitere Ayran hebt den Bestellwert über den Rabatt.
+  await screen.get('[aria-label="Menge von Ayran erhöhen"]').trigger('click')
+  await flushPromises()
+  expect(total()).toBe('€2,50')
+  expect(screen.get('.checkout-button').attributes('disabled')).toBeUndefined()
+  expect(storage.park).not.toHaveBeenCalled()
+})
+
 it('erlaubt die Korrektur eines abgewiesenen Stornogrunds und sperrt Änderungen bei unklarer Antwort', async () => {
   const storage = ledger()
   storage.listSales.mockResolvedValue({ sales: [{ ...bosna, ...createSaleResult(bosna, 1), createdAt: '2026-04-04T10:00:00Z' }], hasMore: false })
@@ -1179,6 +1356,16 @@ it('meldet der Datensicherung nur ungeparkte oder ungespeicherte Bestellungen', 
   const warning = await backupWarning()
   expect(warning).toContain('„Tisch 4“')
   expect(warning).toContain('„Aktualisieren“ speichern')
+  await screen.get('.checkout .options').trigger('click')
+  await screen.get('[data-mode="fixed"]').trigger('click')
+  await screen.get('#order-options-euro').setValue('5,00')
+  await screen.get('.dialog-actions .primary-button').trigger('click')
+  await screen.get('.remove-button').trigger('click')
+  const blocked = await backupWarning()
+  expect(blocked).toContain('Rabatt verringern')
+  expect(blocked).not.toContain('€')
+  await screen.get('.remove-button').trigger('click')
+  expect(await backupWarning()).toContain('Ersatzartikel wählen')
 })
 
 it('hält „Erneut prüfen“ und „Neue Bestellung“ außerhalb der scrollbaren Hinweise', async () => {

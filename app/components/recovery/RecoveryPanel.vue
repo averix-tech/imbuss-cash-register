@@ -237,6 +237,11 @@ function count(n: number, one: string, many: string): string {
                 ist nicht geparkt und fehlt in dieser Sicherung. Zuerst den Schichtdialog schließen, unter „Parken &amp; öffnen“ mit Namen parken
                 und dann sichern.
               </span>
+              <span v-else-if="openDraft.totalCents === null">
+                Änderungen an der geparkten Bestellung „{{ openDraft.name }}“ fehlen in dieser Sicherung.
+                Bitte zuerst {{ openDraft.itemCount ? 'Artikel hinzufügen oder den Rabatt verringern' : 'Ersatzartikel wählen' }}
+                und die Bestellung unter „Parken &amp; öffnen“ aktualisieren.
+              </span>
               <span v-else>
                 Änderungen an der geparkten Bestellung „{{ openDraft.name }}“ ({{ count(openDraft.itemCount, 'Artikel', 'Artikel') }},
                 {{ formatEuro(openDraft.totalCents) }}) sind nicht gespeichert und fehlen in dieser Sicherung. Vorher unter

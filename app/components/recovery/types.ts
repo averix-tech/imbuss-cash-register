@@ -44,13 +44,10 @@ export type RecoveryProblem = {
  * Offene Bestellung, die eine externe Sicherung nicht enthält: noch nicht
  * geparkt oder eine geparkte Bestellung mit ungespeicherten Änderungen.
  */
-export type OpenDraft = {
-  state: 'unparked' | 'unsaved'
-  /** Name der geparkten Bestellung; null bei ungeparktem Entwurf. */
-  name: string | null
-  itemCount: number
-  totalCents: number
-}
+export type OpenDraft =
+  | { state: 'unparked', name: null, itemCount: number, totalCents: number }
+  /** Ohne speicherbaren Zwischenstand gibt es keinen Zahlbetrag. */
+  | { state: 'unsaved', name: string, itemCount: number, totalCents: number | null }
 
 /** Geprüfter Altbestand. Die Freigabe übermittelt die unveränderte Vorschau. */
 export type LegacyReview = {

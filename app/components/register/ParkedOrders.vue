@@ -15,6 +15,8 @@ const props = defineProps<{
   currentName?: string
   currentId?: string
   modified?: boolean
+  /** Grund, warum die offene Bestellung derzeit nicht gespeichert werden darf. */
+  blockedReason?: string
   orders: readonly ParkedOrder[]
   disabled?: boolean
   busy?: boolean
@@ -59,6 +61,7 @@ function parkCurrent(): void {
     nameError.value = 'Es gibt keine offene Bestellung zum Parken.'
     return
   }
+  if (props.blockedReason) return
   const name = trimVisibleText(nameInput.value)
   if (name === null) {
     nameError.value = 'Bitte geben Sie einen sichtbaren Namen für die Bestellung ein.'
@@ -238,7 +241,7 @@ onUnmounted(() => {
               <button
                 type="submit"
                 class="primary-button"
-                :disabled="locked || !hasOpenOrder"
+                :disabled="locked || !hasOpenOrder || !!blockedReason"
               >
                 <Save :size="18" aria-hidden="true" />
                 {{ currentName ? 'Aktualisieren' : 'Bestellung parken' }}
@@ -247,6 +250,7 @@ onUnmounted(() => {
             <p v-if="!hasOpenOrder" class="hint">
               Keine offene Bestellung zum Parken. Nehmen Sie zuerst Artikel auf.
             </p>
+            <p v-else-if="blockedReason" class="notice notice--warning park-blocked" role="status">{{ blockedReason }}</p>
             <p v-if="nameError" class="notice notice--error" role="alert">{{ nameError }}</p>
           </form>
 
@@ -479,6 +483,7 @@ button.icon-button {
 .hint { color: var(--muted, #53687f); font-size: .88rem; }
 .notice { padding: 10px 12px; border-radius: 10px; font-size: .92rem; font-weight: 600; }
 .notice--error { background: #ffebeb; color: #942627; }
+.notice--warning { background: #fff1d6; color: #7a4100; }
 .parked-list-section { display: flex; flex-direction: column; gap: 8px; }
 .parked-list-section h3 { font-size: 1rem; }
 .empty-list {

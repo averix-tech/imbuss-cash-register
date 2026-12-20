@@ -9,7 +9,7 @@ import { deviceErrorText, DEVICE_TIMEOUT_TEXT, DEVICE_TIMEOUTS, isQueueUnclear, 
 import DevicesPanel from './devices/DevicesPanel.vue'
 import CatalogManager from './catalog/CatalogManager.vue'
 import {
-  addProduct, calculateOrderSummary, createOrderDraft, createParkedOrder, createRequestId,
+  addProduct, calculateOrderSummary, calculateTotalCents, countItems, createOrderDraft, createParkedOrder, createRequestId,
   createSaleRequest, createSaleResult, formatEuro, incrementLine, matchesProduct, removeLine, rateForSelection,
   type Checkout, type OrderDraft, type ParkedOrder, type Payment, type SaleLine,
   type SaleRequest, type SaleResult,
@@ -238,9 +238,24 @@ onUnmounted(() => { clearInterval(timer); clearInterval(backupTimer) })
 const catalog = shallowRef(createDefaultCatalog())
 const productsById = computed(() => new Map(catalog.value.products.map(p => [p.productId, p])))
 const draft = ref<OrderDraft>(createOrderDraft([]))
-// Beim Ersetzen der letzten Parkposition bleiben Notiz und Rabatt gebunden.
-// Ein leerer Zwischenstand darf weder geparkt noch kassiert werden.
-const summary = computed(() => calculateOrderSummary(draft.value.lines.length ? draft.value : createOrderDraft([])))
+// Ein Zwischenstand ohne gültige Gesamtsumme hat weder Zahlbetrag noch USt-Aufteilung.
+const summary = computed(() => {
+  const { lines, discountCents } = draft.value
+  if (discountCents > 0) {
+    const subtotalCents = calculateTotalCents(lines)
+    if (discountCents >= subtotalCents) {
+      return { itemCount: countItems(lines), subtotalCents, totalCents: null, vatGroups: [] }
+    }
+  }
+  return calculateOrderSummary(draft.value)
+})
+const orderBlocked = computed(() => !summary.value.itemCount || summary.value.totalCents === null)
+const discountWarning = computed(() => {
+  const { itemCount, subtotalCents, totalCents } = summary.value
+  if (!itemCount || totalCents !== null) return ''
+  const comparison = draft.value.discountCents === subtotalCents ? 'erreicht' : 'übersteigt'
+  return `Der Rabatt von ${formatEuro(draft.value.discountCents)} ${comparison} den Bestellwert von ${formatEuro(subtotalCents)}. Bitte Artikel hinzufügen oder den Rabatt verringern.`
+})
 const parked = ref<ParkedOrder>()
 const orders = ref<ParkedOrder[]>([])
 const sales = ref<SaleHistoryEntry[]>([])
@@ -363,14 +378,20 @@ function closeDialog() {
   error.value = ''
 }
 
-function edit(change: () => SaleLine[], options: OrderOptionsValue = draft.value) {
+function edit(change: () => SaleLine[], options?: OrderOptionsValue) {
   if (phase.value !== 'editing' || busy.value || reservation.value || tapGuard.value === 'sale') return
   try {
     const lines = change()
-    if (!lines.length && parked.value) {
-      draft.value = { lines: [], note: options.note, discountCents: options.discountCents }
-    } else if (!lines.length) reset()
-    else draft.value = createOrderDraft(lines, options.note, options.discountCents)
+    if (!lines.length && !parked.value) reset()
+    else if (parked.value && !options && draft.value.discountCents > 0) {
+      // Nur bei Positionsänderungen darf der bereits geprüfte Parkrabatt
+      // vorübergehend zu hoch sein. Neue Rabatte bleiben streng geprüft.
+      const base = createOrderDraft(lines, draft.value.note)
+      draft.value = { ...base, discountCents: draft.value.discountCents }
+    } else {
+      const { note, discountCents } = options ?? draft.value
+      draft.value = createOrderDraft(lines, note, discountCents)
+    }
     changedSincePark.value = !!lines.length || !!parked.value
     confirmClear.value = false
     active = undefined
@@ -514,6 +535,7 @@ async function persistDraft(store: RegisterStorage, name: string) {
 }
 
 function park(name: string) {
+  if (orderBlocked.value) return
   void run(async store => {
     await persistDraft(store, name)
     reset()
@@ -717,10 +739,10 @@ const heldSummary = computed(() => heldRequest.value && calculateOrderSummary(he
 const openDraft = computed<OpenDraft | null>(() => {
   if (parked.value) {
     return changedSincePark.value
-      ? { state: 'unsaved', name: parked.value.name, itemCount: summary.value.itemCount, totalCents: summary.value.totalCents }
+      ? { state: 'unsaved', name: parked.value.name, itemCount: summary.value.itemCount, totalCents: orderBlocked.value ? null : summary.value.totalCents }
       : null
   }
-  return draft.value.lines.length
+  return draft.value.lines.length && summary.value.totalCents !== null
     ? { state: 'unparked', name: null, itemCount: summary.value.itemCount, totalCents: summary.value.totalCents }
     : null
 })
@@ -900,7 +922,7 @@ function journal(action: (store: RegisterStorage) => Promise<void>) {
 }
 
 function reserve(payments: Payment[]) {
-  if (phase.value !== 'editing' || busy.value || unresolvedPark || modal.value !== 'payment' || preview.value) return
+  if (phase.value !== 'editing' || busy.value || unresolvedPark || modal.value !== 'payment' || preview.value || orderBlocked.value) return
   journal(async store => {
     const request = createSaleRequest(draft.value, active?.requestId ?? createRequestId(),
       payments.map(p => ({ ...p, confirmed: true })), parked.value?.id)
@@ -958,7 +980,7 @@ function checkout() {
     success.value = ''
   } else if (phase.value === 'pending' && active) {
     void save(active)
-  } else if (!locked.value && (summary.value.itemCount || (props.storage?.operations && !shiftOpen.value))) {
+  } else if (!locked.value) {
     error.value = ''
     if (fiscalBlocked.value) {
       error.value = hint.value
@@ -969,6 +991,7 @@ function checkout() {
       modal.value = 'operations'
       return
     }
+    if (orderBlocked.value) return
     const order = parked.value
     if (order && changedSincePark.value) {
       // Änderungen sichern, bevor eine externe Zahlung angefordert wird.
@@ -1097,6 +1120,9 @@ function checkout() {
               Ersatzartikel wählen. Notiz und Rabatt ({{ formatEuro(draft.discountCents) }}) bleiben erhalten.
               „Leeren“ verlässt die Parkbestellung.
             </p>
+            <p v-if="discountWarning" class="notice notice--warning discount-warning" role="status">
+              {{ discountWarning }}
+            </p>
             <p v-if="success" class="notice sale-notice" :class="successClass" role="status">
               {{ success }}
               <strong v-if="bookingFiscal === 'checking'" class="sale-fiscal"> · RKSV-Status wird geprüft …</strong>
@@ -1128,12 +1154,13 @@ function checkout() {
           </div>
           <div class="total-row" aria-live="polite">
             <span>Gesamtsumme</span>
-            <strong class="total-value">{{ formatEuro(summary.totalCents) }}</strong>
+            <strong v-if="summary.totalCents === null" class="total-value total-value--open">Rabatt prüfen</strong>
+            <strong v-else class="total-value">{{ formatEuro(summary.totalCents) }}</strong>
           </div>
           <button
             type="button"
             class="checkout-button"
-            :disabled="busy || !!modal || phase === 'saving' || (!summary.itemCount && phase !== 'confirmed' && (!storage?.operations || shiftOpen))"
+            :disabled="busy || !!modal || phase === 'saving' || (orderBlocked && phase !== 'confirmed' && (!storage?.operations || shiftOpen))"
             @click="checkout"
           >
             <Wallet :size="26" />
@@ -1169,8 +1196,9 @@ function checkout() {
     <OrderOptions v-if="modal === 'options'" :note="draft.note" :discount-cents="draft.discountCents"
       :subtotal-cents="summary.subtotalCents" :error="error" @save="options => edit(() => draft.lines, options)" @cancel="closeDialog" />
     <ParkedOrders v-if="modal === 'park'" :draft="draft" :orders="orders" :current-name="parked?.name" :current-id="parked?.id" :modified="changedSincePark"
+      :blocked-reason="discountWarning"
       :busy="busy" :error="error" @park="park" @resume="resume" @discard="discard" @close="closeDialog" />
-    <PaymentDialog v-if="modal === 'payment'" :total-cents="summary.totalCents" :vat-groups="summary.vatGroups"
+    <PaymentDialog v-if="modal === 'payment' && summary.totalCents !== null" :total-cents="summary.totalCents" :vat-groups="summary.vatGroups"
       :busy="busy" :error="error" @reserve="reserve" @cancel="closeDialog" />
     <SettlementDialog v-if="modal === 'settlement' && reservation" :request="reservation" :recovered="recovered"
       :busy="busy || phase === 'saving'" :card-confirmed="cardConfirmed"
@@ -1473,6 +1501,11 @@ p.notice {
   line-height: 1.1;
   letter-spacing: -.045em;
   font-weight: 800;
+}
+.total-value--open {
+  font-size: clamp(1.3rem, 2vw, 1.7rem);
+  letter-spacing: -.02em;
+  color: #7a4100;
 }
 
 button.checkout-button {
