@@ -2137,11 +2137,15 @@ fn migrate_database(conn: &mut Connection) -> Result<(), String> {
             tx.execute_batch(MIGRATION_0010)
                 .map_err(|e| format!("Tastensymbole konnten nicht migriert werden: {e}"))?;
         }
+        #[cfg(test)]
+        tests::migration_step("symbolspalte-angelegt", &tx)?;
         if version < 9 {
             catalog::seed_once(&tx)?;
         }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
             .map_err(|e| format!("Schemaversion konnte nicht gespeichert werden: {e}"))?;
+        #[cfg(test)]
+        tests::migration_step("vor-abschluss", &tx)?;
         tx.commit()
             .map_err(|e| format!("Migration konnte nicht abgeschlossen werden: {e}"))
     })();

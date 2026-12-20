@@ -307,6 +307,8 @@ function symbol(wrapper: VueWrapper, art: string) {
 }
 
 async function openGallery(wrapper: VueWrapper) {
+  // Tippsperre eines vorherigen Galeriewechsels ablaufen lassen.
+  await settle(wrapper, 500)
   await button(wrapper, 'Symbol ändern').trigger('click')
   expect(wrapper.find('.gallery[role="dialog"]').exists()).toBe(true)
 }
@@ -448,4 +450,103 @@ it('erlaubt die Symbolwahl auch für Artikel in der offenen Bestellung', async (
   await button(wrapper, 'Übernehmen').trigger('click')
   await wrapper.get('.save-button').trigger('click')
   expect(saved(wrapper).products[0]!.buttonArt).toBe('bosna')
+})
+
+function keydown(target: EventTarget, key: string, init: KeyboardEventInit = {}): KeyboardEvent {
+  const event = new KeyboardEvent('keydown', { key, bubbles: true, cancelable: true, ...init })
+  target.dispatchEvent(event)
+  return event
+}
+
+it('sperrt nach Übernehmen und Abbrechen kurz alle Folgetipps auf den Editor', async () => {
+  const catalog = { ...createDefaultCatalog(), revision: 7 }
+  const { wrapper } = setup(catalog)
+  await wrapper.vm.$nextTick()
+  for (const close of ['Übernehmen', 'Abbrechen']) {
+    await openGallery(wrapper)
+    expect(wrapper.find('.tap-shield').exists()).toBe(true)
+    await symbol(wrapper, 'pommes').trigger('click')
+    await settle(wrapper, 500)
+    expect(wrapper.find('.tap-shield').exists()).toBe(false)
+
+    await button(wrapper, close).trigger('click')
+    expect(wrapper.find('.gallery').exists()).toBe(false)
+    // Die unsichtbare Fläche liegt über dem ganzen Editor, also auch über den USt-Sätzen.
+    const shield = wrapper.get('.tap-shield')
+    expect(shield.attributes('aria-hidden')).toBe('true')
+    expect(shield.element.parentElement).toBe(wrapper.element)
+    // Ein zweiter Tipp auf „Symbol ändern“ öffnet die Galerie nicht erneut.
+    await button(wrapper, 'Symbol ändern').trigger('click')
+    expect(wrapper.find('.gallery').exists()).toBe(false)
+    // Enter und Leertaste lösen während der Sperre nichts aus.
+    expect(keydown(wrapper.get('.symbol-button').element, 'Enter').defaultPrevented).toBe(true)
+    expect(keydown(wrapper.get('.symbol-button').element, ' ').defaultPrevented).toBe(true)
+
+    vi.advanceTimersByTime(449)
+    await wrapper.vm.$nextTick()
+    expect(wrapper.find('.tap-shield').exists()).toBe(true)
+    await settle(wrapper, 1)
+    expect(wrapper.find('.tap-shield').exists()).toBe(false)
+    expect(keydown(wrapper.get('.symbol-button').element, 'Enter').defaultPrevented).toBe(false)
+  }
+  const kept = wrapper.vm.$el as HTMLElement
+  expect(kept.querySelector('[aria-labelledby="cm-vat"] [aria-checked="true"]')!.textContent!.trim()).toBe('10 %')
+  await wrapper.get('.save-button').trigger('click')
+  const result = saved(wrapper)
+  const expected = createDefaultCatalog().products.map(product =>
+    product.productId === 'kaesekrainer' ? { ...product, buttonArt: 'pommes' } : product)
+  expect(result.products).toEqual(expected)
+})
+
+it('stellt mit Escape auch nach einem Tipp auf den Galeriekopf die Auswahl wieder her', async () => {
+  const { wrapper } = setup()
+  await wrapper.vm.$nextTick()
+  await openGallery(wrapper)
+  await symbol(wrapper, 'kaffee').trigger('click')
+  expect(previewArt(wrapper)).toBe('kaffee')
+  // Klick auf die Überschrift: Fokus landet auf dem Dialog statt außerhalb.
+  const gallery = wrapper.get('.gallery').element as HTMLElement
+  expect(gallery.getAttribute('tabindex')).toBe('-1')
+  ;(document.activeElement as HTMLElement).blur()
+  expect(document.activeElement).toBe(document.body)
+
+  const event = keydown(document.body, 'Escape')
+  await wrapper.vm.$nextTick()
+  await wrapper.vm.$nextTick()
+  expect(event.defaultPrevented).toBe(true)
+  expect(wrapper.find('.gallery').exists()).toBe(false)
+  expect(previewArt(wrapper)).toBe('kaesekrainer')
+  expect(document.activeElement).toBe(wrapper.get('.symbol-button').element)
+  expect(wrapper.get('.status').text()).toBe('Alles gespeichert')
+
+  // Ein zweites, schnelles Escape schließt nicht gleich die Sortimentsverwaltung.
+  keydown(document.body, 'Escape')
+  await wrapper.vm.$nextTick()
+  expect(wrapper.emitted('cancel')).toBeUndefined()
+  await settle(wrapper, 500)
+  keydown(document.body, 'Escape')
+  expect(wrapper.emitted('cancel')).toHaveLength(1)
+})
+
+it('führt Umschalt+Tab vom Galeriedialog zur letzten Schaltfläche der Galerie', async () => {
+  const { wrapper } = setup()
+  await wrapper.vm.$nextTick()
+  await openGallery(wrapper)
+  const gallery = wrapper.get('.gallery').element as HTMLElement
+  gallery.focus()
+  keydown(gallery, 'Tab', { shiftKey: true })
+  expect(document.activeElement).toBe(wrapper.get('.gallery-done').element)
+})
+
+it('reserviert in beiden Vorschauen eine eigene Spalte für die Illustration', async () => {
+  const catalog = { ...createDefaultCatalog(), revision: 7 }
+  catalog.products[0] = { ...catalog.products[0]!, unitPriceCents: 100_000_000, buttonArt: 'kaffee' }
+  const { wrapper } = setup(catalog)
+  await wrapper.vm.$nextTick()
+  expect(wrapper.get('.preview-price').text().replace(/\u00a0/g, ' ')).toBe('€ 1.000.000,00')
+  expect(wrapper.get('.preview-tile > svg').classes()).toContain('preview-art')
+  await openGallery(wrapper)
+  expect(wrapper.get('.gp-price').text().replace(/\u00a0/g, ' ')).toBe('€ 1.000.000,00')
+  expect(wrapper.get('.gallery-preview > svg').attributes('data-art')).toBe('kaffee')
+  // Die gerenderten Maße prüft tests/desktop/catalog-layout.py bei 940 × 640 und 1024 × 768.
 })

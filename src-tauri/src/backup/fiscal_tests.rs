@@ -51,7 +51,7 @@ pub(super) fn today() -> String {
 
 /// Registrierte Testkasse: Einrichtung, signierter Startbeleg, Meldung und
 /// dokumentierte positive Startbelegprüfung. Liefert den Test-AES-Schlüssel.
-pub(super) fn commission(reg: &Register, dir: &Path) -> String {
+pub(crate) fn commission(reg: &Register, dir: &Path) -> String {
     test_time(None);
     test_card(true);
     reg.recover(dir).unwrap();
@@ -126,7 +126,7 @@ pub(super) fn bosna(id: &str) -> SaleRequest {
 
 /// Barverkauf wie an der Kasse: Schicht, Vormerkung (mit Verweis auf den
 /// zuletzt abgeschlossenen Vorgang), Abschluss.
-pub(super) fn sell(reg: &Register, dir: &Path, id: &str, previous: Option<&str>) -> i64 {
+pub(crate) fn sell(reg: &Register, dir: &Path, id: &str, previous: Option<&str>) -> i64 {
     if reg.get_shift(dir).unwrap().is_none() {
         reg.open_shift(
             dir,

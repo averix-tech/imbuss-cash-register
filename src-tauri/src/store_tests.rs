@@ -2794,6 +2794,10 @@ fn non_catalog_dump(db: &TempDb) -> Vec<String> {
         .collect::<Result<_, _>>()
         .unwrap();
     assert!(tables.iter().any(|t| t == "fiscal_receipts"));
+    table_contents(&conn, tables)
+}
+
+fn table_contents(conn: &Connection, tables: Vec<String>) -> Vec<String> {
     let mut dump = Vec::new();
     for table in tables {
         let mut stmt = conn.prepare(&format!("SELECT * FROM \"{table}\"")).unwrap();
@@ -2980,4 +2984,206 @@ fn schema_ten_without_button_art_is_rejected_unchanged() {
     let before = fs::read(&db.path).unwrap();
     assert_eq!(Store::open(&db.path).err().unwrap(), NEWER_SCHEMA);
     assert_eq!(fs::read(&db.path).unwrap(), before);
+}
+
+/// Vollständiger Inhalt aller Tabellen samt Schema, Sortiment, Generation
+/// und internem AUTOINCREMENT-Stand, ohne Migration nur lesend geöffnet.
+fn untouched_dump(path: &Path) -> (i64, Vec<String>) {
+    let conn =
+        Connection::open_with_flags(path, rusqlite::OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    let mut dump: Vec<String> = conn
+        .prepare("SELECT type || ' ' || name || ': ' || IFNULL(sql, '') FROM sqlite_master")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    let tables: Vec<String> = conn
+        .prepare("SELECT name FROM sqlite_master WHERE type = 'table' ORDER BY name")
+        .unwrap()
+        .query_map([], |row| row.get(0))
+        .unwrap()
+        .collect::<Result<_, _>>()
+        .unwrap();
+    dump.extend(table_contents(&conn, tables));
+    dump.sort();
+    (version, dump)
+}
+
+/// RKSV-Testkasse mit Startbeleg, zwei signierten Barverkäufen, einer
+/// Parkbestellung und einem angepassten Sortiment auf Schema 9 zurücksetzen.
+fn schema_nine_register(dir: &Path) -> catalog::Catalog {
+    use crate::backup::fiscal_tests::{commission, sell};
+    let reg = crate::checkout::Register::default();
+    commission(&reg, dir);
+    sell(&reg, dir, "v1", None);
+    sell(&reg, dir, "v2", Some("v1"));
+    reg.park_order(dir, parked("p", "Tisch 9")).unwrap();
+    let mut catalog = reg.get_catalog(dir).unwrap();
+    catalog.products.swap(0, 2);
+    let cola = find(&mut catalog, "cola");
+    cola.name = "Hauslimo".into();
+    cola.button_color = "green".into();
+    catalog.products.push(langos());
+    let saved = reg.save_catalog(dir, catalog).unwrap();
+    drop(reg);
+    test_card(false);
+
+    let ledger = dir.join("demo.sqlite3");
+    let conn = Connection::open(&ledger).unwrap();
+    conn.execute_batch(
+        "ALTER TABLE catalog_products DROP COLUMN button_art; PRAGMA user_version = 9;",
+    )
+    .unwrap();
+    conn.query_row("PRAGMA wal_checkpoint(TRUNCATE)", [], |_| Ok(()))
+        .unwrap();
+    drop(conn);
+    let conn = Connection::open(&ledger).unwrap();
+    assert!(!table_has_column(&conn, "catalog_products", "button_art").unwrap());
+    for (table, at_least) in [
+        ("sales", 2),
+        ("journal_entries", 3),
+        ("fiscal_receipts", 3),
+        ("fiscal_events", 1),
+        ("parked_orders", 1),
+    ] {
+        let rows: i64 = conn
+            .query_row(&format!("SELECT COUNT(*) FROM {table}"), [], |r| r.get(0))
+            .unwrap();
+        assert!(rows >= at_least, "{table}: {rows}");
+    }
+    saved
+}
+
+const MIGRATION_INTERRUPTED: i32 = 73;
+
+/// Ausschließlich im isolierten Testprozess. Ein Prozessende ohne Destruktoren
+/// verhindert, dass die Transaktion vor dem Neustart sauber zurückgerollt wird.
+pub(super) fn migration_step(point: &str, conn: &Connection) -> Result<(), String> {
+    let Ok(fault) = std::env::var("IMBUSS_MIGRATION_FAULT") else {
+        return Ok(());
+    };
+    if point != fault && !(point == "vor-abschluss" && fault == "speicher-voll") {
+        return Ok(());
+    }
+    assert!(!conn.is_autocommit());
+    assert!(table_has_column(conn, "catalog_products", "button_art").unwrap());
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(
+        version,
+        if point == "vor-abschluss" {
+            SCHEMA_VERSION
+        } else {
+            9
+        }
+    );
+    if fault != "speicher-voll" {
+        conn.cache_flush().unwrap();
+        std::process::exit(MIGRATION_INTERRUPTED);
+    }
+
+    // Keine weitere SQLite-Seite zulassen. Der Schreibversuch in derselben
+    // Transaktion muss mit SQLITE_FULL scheitern.
+    let pages: i64 = conn
+        .query_row("PRAGMA page_count", [], |r| r.get(0))
+        .unwrap();
+    conn.pragma_update(None, "max_page_count", pages).unwrap();
+    let error = conn
+        .execute_batch(
+            "CREATE TABLE ballast (data BLOB);
+         INSERT INTO ballast VALUES (zeroblob(1048576));",
+        )
+        .unwrap_err();
+    assert_eq!(
+        error.sqlite_error_code(),
+        Some(rusqlite::ErrorCode::DiskFull)
+    );
+    Err("SQLITE_FULL".into())
+}
+
+/// Befund f-mxw0d1ghc3nw: Abbruch nach ALTER TABLE und vor COMMIT sowie
+/// SQLite-Speicherfehler hinterlassen den vollständigen Schema-9-Stand.
+#[test]
+fn interrupted_migration_from_schema_nine_keeps_previous_state() {
+    const TEST: &str = "store::tests::interrupted_migration_from_schema_nine_keeps_previous_state";
+    if let Some(path) = std::env::var_os("IMBUSS_MIGRATION_DB") {
+        let error = Store::open(Path::new(&path))
+            .err()
+            .expect("Fehlerinjektion fehlt");
+        assert_eq!(error, "SQLITE_FULL");
+        return;
+    }
+    let base = std::env::temp_dir().join(format!(
+        "imbuss-migration-9-{}-{}",
+        std::process::id(),
+        COUNTER.fetch_add(1, Ordering::SeqCst)
+    ));
+    let _ = fs::remove_dir_all(&base);
+    let customized = schema_nine_register(&base);
+    let source = base.join("demo.sqlite3");
+    let (version, original) = untouched_dump(&source);
+    assert_eq!(version, 9);
+
+    for (label, code) in [
+        ("symbolspalte-angelegt", MIGRATION_INTERRUPTED),
+        ("vor-abschluss", MIGRATION_INTERRUPTED),
+        ("speicher-voll", 0),
+    ] {
+        let db = TempDb::new(label);
+        fs::copy(&source, &db.path).unwrap();
+        let output = std::process::Command::new(std::env::current_exe().unwrap())
+            .args([TEST, "--exact", "--test-threads=1", "--nocapture"])
+            .env("IMBUSS_MIGRATION_DB", &db.path)
+            .env("IMBUSS_MIGRATION_FAULT", label)
+            .output()
+            .unwrap();
+        assert_eq!(output.status.code(), Some(code), "{label}: {output:?}");
+
+        // Kontrolle ohne Migration: Schema 9, keine Symbolspalte, alles gleich.
+        let (version, after) = untouched_dump(&db.path);
+        assert_eq!(version, 9, "{label}");
+        assert_eq!(after, original, "{label}");
+        let conn = Connection::open(&db.path).unwrap();
+        assert!(
+            !table_has_column(&conn, "catalog_products", "button_art").unwrap(),
+            "{label}"
+        );
+        drop(conn);
+
+        // Normaler Neustart migriert sauber.
+        let generation_before = generation(&db);
+        let sequences = count(&db, "SELECT SUM(seq) FROM sqlite_sequence");
+        let before = non_catalog_dump(&db);
+        let store = Store::open(&db.path).unwrap();
+        assert_eq!(count(&db, "PRAGMA user_version"), SCHEMA_VERSION, "{label}");
+        let migrated = store.get_catalog().unwrap();
+        assert_eq!(migrated, customized, "{label}");
+        assert!(migrated.products.iter().all(|p| p.button_art == "auto"));
+        assert_eq!(art_of(&migrated, "langos"), "auto");
+        assert_eq!(generation(&db), generation_before, "{label}");
+        assert_eq!(
+            count(&db, "SELECT SUM(seq) FROM sqlite_sequence"),
+            sequences,
+            "{label}"
+        );
+        assert_eq!(non_catalog_dump(&db), before, "{label}");
+        assert_eq!(
+            count(
+                &db,
+                "SELECT COUNT(*) FROM sqlite_master WHERE name = 'ballast'"
+            ),
+            0
+        );
+        drop(store);
+        assert_eq!(
+            Store::open(&db.path).unwrap().get_catalog().unwrap(),
+            customized
+        );
+    }
+    let _ = fs::remove_dir_all(&base);
 }

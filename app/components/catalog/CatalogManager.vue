@@ -49,6 +49,13 @@ const props = defineProps<{
  */
 const DESTRUCTIVE_LOCK_MS = 700
 
+/**
+ * Nach Öffnen und Schließen der Symbolgalerie liegt ein anderes Bedienelement
+ * unter dem Finger. Wie in der Kasse (450 ms Tippsperre nach Dialogwechseln)
+ * fängt eine unsichtbare Fläche den zweiten Kontakt eines Doppeltipps ab.
+ */
+const GALLERY_GUARD_MS = 450
+
 const emit = defineEmits<{
   save: [catalog: Catalog]
   cancel: []
@@ -72,6 +79,22 @@ const notice = ref<{ text: string, undoProductId?: string } | null>(null)
 
 const destructiveLocked = ref(false)
 let destructiveTimer: ReturnType<typeof setTimeout> | undefined
+
+const galleryGuard = ref(false)
+let galleryGuardTimer: ReturnType<typeof setTimeout> | undefined
+
+function guardGalleryTransition(): void {
+  galleryGuard.value = true
+  clearTimeout(galleryGuardTimer)
+  galleryGuardTimer = setTimeout(() => { galleryGuard.value = false }, GALLERY_GUARD_MS)
+}
+
+/** Tastaturbedienung: Enter/Leertaste lösen während der Tippsperre keine Schaltfläche aus. */
+function galleryKeyGuard(event: KeyboardEvent): void {
+  if ((event.key !== 'Enter' && event.key !== ' ') || !galleryGuard.value) return
+  event.preventDefault()
+  event.stopPropagation()
+}
 
 /** Führt eine destruktive Aktion nur aus, wenn kein Folgetipp-Schutz aktiv ist. */
 function guarded(action: () => void): void {
@@ -344,11 +367,15 @@ function setColor(color: ButtonColor): void {
 const galleryProduct = computed(() => draft.value.products.find(entry => entry.productId === galleryProductId.value))
 
 function openGallery(): void {
-  if (product.value && !props.busy) galleryProductId.value = product.value.productId
+  if (!product.value || props.busy || galleryGuard.value) return
+  galleryProductId.value = product.value.productId
+  guardGalleryTransition()
 }
 
+/** Schließt nach Übernehmen, Abbrechen, Hintergrund oder Escape; Fokus zurück zum Editor. */
 function closeGallery(): void {
   galleryProductId.value = null
+  guardGalleryTransition()
   nextTick(() => dialog.value?.querySelector<HTMLButtonElement>('.symbol-button')?.focus())
 }
 
@@ -463,6 +490,8 @@ function onKeydown(event: KeyboardEvent): void {
   // Die offene Galerie verarbeitet Escape selbst.
   if (event.key !== 'Escape' || galleryProductId.value) return
   event.stopPropagation()
+  // Ein gehaltenes oder doppeltes Escape nach dem Schließen der Galerie schließt nicht den Editor.
+  if (galleryGuard.value || event.repeat) return
   if (confirmDiscard.value) confirmDiscard.value = false
   else requestCancel()
 }
@@ -474,11 +503,16 @@ watch(() => props.catalog, () => {
 onMounted(() => {
   selectFirstProduct()
   window.addEventListener('keydown', onKeydown)
+  window.addEventListener('keydown', galleryKeyGuard, true)
+  window.addEventListener('keyup', galleryKeyGuard, true)
   nextTick(() => dialog.value?.focus())
 })
 
 onUnmounted(() => {
   window.removeEventListener('keydown', onKeydown)
+  window.removeEventListener('keydown', galleryKeyGuard, true)
+  window.removeEventListener('keyup', galleryKeyGuard, true)
+  clearTimeout(galleryGuardTimer)
   clearTimeout(destructiveTimer)
 })
 </script>
@@ -989,6 +1023,7 @@ onUnmounted(() => {
       @update:model-value="setArt"
       @close="closeGallery"
     />
+    <div v-if="galleryGuard" class="tap-shield" aria-hidden="true" />
 
     <div v-if="confirmDiscard" class="confirm-backdrop">
       <section class="confirm" role="alertdialog" aria-modal="true" aria-labelledby="cm-discard-title" aria-describedby="cm-discard-text">
@@ -1222,21 +1257,24 @@ input[aria-invalid="true"] { border-color: #d24b42; background: #fff6f5; }
 .preview-actions { display: flex; flex-direction: column; align-items: flex-start; gap: 6px; min-width: 0; flex: 1 0 52%; }
 .symbol-summary { color: var(--muted); font-size: .85rem; font-weight: 650; overflow-wrap: anywhere; line-height: 17px; min-height: 34px; }
 .preview-tile {
-  position: relative;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 4px;
+  /* Name und Illustration teilen sich die erste Zeile, der Preis hat die
+     ganze zweite Zeile: auch 1.000.000,00 € bleibt frei lesbar. */
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 44px;
+  align-content: center;
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 4px;
   width: 190px;
   min-height: 82px;
-  padding: 8px 14px;
+  padding: 8px 12px 8px 14px;
   border: 1px solid var(--border);
   border-radius: 13px;
   background: var(--tile);
 }
-.preview-name { max-width: 72%; font-size: 1.08rem; font-weight: 750; line-height: 1.12; overflow-wrap: anywhere; }
-.preview-price { color: var(--accent); font-weight: 700; }
-.preview-art { position: absolute; right: 6px; bottom: 10%; width: 28%; max-height: 75%; }
+.preview-name { grid-area: 1 / 1; font-size: 1.08rem; font-weight: 750; line-height: 1.12; overflow-wrap: anywhere; }
+.preview-art { grid-area: 1 / 2; width: 44px; height: 44px; }
+.preview-price { grid-area: 2 / 1 / 3 / 3; color: var(--accent); font-weight: 700; white-space: nowrap; }
 
 .toggle {
   display: inline-flex;
@@ -1324,6 +1362,7 @@ input:disabled { background: #eef1f5; color: var(--muted); }
 
 .editor--empty { align-items: center; justify-content: center; color: var(--muted); text-align: center; }
 
+.tap-shield { position: fixed; inset: 0; z-index: 99; touch-action: none; }
 .confirm-backdrop {
   position: absolute;
   inset: 0;

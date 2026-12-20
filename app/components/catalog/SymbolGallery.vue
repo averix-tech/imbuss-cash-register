@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { Check, X } from '@lucide/vue'
-import { computed, nextTick, onMounted, ref } from 'vue'
+import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { BUTTON_ART_KEYS, type ButtonArt } from '../../domain/catalog'
 import { formatEuro } from '../../domain/register'
 import ProductArt from '../register/ProductArt.vue'
@@ -79,20 +79,27 @@ function onGridKeydown(event: KeyboardEvent): void {
   items[next]?.focus()
 }
 
-/** Escape bricht nur die Galerie ab; Tab bleibt im Dialog. */
+/**
+ * Escape bricht nur die Galerie ab. Fensterweit, damit es auch wirkt, wenn
+ * der Fokus nach einem Tipp auf eine freie Fläche nicht mehr auf einer
+ * Schaltfläche liegt.
+ */
+function onWindowKeydown(event: KeyboardEvent): void {
+  if (event.key !== 'Escape') return
+  event.preventDefault()
+  event.stopPropagation()
+  if (!event.repeat) cancel()
+}
+
+/** Tab bleibt im Dialog. */
 function onKeydown(event: KeyboardEvent): void {
-  if (event.key === 'Escape') {
-    event.stopPropagation()
-    cancel()
-    return
-  }
   if (event.key !== 'Tab' || !root.value) return
   const focusable = Array.from(root.value.querySelectorAll<HTMLElement>('button'))
     .filter(element => element.tabIndex >= 0 && !element.hasAttribute('disabled'))
   const first = focusable[0]
   const last = focusable[focusable.length - 1]
   if (!first || !last) return
-  if (event.shiftKey && document.activeElement === first) {
+  if (event.shiftKey && (document.activeElement === first || document.activeElement === root.value)) {
     event.preventDefault()
     last.focus()
   } else if (!event.shiftKey && document.activeElement === last) {
@@ -102,8 +109,11 @@ function onKeydown(event: KeyboardEvent): void {
 }
 
 onMounted(() => {
+  window.addEventListener('keydown', onWindowKeydown)
   nextTick(() => grid.value?.querySelector<HTMLElement>('[aria-checked="true"]')?.focus())
 })
+
+onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
 </script>
 
 <template>
@@ -114,6 +124,7 @@ onMounted(() => {
       role="dialog"
       aria-modal="true"
       aria-labelledby="symbol-gallery-title"
+      tabindex="-1"
       @keydown="onKeydown"
     >
       <header class="gallery-head">
@@ -186,6 +197,7 @@ onMounted(() => {
   background: rgb(18 40 64 / .45);
 }
 .gallery {
+  outline: none;
   display: flex;
   flex-direction: column;
   gap: 14px;
@@ -200,22 +212,25 @@ onMounted(() => {
 .gallery-head h3 { margin: 0; font-size: 1.25rem; }
 .gallery-sub { margin: 4px 0 0; color: var(--muted, #53687f); font-size: .9rem; overflow-wrap: anywhere; }
 .gallery-preview {
-  position: relative;
+  /* Name und Illustration teilen sich die erste Zeile, der Preis hat die
+     ganze zweite Zeile: auch 1.000.000,00 € bleibt frei lesbar. */
   flex: none;
-  display: flex;
-  flex-direction: column;
-  justify-content: center;
-  gap: 4px;
-  width: 170px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) 40px;
+  align-content: center;
+  align-items: center;
+  column-gap: 8px;
+  row-gap: 2px;
+  width: 190px;
   min-height: 72px;
   padding: 8px 12px;
   border: 1px solid var(--border);
   border-radius: 13px;
   background: var(--tile);
 }
-.gp-name { max-width: 70%; font-weight: 750; line-height: 1.12; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.gp-price { color: var(--accent); font-weight: 700; }
-.gp-art { position: absolute; right: 6px; bottom: 10%; width: 30%; max-height: 78%; }
+.gp-name { grid-area: 1 / 1; font-weight: 750; line-height: 1.12; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.gp-art { grid-area: 1 / 2; width: 40px; height: 40px; }
+.gp-price { grid-area: 2 / 1 / 3 / 3; color: var(--accent); font-weight: 700; white-space: nowrap; }
 
 .symbol-grid {
   display: grid;

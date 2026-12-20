@@ -3,7 +3,7 @@
 //! Stände zählen nicht zur Aufbewahrungsgrenze und bleiben bytegleich
 //! erhalten. Zwei echte Register mit unterschiedlichen Paarkennungen in
 //! isolierten temporären Verzeichnissen, feste Zeitpunkte, keine Wartezeiten.
-use super::fiscal_tests::Temp;
+use super::fiscal_tests::{commission, fiscal_rows, restore_pair, sell, Temp};
 use super::*;
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -208,5 +208,208 @@ fn cleanup_removes_only_oldest_own_verified_backup_among_mixed_sets() {
         assert_eq!(restored.business(&work).unwrap().name, *name);
         drop(restored);
         assert_eq!(pair_token(set), own_token);
+    }
+}
+
+/// Setzt eine Verkaufsdatei auf den Stand vor Phase 11 zurück (Schema 9,
+/// ohne Symbolspalte). Datenstand und Paarkennung bleiben unverändert.
+fn downgrade_to_schema_nine(ledger: &Path) {
+    let conn = Connection::open(ledger).unwrap();
+    conn.execute_batch(
+        "ALTER TABLE catalog_products DROP COLUMN button_art; PRAGMA user_version = 9;",
+    )
+    .unwrap();
+    drop(conn);
+    let conn = Connection::open_with_flags(ledger, OpenFlags::SQLITE_OPEN_READ_ONLY).unwrap();
+    let version: i64 = conn
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap();
+    assert_eq!(version, 9);
+    let art: i64 = conn
+        .query_row(
+            "SELECT COUNT(*) FROM pragma_table_info('catalog_products') WHERE name = 'button_art'",
+            [],
+            |r| r.get(0),
+        )
+        .unwrap();
+    assert_eq!(art, 0);
+}
+
+fn schema_version(ledger: &Path) -> i64 {
+    Connection::open_with_flags(ledger, OpenFlags::SQLITE_OPEN_READ_ONLY)
+        .unwrap()
+        .query_row("PRAGMA user_version", [], |r| r.get(0))
+        .unwrap()
+}
+
+/// Ändert das Sortiment und erhöht damit die Generation (der Belegkopf ist
+/// nach dem RKSV-Startbeleg festgeschrieben).
+fn change_catalog(reg: &Register, dir: &Path, cents: i64) {
+    let mut catalog = reg.get_catalog(dir).unwrap();
+    catalog.products[0].unit_price_cents += cents;
+    reg.save_catalog(dir, catalog).unwrap();
+}
+
+/// Dateien eines einzelnen Sicherungssatzes mit Inhalt.
+fn set_files(set: &Path) -> BTreeMap<PathBuf, Vec<u8>> {
+    fs::read_dir(set)
+        .unwrap()
+        .map(|entry| {
+            let path = entry.unwrap().path();
+            let bytes = fs::read(&path).unwrap();
+            (path, bytes)
+        })
+        .collect()
+}
+
+/// Befund f-mxw0d1gh4aam: Ein lokaler automatischer Sicherungssatz einer
+/// Programmversion mit Schema 9 (`stand-*` mit beiden SQLite-Dateien und
+/// `geprueft`-Vermerk) bleibt nach dem Update gültig: Er wird als eigene,
+/// wiederherstellbare Sicherung erkannt, beim Prüfen nicht verändert, zählt
+/// für Warnstatus und Aufbewahrung und lässt sich mit Migration auf
+/// Schema 10 wiederherstellen.
+#[test]
+fn schema_nine_automatic_backup_stays_restorable_after_update() {
+    let temp = Temp::new("schema-9-sicherung");
+    let dir = &temp.0.join("kasse");
+    let root = dir.join("sicherungen");
+
+    // Bestand der alten Programmversion: RKSV in Betrieb, Verkäufe,
+    // angepasstes Sortiment.
+    let reg = Register::default();
+    commission(&reg, dir);
+    let first = sell(&reg, dir, "alt-1", None);
+    assert!(first > 0);
+    sell(&reg, dir, "alt-2", Some("alt-1"));
+    let mut catalog = reg.get_catalog(dir).unwrap();
+    catalog.products.swap(0, 1);
+    let cola = catalog
+        .products
+        .iter_mut()
+        .find(|p| p.product_id == "cola")
+        .unwrap();
+    cola.name = "Hauslimo".into();
+    cola.button_color = "green".into();
+    let mut extra = catalog.products[0].clone();
+    extra.product_id = "langos".into();
+    extra.name = "Lángos".into();
+    catalog.products.push(extra);
+    let customized = reg.save_catalog(dir, catalog).unwrap();
+    assert!(customized.products.iter().all(|p| p.button_art == "auto"));
+    assert!(!maintain_at(&reg, dir, at(0)).unwrap().failed);
+    let (token, generation) = reg.backup_identity(dir).unwrap();
+    let sales = reg.list_sales(dir, None).unwrap();
+    drop(reg);
+
+    // Live-Datei und automatische Sicherung auf Schema 9 zurücksetzen.
+    let old = set_path(&root, at(0));
+    downgrade_to_schema_nine(&dir.join("demo.sqlite3"));
+    downgrade_to_schema_nine(&old.join("demo.sqlite3"));
+    let old_files = set_files(&old);
+    assert_eq!(
+        old_files.keys().cloned().collect::<Vec<_>>(),
+        ["checkout.sqlite3", "demo.sqlite3", "geprueft"].map(|n| old.join(n))
+    );
+    assert_eq!(
+        fs::read_to_string(old.join("geprueft")).unwrap(),
+        format!("{} {generation}", stamp(at(0)))
+    );
+    let old_fiscal = fiscal_rows(&old);
+    assert!(old_fiscal.len() >= 3);
+
+    // Prüfung des alten Satzes: eigene Kasse, gleiche Generation, isolierte
+    // Probeöffnung mit Migration nur in der Arbeitskopie.
+    assert_eq!(verify_backup(&old).unwrap(), generation);
+    assert_eq!(own_checked(stamp(at(0)), &old, &token), Some(generation));
+    assert_eq!(own_checked(stamp(at(0)), &old, "fremde-kasse"), None);
+    assert_eq!(own_checked(stamp(at(1)), &old, &token), None);
+    let work = temp.0.join("probe-arbeit");
+    assert_eq!(
+        restorable_generation(stamp(at(0)), &old, &token, &work).unwrap(),
+        Some(generation)
+    );
+    assert!(!work.exists());
+    let probe_dir = temp.0.join("probe");
+    let probe = probe_checked(&old, &probe_dir).unwrap();
+    assert_eq!(probe.sales, 2);
+    assert_eq!(probe.parked, 0);
+    assert!(probe.last_fiscal_receipt.is_some());
+    assert_eq!(schema_version(&probe_dir.join("demo.sqlite3")), 10);
+    assert_eq!(set_files(&old), old_files);
+    assert_eq!(schema_version(&old.join("demo.sqlite3")), 9);
+
+    // Update: Die Live-Datei wird beim Start migriert, ohne neue Generation.
+    let reg = Register::default();
+    reg.recover(dir).unwrap();
+    assert_eq!(schema_version(&dir.join("demo.sqlite3")), 10);
+    assert_eq!(
+        reg.backup_identity(dir).unwrap(),
+        (token.clone(), generation)
+    );
+    assert_eq!(reg.get_catalog(dir).unwrap(), customized);
+
+    // Frisch: Der alte Satz ist aktuell, es entsteht keine neue Sicherung.
+    let status = maintain_at(&reg, dir, at(3600)).unwrap();
+    assert!(
+        !status.failed && !status.overdue && !status.cleanup_failed,
+        "{status:?}"
+    );
+    assert!(!set_path(&root, at(3600)).exists());
+    assert_eq!(set_files(&old), old_files);
+
+    // Überfällig und neue Sicherung blockiert: Warnung mit Fehler.
+    let due = at(0) + MAX_AGE;
+    let blocked = root.join(format!(".neu-{}", stamp(due)));
+    File::create(&blocked).unwrap();
+    let status = maintain_at(&reg, dir, due).unwrap();
+    assert!(status.failed && status.overdue, "{status:?}");
+    fs::remove_file(&blocked).unwrap();
+    assert_eq!(set_files(&old), old_files);
+
+    // Überfällig, neue Sicherung gelingt (Schema 10); alter Satz bleibt.
+    let later = due + Duration::from_secs(1);
+    let status = maintain_at(&reg, dir, later).unwrap();
+    assert!(
+        !status.failed && status.overdue && !status.cleanup_failed,
+        "{status:?}"
+    );
+    let fresh = root.join(format!("stand-{}", stamp(later)));
+    assert_eq!(verify_backup(&fresh).unwrap(), generation);
+    assert_eq!(schema_version(&fresh.join("demo.sqlite3")), 10);
+    assert_eq!(set_files(&old), old_files);
+    let status = maintain_at(&reg, dir, later + Duration::from_secs(1)).unwrap();
+    assert!(!status.failed && !status.overdue && !status.cleanup_failed);
+
+    // Echte Wiederherstellung des alten Satzes auf einer Ersatzkasse.
+    let target = temp.0.join("ersatz");
+    restore_pair(&old, &target);
+    let restored = Register::default();
+    restored.recover(&target).unwrap();
+    assert_eq!(schema_version(&target.join("demo.sqlite3")), 10);
+    let catalog = restored.get_catalog(&target).unwrap();
+    assert_eq!(catalog, customized);
+    assert!(catalog.products.iter().all(|p| p.button_art == "auto"));
+    assert_eq!(restored.list_sales(&target, None).unwrap(), sales);
+    assert_eq!(fiscal_rows(&target), old_fiscal);
+    drop(restored);
+    assert_eq!(set_files(&old), old_files);
+
+    // Aufbewahrung: Der alte Satz zählt als eigene wiederherstellbare
+    // Sicherung und fällt erst als ältester über der Grenze weg.
+    change_catalog(&reg, dir, 1);
+    let second = later + Duration::from_secs(2);
+    assert!(!maintain_at(&reg, dir, second).unwrap().failed);
+    assert!(old.exists());
+    assert_eq!(set_files(&old), old_files);
+    change_catalog(&reg, dir, 2);
+    let third = later + Duration::from_secs(3);
+    let status = maintain_at(&reg, dir, third).unwrap();
+    assert!(
+        !status.failed && !status.overdue && !status.cleanup_failed,
+        "{status:?}"
+    );
+    assert!(!old.exists());
+    for t in [later, second, third] {
+        assert!(root.join(format!("stand-{}", stamp(t))).exists());
     }
 }

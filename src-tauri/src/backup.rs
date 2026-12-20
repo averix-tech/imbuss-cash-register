@@ -390,7 +390,7 @@ pub(crate) use protected::{step, write_error};
 pub use protected::{export_protected, inspect_protected, restore_protected, BackupSummary};
 
 #[cfg(test)]
-mod fiscal_tests;
+pub(crate) mod fiscal_tests;
 
 #[cfg(test)]
 mod retention_tests;

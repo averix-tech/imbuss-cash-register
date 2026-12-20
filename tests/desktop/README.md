@@ -35,7 +35,10 @@ Der zusätzliche gerenderte Layouttest benötigt Chromium im Suchpfad oder
 in der Umgebungsvariable `CHROMIUM`. `python3 tests/desktop/catalog-layout.py`
 prüft mit den echten Vue-Komponenten die Breiten, Zeilenumbrüche und
 Trefferflächen für lange Gruppen- und Extranamen bei 940 × 640 sowie das
-Standardraster bei 1024 × 768.
+Standardraster bei 1024 × 768. Für beide Fenstergrößen prüft der Test die
+Vorschauen in Editor und Symbolgalerie mit dem Höchstpreis von 1.000.000,00 €
+und dem Kaffee-Symbol. Er misst auch, wann die USt-Schaltflächen nach dem
+Schließen der Galerie wieder erreichbar sind.
 
 Mit `python3 tests/desktop/recovery-layout.py` prüft Chromium die Wiederaufnahme
 bei 940 × 640, 1024 × 720 und 1366 × 768 mit und ohne Signaturausfall.
@@ -138,6 +141,10 @@ Der Test prüft folgende Abläufe.
 - Der Test wählt „Pommes“ als Symbol und benennt die Käsekrainer in „Bosna
   Spezial“ um. Nach dem Neustart prüft er das Pommes-Symbol auf der Kassentaste
   und nach dem Wechsel auf „Automatisch“ das Bosna-Symbol.
+- Bei 1024 × 768 prüft der Test Doppeltipps im Abstand von 160 ms auf
+  „Übernehmen“ und „Abbrechen“ sowie Escape nach einem Klick auf den Galeriekopf.
+  Nach dem Speichern vergleicht er den gesamten Katalog mit dem Ausgangsstand.
+  Nur das gewählte Symbol und die Katalogrevision dürfen sich ändern.
 - Über „Sortiment“ legt der Test einen Grillteller mit Extra, Symbol und eigener
   Tastenbeschriftung an. Er ändert Tastenfarbe, Position und Sichtbarkeit,
   verkauft und parkt je eine Portion mit Mais. Nach einem Neustart ändert

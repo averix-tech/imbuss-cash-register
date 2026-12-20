@@ -13,6 +13,12 @@ Headless-Chromium und prüft die gemessenen Rechtecke:
   den Preis trifft die eigene Taste.
 * 1024 × 768 Standardsortiment: das ursprüngliche Raster mit drei Spalten
   passt ohne Scrollen.
+* 940 × 640 und 1024 × 768 Sortimentsverwaltung mit Käsekrainer zum
+  Höchstpreis 1.000.000,00 € und Kaffee-Symbol bei geöffneter Symbolgalerie:
+  In Editor- und Galerievorschau stehen Name, Preis und Illustration in
+  getrennten Flächen, der Preis wird nicht gekürzt, Galerie und ihre
+  Schaltflächen bleiben in der Ansicht. Nach „Übernehmen“ trifft ein Tipp auf
+  den USt-Satz 20 % zunächst die Tippsperre und erst nach 450 ms den Knopf.
 
 Aufruf im Projektverzeichnis (kein Netz nötig, nur 127.0.0.1):
 
@@ -46,12 +52,15 @@ VIEWS = {
     "register-lang": (940, 640),
     "extras": (940, 640),
     "register-standard": (1024, 768),
+    "symbol-940": (940, 640),
+    "symbol-1024": (1024, 768),
 }
 
 MAIN_TS = r"""
 import { createApp, h } from 'vue'
 import RegisterScreen from '@root/app/components/RegisterScreen.vue'
 import LineEditor from '@root/app/components/register/LineEditor.vue'
+import CatalogManager from '@root/app/components/catalog/CatalogManager.vue'
 import { createDefaultCatalog } from '@root/app/domain/catalog'
 
 const view = new URLSearchParams(location.search).get('view') ?? 'register-standard'
@@ -145,8 +154,65 @@ async function measureExtras() {
   }
 }
 
+function previewParts(tile: Element, prefix: string) {
+  const price = tile.querySelector(`.${prefix}-price`) as HTMLElement
+  const name = tile.querySelector(`.${prefix}-name`) as HTMLElement
+  return {
+    tile: rect(tile),
+    name: rect(name),
+    price: rect(price),
+    art: rect(tile.querySelector(`.${prefix}-art`)!),
+    priceText: price.textContent!.replace(/\u00a0/g, ' '),
+    priceClipped: price.scrollWidth > price.clientWidth + 1,
+    nameText: name.textContent,
+  }
+}
+
+async function measureSymbols() {
+  await until(() => !!document.querySelector('.preview-tile'))
+  await fontsReady()
+  await frame()
+  const editor = previewParts(document.querySelector('.preview-tile')!, 'preview')
+  ;(document.querySelector('.symbol-button') as HTMLButtonElement).click()
+  await until(() => !!document.querySelector('.gallery-preview'))
+  await new Promise(resolve => setTimeout(resolve, 500))
+  await frame()
+  const gallery = document.querySelector('.gallery')!
+  const checked = document.querySelector('.symbol-option[aria-checked="true"]') as HTMLElement
+  const result = {
+    viewport: { width: innerWidth, height: innerHeight },
+    editor,
+    gallery: rect(gallery),
+    galleryPreview: previewParts(document.querySelector('.gallery-preview')!, 'gp'),
+    actions: [...document.querySelectorAll('.gallery-actions button')].map(button => rect(button)),
+    checked: checked?.dataset.art,
+    options: document.querySelectorAll('.symbol-option').length,
+    shieldAfterClose: '',
+    vatAfterGuard: '',
+  }
+  if (new URLSearchParams(location.search).has('shot')) return result
+  // Doppeltipp-Schutz: Position des USt-Knopfs 20 % unter der geschlossenen Galerie.
+  ;(document.querySelector('.gallery-done') as HTMLButtonElement).click()
+  await frame()
+  const vat = [...document.querySelectorAll('[aria-labelledby="cm-vat"] button')].at(-1)!
+  vat.scrollIntoView({ block: 'center' })
+  const v = vat.getBoundingClientRect()
+  const x = v.left + v.width / 2
+  const y = v.top + v.height / 2
+  result.shieldAfterClose = document.elementFromPoint(x, y)?.className ?? ''
+  await new Promise(resolve => setTimeout(resolve, 500))
+  const hit = document.elementFromPoint(x, y)
+  result.vatAfterGuard = hit && vat.contains(hit) ? vat.textContent!.trim() : String(hit?.className)
+  return result
+}
+
 try {
-  if (view === 'extras') {
+  if (view.startsWith('symbol-')) {
+    const catalog = createDefaultCatalog()
+    catalog.products[0] = { ...catalog.products[0]!, unitPriceCents: 100_000_000, buttonArt: 'kaffee' }
+    createApp({ render: () => h(CatalogManager, { catalog, onSave: () => {}, onCancel: () => {} }) }).mount('#app')
+    measureSymbols().then(report, fail)
+  } else if (view === 'extras') {
     const extras = [
       { id: 'knoblauchmayo', name: 'Knoblauchmayonnaise', priceCents: 100 },
       { id: 'scharf', name: 'Scharf', priceCents: 0 },
@@ -332,6 +398,32 @@ def check_extras(data, size):
             check(not overlap(a["box"], b["box"]), f"extras: „{a['text']}“ und „{b['text']}“ überlappen")
 
 
+def check_preview(name, part, label):
+    check(part["priceText"] == "€ 1.000.000,00", f"{name}: {label} zeigt {part['priceText']!r}")
+    check(not part["priceClipped"], f"{name}: Preis in der {label} ist gekürzt")
+    for key in ("name", "price", "art"):
+        check(inside(part[key], part["tile"]), f"{name}: {key} ragt aus der {label}")
+    check(not overlap(part["price"], part["art"]), f"{name}: Illustration verdeckt den Preis in der {label}")
+    check(not overlap(part["name"], part["art"]), f"{name}: Illustration verdeckt den Namen in der {label}")
+    check(part["art"]["width"] >= 40, f"{name}: Illustration in der {label} nur {part['art']['width']:.0f} px breit")
+
+
+def check_symbols(name, data, size):
+    check(data["viewport"] == {"width": size[0], "height": size[1]}, f"{name}: Ansicht {data['viewport']} statt {size}")
+    check_preview(name, data["editor"], "Editorvorschau")
+    check_preview(name, data["galleryPreview"], "Galerievorschau")
+    viewport = {"left": 0, "top": 0, "right": size[0], "bottom": size[1]}
+    check(inside(data["gallery"], viewport), f"{name}: Galerie ragt aus der Ansicht")
+    for action in data["actions"]:
+        check(inside(action, data["gallery"]), f"{name}: Galerieschaltfläche außerhalb der Galerie")
+        check(action["height"] >= 44, f"{name}: Galerieschaltfläche nur {action['height']:.0f} px hoch")
+    check(data["options"] == 17, f"{name}: {data['options']} statt 17 Symbole")
+    check(data["checked"] == "kaffee", f"{name}: markiert ist {data['checked']!r} statt Kaffee")
+    check("tap-shield" in data["shieldAfterClose"],
+          f"{name}: Tipp nach Übernehmen trifft {data['shieldAfterClose']!r} statt der Tippsperre")
+    check(data["vatAfterGuard"] == "20 %", f"{name}: nach der Sperre trifft der Tipp {data['vatAfterGuard']!r}")
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     parser.add_argument("--screenshot-dir", type=Path)
@@ -365,6 +457,8 @@ def main():
                 data = render(chromium, tmp / f"profile-{view}", url, size)
                 if view == "extras":
                     check_extras(data, size)
+                elif view.startswith("symbol-"):
+                    check_symbols(view, data, size)
                 else:
                     check_grid(view, data, size, require_fit=view == "register-standard")
                     if view == "register-lang":
@@ -373,7 +467,9 @@ def main():
                 if args.screenshot_dir:
                     args.screenshot_dir.mkdir(parents=True, exist_ok=True)
                     path = args.screenshot_dir / f"catalog-layout-{view}.png"
-                    screenshot(chromium, tmp / f"shot-{view}", url, size, path)
+                    # Symbolansichten mit geöffneter Galerie fotografieren.
+                    shot_url = f"{url}&shot=1" if view.startswith("symbol-") else url
+                    screenshot(chromium, tmp / f"shot-{view}", shot_url, size, path)
                     print(f"Bild: {path}", flush=True)
         finally:
             server.shutdown()

@@ -665,14 +665,14 @@ def catalog_symbols():
     with launch(home) as proc:
         main_window(proc)
         tap(554, 32, ready=True)
-        tap(858, 176)
-        tap(832, 265)  # Pommes
+        tap(858, 176, ready=True)
+        tap(832, 265, ready=True)  # Pommes
         tap(805, 615)  # Übernehmen
-        tap(945, 33)
+        tap(890, 36, ready=True)
         wait_screen(proc, fries, "Gewähltes Symbol fehlt auf der Kassentaste")
         tap(554, 32, ready=True)
         enter(proc, 690, 354, "Bosna Spezial")
-        tap(945, 33)
+        tap(890, 36, ready=True)
         with closing(sqlite3.connect(db)) as conn:
             expect_rows(proc, conn, query, [("Bosna Spezial", "pommes")])
 
@@ -681,15 +681,80 @@ def catalog_symbols():
         main_window(proc)
         wait_screen(proc, fries, "Manuelles Symbol nach Neustart verloren")
         tap(554, 32, ready=True)
-        tap(858, 176)
-        tap(182, 260)  # Automatisch
+        tap(858, 176, ready=True)
+        tap(182, 260, ready=True)  # Automatisch
         tap(805, 615)
-        tap(945, 33)
+        tap(890, 36, ready=True)
         with closing(sqlite3.connect(db)) as conn:
             expect_rows(proc, conn, query, [("Bosna Spezial", "auto")])
         wait_screen(proc, lambda rgb: region(rgb, 554, 176).count(bytes.fromhex("cb4321")) > 40,
                     "Automatisches Bosna-Symbol fehlt")
     print("Manuelles Symbol nach Umbenennen und Neustart sowie Rückkehr zur Automatik geprüft.")
+
+
+def catalog_gallery_double_tap():
+    """Doppeltipps beim Schließen der Symbolgalerie dürfen keine Editorfelder
+    unter der Galerie verändern (Tippsperre wie in der Kasse)."""
+    home = tmp / "symbol-doppeltipp"
+    db = home / APP_ID / "demo.sqlite3"
+
+    def table(conn, name, order):
+        cursor = conn.execute(f'SELECT * FROM "{name}" ORDER BY {order}')
+        columns = [column[0] for column in cursor.description]
+        return [dict(zip(columns, row)) for row in cursor.fetchall()]
+
+    def catalog(conn):
+        return {"categories": table(conn, "catalog_categories", "position"),
+                "products": table(conn, "catalog_products", "position"),
+                "extras": table(conn, "catalog_extras", "product_id, position")}
+
+    def gallery_open(rgb):
+        # Weiße Galerie mit blauem „Übernehmen“ über dem abgedunkelten Editor.
+        return region(rgb, 822, 625).count(ACTIVE) > 300
+
+    def double_close(proc, x, y):
+        quiet(proc)
+        xdo("mousemove", x, y, "mousedown", 1, "mouseup", 1, "sleep", "0.16",
+            "mousedown", 1, "mouseup", 1, "mousemove", 200, 15)
+        wait_screen(proc, lambda rgb: not gallery_open(rgb), "Galerie schließt nicht")
+        quiet(proc)
+
+    step("Sortiment: Doppeltipp auf Übernehmen und Abbrechen der Symbolgalerie")
+    with launch(home) as proc:
+        main_window(proc)
+        with closing(sqlite3.connect(db)) as conn:
+            before = catalog(conn)
+            revision = conn.execute("SELECT revision FROM catalog_meta").fetchone()[0]
+        krainer = next(row for row in before["products"] if row["product_id"] == "kaesekrainer")
+        assert (krainer["vat_permille"], krainer["vat_permille_with_extras"], krainer["button_art"]) == (100, 100, "auto")
+        tap(554, 32, ready=True)
+        tap(858, 176, ready=True)  # Symbol ändern (Käsekrainer ist gewählt)
+        wait_screen(proc, gallery_open, "Symbolgalerie öffnet nicht")
+        tap(832, 265, ready=True)  # Pommes
+        double_close(proc, 765, 610)  # Übernehmen, zweiter Tipp 160 ms später
+        tap(858, 176, ready=True)
+        wait_screen(proc, gallery_open, "Symbolgalerie öffnet nicht erneut")
+        tap(708, 400, ready=True)  # Cola, wird verworfen
+        double_close(proc, 614, 610)  # Abbrechen über dem USt-Satz 4,9 %
+        step("Sortiment: Escape nach Klick auf den Galeriekopf")
+        tap(858, 176, ready=True)
+        wait_screen(proc, gallery_open, "Symbolgalerie öffnet nicht nach Abbrechen")
+        tap(708, 510, ready=True)  # Kaffee
+        tap(182, 146, effect=False)  # Überschrift
+        key("Escape")
+        wait_screen(proc, lambda rgb: not gallery_open(rgb), "Escape schließt die Galerie nicht")
+        tap(890, 36, ready=True)
+        with closing(sqlite3.connect(db)) as conn:
+            expect_rows(proc, conn, "SELECT revision FROM catalog_meta", [(revision + 1,)])
+            after = catalog(conn)
+    expected = dict(before, products=[dict(row, button_art="pommes") if row["product_id"] == "kaesekrainer" else row
+                                      for row in before["products"]])
+    changed = {table: [(old, new) for old, new in zip(expected[table], after[table]) if old != new]
+               for table in expected}
+    assert after == expected, f"Sortiment nach Doppeltipps verändert (erwartet, gelesen): {changed}"
+    print("Doppeltipps auf Übernehmen und Abbrechen sowie Escape nach Klick auf den Kopf geprüft. "
+          "Nur das Pommes-Symbol gespeichert, "
+          "USt 10/10 % und alle übrigen Sortimentswerte unverändert.")
 
 
 def catalog_and_archive():
@@ -704,10 +769,10 @@ def catalog_and_archive():
         enter(proc, 680, 354, "Grillteller")
         enter(proc, 700, 436, "8,90")
         enter(proc, 846, 436, "Grillmix")
-        tap(858, 176)
-        tap(445, 265)  # Bosna
+        tap(858, 176, ready=True)
+        tap(445, 265, ready=True)  # Bosna
         tap(805, 615)
-        tap(958, 597)  # 20 % mit Extras
+        tap(958, 597, ready=True)  # 20 % mit Extras
         xdo("mousemove", 865, 626, "click", "--repeat", 5, 5)
         tap(926, 555)  # Violett
         tap(945, 673)
@@ -1167,6 +1232,7 @@ if __name__ == "__main__":
                 dialog_transitions()
                 catalog_limit()
                 catalog_symbols()
+                catalog_gallery_double_tap()
                 catalog_and_archive()
             if group != "catalog":
                 phase_two_payments()
