@@ -572,7 +572,7 @@ def double_tap():
                         [(11710, 11700, -10)])
             expect_rows(proc, conn, "SELECT kind, amount_cents, cash_cents FROM journal_entries ORDER BY id",
                         [("shift_open", 10000, 0), ("sale", 1710, 1710), ("shift_close", 11700, 0)])
-        tap(445, 105)
+        tap(350, 105)
         tap(878, 202, ready=True)
         def exported():
             files = list((home / APP_ID / "Exporte").glob("tagesbericht-*.csv"))

@@ -242,6 +242,7 @@ def storno_and_refund(proc, home):
     # Kartenabgleich: Erstattung am Terminal ausdrücklich bestätigen.
     h.wait_screen(proc, lambda rgb: rgb.count(SUCCESS) > 3000, "Stornohinweis fehlt")
     history_search(proc, REVERSED_SALE)
+    h.xdo("mousemove", 560, 418, "click", "--repeat", 8, 5)
     h.tap(742, 633, ready=True)
     h.tap(297, 403)
     h.tap(645, 481, ready=True)
@@ -290,7 +291,7 @@ def close_shift(proc, home, screenshot_dir):
 
 
 def daily_report(proc, home):
-    h.tap(440, 108, ready=True)
+    h.tap(350, 108, ready=True)
     h.wait_screen(proc, lambda rgb: h.region(rgb, 895, 201).count(ACTIVE) > 200, "Tagesbericht lädt nicht")
     h.tap(895, 201, ready=True)
     exports = home / APP_ID / "Exporte"
@@ -384,7 +385,7 @@ def create_backup_button(proc):
 
 
 def verified_backup(proc, target):
-    h.tap(865, 108, ready=True)
+    h.tap(670, 108, ready=True)
     h.enter(proc, 268, 498, str(target))
     # Passwortfelder lassen sich nicht über die Zwischenablage zurücklesen.
     # Erst nach der vollständigen Eingabe darf die Feldmeldung verschwinden.
