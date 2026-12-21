@@ -950,23 +950,24 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <label class="price-toggle">
-          <input type="checkbox" :checked="!!product.openPrice" :disabled="conditionsLocked || !!product.extras.length"
-            @change="toggleOpenPrice"> Freier Preis und Text beim Verkauf (ohne Extras)
-        </label>
-        <div v-if="!product.openPrice" class="field extras">
+        <div class="field extras">
           <div class="extras-head">
+            <label v-if="!product.extras.length" class="price-toggle">
+              <input type="checkbox" :checked="!!product.openPrice" :disabled="conditionsLocked"
+                @change="toggleOpenPrice"> Freier Preis
+            </label>
             <span id="cm-extras" class="label">Extras &amp; Beilagen <span class="hint-inline">{{ product.extras.length }} / {{ MAX_EXTRAS_PER_PRODUCT }}</span></span>
             <button
               type="button"
               class="ghost-button add-extra"
-              :disabled="conditionsLocked || product.extras.length >= MAX_EXTRAS_PER_PRODUCT"
+              :disabled="conditionsLocked || product.openPrice || product.extras.length >= MAX_EXTRAS_PER_PRODUCT"
               @click="addExtra"
             >
               <Plus :size="18" aria-hidden="true" /> Extra
             </button>
           </div>
-          <p v-if="product.extras.length === 0" class="hint">Keine Extras. Beispiele: Extra Käse + 1,00 €, Scharf kostenlos.</p>
+          <p v-if="product.openPrice" class="hint">Text und Preis werden beim Verkauf eingegeben.</p>
+          <p v-else-if="product.extras.length === 0" class="hint">Keine Extras. Beispiele: Extra Käse + 1,00 €, Scharf kostenlos.</p>
           <ol v-else class="extra-list" aria-labelledby="cm-extras">
             <li v-for="(extra, index) in product.extras" :key="extra.id" class="extra-row">
               <fieldset class="extra-fields" :disabled="conditionsLocked">
