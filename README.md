@@ -1,6 +1,9 @@
 # Imbuss-bude
 
 Deutschsprachige Offline-Kasse für einen österreichischen Imbissstand.
+
+![Imbuss-bude im Demomodus mit einer Beispielbestellung auf dem Touchscreen einer Registrierkasse](docs/kassenansicht.png)
+
 Die Kasse startet im Demomodus. Die [RKSV-Inbetriebnahme](#rksv-inbetriebnahme)
 verbindet eine lokale Signaturkarte und schaltet den Echtbetrieb erst nach
 dokumentierter Registrierung und positiver Startbelegprüfung frei.
