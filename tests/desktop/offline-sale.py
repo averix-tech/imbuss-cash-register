@@ -929,7 +929,7 @@ def parked_split_and_reversal():
         enter(proc, 354, 427, "gut durch")
         tap(690, 651)
         tap(692, 538, ready=True)  # Cola
-        tap(132, 563)
+        tap(132, 505)  # Notiz und Rabatt
         enter(proc, 325, 255, "Abholung")
         tap(510, 405)
         tap(353, 451)  # 10 %

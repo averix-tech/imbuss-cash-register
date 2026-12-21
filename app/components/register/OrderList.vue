@@ -252,7 +252,10 @@ watch(
   margin: 0;
   list-style: none;
 }
-.order-line { padding: 14px 0; border-bottom: 1px solid var(--line, #dde4ed); }
+.order-line {
+  padding: clamp(7px, 2.5vh - 9px, 14px) 0;
+  border-bottom: 1px solid var(--line, #dde4ed);
+}
 .order-line:last-child { border: none; }
 .line-top, .line-bottom, .qty-controls {
   display: flex;

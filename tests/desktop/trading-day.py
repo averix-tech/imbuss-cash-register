@@ -128,7 +128,7 @@ def booked(home):
 
 def lines_visible(count):
     """Bestellbereich zeigt genau `count` Positionen (je Position ein Plusknopf)."""
-    return lambda rgb: 1400 * count < rgb[:1024 * 520 * 3].count(PLUS) <= 1400 * (count + 1) + 1400
+    return lambda rgb: 1400 * count < rgb[:1024 * 465 * 3].count(PLUS) <= 1400 * (count + 1) + 1400
 
 
 def rapid_order(proc, keys):
@@ -550,7 +550,7 @@ def staff_trading_day():
                       [("Anton", "manual", "failed")])
         timed("Manuelle Karte trotz angebundenem Leser")
         h.tap(690, 160, ready=True)
-        h.tap(312, 684)
+        h.tap(279, 619)  # Karte manuell oberhalb von Kassieren
         h.confirm_card(proc, home, 435)
         h.settle(proc)
         expect_sales(proc, home, 2)

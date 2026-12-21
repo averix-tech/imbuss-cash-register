@@ -24,7 +24,7 @@ Automatisierte Tests verwenden lokale HTTP-Antworten, simulierte ZVT-Nachrichten
 
 ## Bedienung
 
-Für den Gesamtbetrag neben **Kassieren** den Anbieter oder **Karte manuell**
+Für den Gesamtbetrag über der Taste **Kassieren** den Anbieter oder **Karte manuell**
 antippen. Unter **Kassieren** stehen dieselben Wege in **Karte** und
 **Bar + Karte** zur Verfügung. Beim Teilen Kartenanteil und geplantes
 Bargeld eingeben. **Zahlung vorbereiten** sichert den manuellen Vorgang.

@@ -122,7 +122,7 @@ Ergebnis Lade beaufsichtigen und die Warteschlange prüfen.
 
 ## Kartenzahlung auswählen
 
-Neben **Kassieren** reserviert **Karte** den Gesamtbetrag. Bei eingerichtetem
+Die Taste **Karte** über **Kassieren** reserviert den Gesamtbetrag. Bei eingerichtetem
 Leser stehen die Taste mit dem Anbieternamen und **Karte manuell** zur Wahl.
 Auch unter **Kassieren → Karte** und **Bar + Karte** lässt sich der Weg wählen.
 Vor der Reservierung prüfen. Nur beim manuellen Weg den Betrag am externen

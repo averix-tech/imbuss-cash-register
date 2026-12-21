@@ -1346,6 +1346,13 @@ function checkout(direct?: CardMode) {
             <strong v-else class="total-value">{{ formatEuro(summary.totalCents) }}</strong>
           </div>
           <div class="checkout-actions">
+            <template v-if="provider && phase === 'editing' && (!storage?.operations || shiftOpen) && !fiscalBlocked && !orderBlocked">
+              <button v-if="provider !== 'manual'" type="button" class="direct-card card-terminal" :disabled="locked"
+                @click="checkout('terminal')">{{ providerLabels[provider] }}</button>
+              <button type="button" class="direct-card card-manual" :disabled="locked" @click="checkout('manual')">
+                {{ provider === 'manual' ? 'Karte' : 'Karte manuell' }}
+              </button>
+            </template>
             <button
               type="button"
               class="checkout-button"
@@ -1360,13 +1367,6 @@ function checkout(direct?: CardMode) {
               <span v-else-if="phase === 'editing' && storage?.operations && !shiftOpen">Schicht eröffnen</span>
               <span v-else>{{ phase === 'saving' ? 'Wird gespeichert …' : 'Kassieren' }}</span>
             </button>
-            <template v-if="provider && phase === 'editing' && (!storage?.operations || shiftOpen) && !fiscalBlocked && !orderBlocked">
-              <button v-if="provider !== 'manual'" type="button" class="direct-card card-terminal" :disabled="locked"
-                @click="checkout('terminal')">Karte<br>{{ providerLabels[provider] }}</button>
-              <button type="button" class="direct-card card-manual" :disabled="locked" @click="checkout('manual')">
-                Karte<template v-if="provider !== 'manual'"><br>manuell</template>
-              </button>
-            </template>
           </div>
           <p class="demo-hint">{{ hint }}</p>
         </footer>
@@ -1728,11 +1728,29 @@ p.notice {
   color: #7a4100;
 }
 
-.checkout-actions { display: flex; gap: 6px; }
-.checkout-actions .direct-card { min-width: 88px; min-height: 52px; border: 1px solid #b5c6db; border-radius: 12px; background: #eaf2ff; color: #164eb2; font-weight: 750; }
-.checkout-actions:has(.card-terminal) .checkout-button { font-size: 1rem; }
-.checkout-actions:has(.card-terminal) svg { display: none; }
-.checkout-actions .card-terminal { font-size: .86rem; max-width: 100px; }
+.checkout-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+.checkout-actions .direct-card {
+  min-height: 52px;
+  padding: 8px 0;
+  border: 1px solid #b5c6db;
+  border-radius: 12px;
+  background: #eaf2ff;
+  color: #164eb2;
+  font-size: .9375rem;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.checkout-actions .card-manual:first-child,
+.checkout-actions .checkout-button { grid-column: 1 / -1; }
+.checkout-actions .direct-card + .checkout-button {
+  min-height: 58px;
+  font-size: 1.25rem;
+}
 button.checkout-button {
   justify-content: center;
   width: 100%;
