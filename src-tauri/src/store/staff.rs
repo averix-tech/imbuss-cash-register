@@ -167,7 +167,7 @@ fn replay(db: &Connection, req: &EmployeeRequest) -> Result<Option<()>, String> 
 impl Store {
     pub fn employees(&self) -> Result<Vec<Employee>, String> {
         let conn = self.lock()?;
-        let mut stmt=conn.prepare("SELECT id,name,role='leitung',active,pin_hash IS NOT NULL FROM employees ORDER BY name,id").map_err(|_|ERROR)?;
+        let mut stmt = conn.prepare("SELECT id,name,role='leitung',active,pin_hash IS NOT NULL FROM employees ORDER BY name,id").map_err(|_| ERROR)?;
         let rows = stmt
             .query_map([], |r| {
                 Ok(Employee {
@@ -195,27 +195,35 @@ impl Store {
         validate_request_id(&req.request_id)?;
         validate_request_id(&req.id)?;
         validate_visible_text(req.name.trim(), 40, "Name")?;
-        self.write_once(|db|replay(db,req),|db|{
-            ensure_request_unused(db,&req.request_id)?;
-            let pin=match req.pin.as_deref(){
-                Some(pin) if !pin.is_empty()=>{
-                    if !(4..=6).contains(&pin.len()) || !pin.bytes().all(|v|v.is_ascii_digit()){return Err("Die PIN muss 4 bis 6 Ziffern haben.".into())}
-                    Some(hash(pin.as_bytes())?)
-                }
-                _=>None,
-            };
-            let role=if req.role==Role::Leitung{"leitung"}else{"mitarbeiter"};
-            db.execute("INSERT INTO employees(id,name,role,active,pin_hash,created_at)
+        self.write_once(
+            |db| replay(db, req),
+            |db| {
+                ensure_request_unused(db, &req.request_id)?;
+                let pin = match req.pin.as_deref() {
+                    Some(pin) if !pin.is_empty() => {
+                        if !(4..=6).contains(&pin.len()) || !pin.bytes().all(|v| v.is_ascii_digit()) {
+                            return Err("Die PIN muss 4 bis 6 Ziffern haben.".into());
+                        }
+                        Some(hash(pin.as_bytes())?)
+                    }
+                    _ => None,
+                };
+                let role = if req.role == Role::Leitung { "leitung" } else { "mitarbeiter" };
+                db.execute(
+                    "INSERT INTO employees(id,name,role,active,pin_hash,created_at)
                 VALUES (?1,?2,?3,?4,?5,strftime('%Y-%m-%dT%H:%M:%fZ','now'))
                 ON CONFLICT(id) DO UPDATE SET name=?2,role=?3,active=?4,pin_hash=CASE WHEN ?6 THEN ?5 ELSE pin_hash END",
-                params![req.id,req.name.trim(),role,req.active,pin,req.pin.is_some()]).map_err(|_|ERROR)?;
-            if !db.query_row("SELECT EXISTS(SELECT 1 FROM employees WHERE active=1 AND role='leitung')",[],|r|r.get::<_,bool>(0)).map_err(|_|ERROR)?{
-                return Err("Es muss mindestens eine aktive Leitung geben.".into());
-            }
-            let digest=hash(&Zeroizing::new(serde_json::to_vec(req).map_err(|_|ERROR)?))?;
-            db.execute("INSERT INTO employee_requests(request_id,digest) VALUES (?,?)",params![req.request_id,digest]).map_err(|_|ERROR)?;
-            Ok(())
-        })
+                    params![req.id, req.name.trim(), role, req.active, pin, req.pin.is_some()],
+                )
+                .map_err(|_| ERROR)?;
+                if !db.query_row("SELECT EXISTS(SELECT 1 FROM employees WHERE active=1 AND role='leitung')", [], |r| r.get::<_, bool>(0)).map_err(|_| ERROR)? {
+                    return Err("Es muss mindestens eine aktive Leitung geben.".into());
+                }
+                let digest = hash(&Zeroizing::new(serde_json::to_vec(req).map_err(|_| ERROR)?))?;
+                db.execute("INSERT INTO employee_requests(request_id,digest) VALUES (?,?)", params![req.request_id, digest]).map_err(|_| ERROR)?;
+                Ok(())
+            },
+        )
     }
 }
 

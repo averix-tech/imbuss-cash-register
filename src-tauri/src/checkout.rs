@@ -876,6 +876,12 @@ impl Register {
             if read { Access::Read } else { Access::Settled },
             |session| {
                 session.check_pair()?;
+                if matches!(
+                    request["action"].as_str(),
+                    Some("configure" | "register" | "reveal")
+                ) {
+                    self.manager(session)?;
+                }
                 if read {
                     session.store.fiscal(dir, request)
                 } else {

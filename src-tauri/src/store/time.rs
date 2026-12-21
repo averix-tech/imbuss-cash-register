@@ -43,9 +43,13 @@ pub struct Entry {
 }
 
 fn entries(db: &Connection, id: &str) -> Result<Vec<Entry>, String> {
-    let mut stmt=db.prepare("SELECT t.id,t.employee_name,t.kind,t.at,t.note,t.replaces_id,t.recorded_by_id,t.recorded_at
+    let mut stmt = db
+        .prepare(
+            "SELECT t.id,t.employee_name,t.kind,t.at,t.note,t.replaces_id,t.recorded_by_id,t.recorded_at
       FROM time_entries t WHERE t.employee_id=? AND NOT EXISTS(SELECT 1 FROM time_entries newer WHERE newer.replaces_id=t.id)
-      ORDER BY t.at,t.id").map_err(|_|ERROR)?;
+      ORDER BY t.at,t.id",
+        )
+        .map_err(|_| ERROR)?;
     let rows = stmt
         .query_map([id], |r| {
             let kind = match r.get::<_, String>(2)?.as_str() {
@@ -80,8 +84,15 @@ fn kind_text(kind: Kind) -> &'static str {
 }
 
 fn replay(db: &Connection, req: &Request) -> Result<Option<()>, String> {
-    let found:Option<bool>=db.query_row("SELECT employee_id=?2 AND recorded_by_id=?3 AND kind=?4 AND note=?5 AND replaces_id IS ?6 AND (?7 IS NULL OR at=?7)
-        FROM time_entries WHERE request_id=?1",params![req.request_id,req.employee_id,req.recorded_by_id,kind_text(req.kind),req.note,req.replaces_id,req.at],|r|r.get(0)).optional().map_err(|_|ERROR)?;
+    let found: Option<bool> = db
+        .query_row(
+            "SELECT employee_id=?2 AND recorded_by_id=?3 AND kind=?4 AND note=?5 AND replaces_id IS ?6 AND (?7 IS NULL OR at=?7)
+        FROM time_entries WHERE request_id=?1",
+            params![req.request_id, req.employee_id, req.recorded_by_id, kind_text(req.kind), req.note, req.replaces_id, req.at],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(|_| ERROR)?;
     match found {
         None => Ok(None),
         Some(true) => Ok(Some(())),
@@ -102,30 +113,42 @@ impl Store {
 
     pub fn record_time(&self, req: &Request) -> Result<(), String> {
         validate_request_id(&req.request_id)?;
-        self.write_once(|db|replay(db,req),|db|{
-            ensure_request_unused(db,&req.request_id)?;
-            let now:String=db.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')",[],|r|r.get(0)).map_err(|_|ERROR)?;
-            let (at,name)=if let Some(replaces)=req.replaces_id{
-                validate_visible_text(&req.note,500,"Begründung")?;
-                let at=req.at.as_deref().ok_or("Bitte die korrigierte Zeit eingeben.")?;
-                if normalize_instant(at)?!=at || at>now.as_str(){return Err("Ungültige Korrekturzeit.".into());}
-                let name:String=db.query_row("SELECT employee_name FROM time_entries WHERE id=? AND employee_id=? AND NOT EXISTS(SELECT 1 FROM time_entries WHERE replaces_id=?)",params![replaces,req.employee_id,replaces],|r|r.get(0)).map_err(|_|"Bitte Zeitbuchungen neu laden.")?;
-                (at.to_owned(),name)
-            }else{
-                if req.at.is_some() || !req.note.is_empty() || req.employee_id!=req.recorded_by_id {return Err(ERROR.into());}
-                (now.clone(),super::staff::snapshot(db,Some(&req.employee_id))?.ok_or(ERROR)?)
-            };
-            db.execute("INSERT INTO time_entries(request_id,employee_id,employee_name,kind,at,recorded_at,recorded_by_id,note,replaces_id) VALUES(?,?,?,?,?,?,?,?,?)",
-                params![req.request_id,req.employee_id,name,kind_text(req.kind),at,now,req.recorded_by_id,req.note,req.replaces_id]).map_err(|_|ERROR)?;
-            let mut last=Kind::Out;
-            for entry in entries(db,&req.employee_id)?{
-                use Kind::*;
-                if !matches!((last,entry.kind),(Out,In)|(In|BreakEnd,BreakStart|Out)|(BreakStart,BreakEnd)){
-                    return Err("Diese Reihenfolge ist nicht möglich. Bitte Kommen, Pause, Pause Ende und Gehen prüfen.".into())
+        self.write_once(
+            |db| replay(db, req),
+            |db| {
+                ensure_request_unused(db, &req.request_id)?;
+                let now: String = db.query_row("SELECT strftime('%Y-%m-%dT%H:%M:%fZ','now')", [], |r| r.get(0)).map_err(|_| ERROR)?;
+                let (at, name) = if let Some(replaces) = req.replaces_id {
+                    validate_visible_text(&req.note, 500, "Begründung")?;
+                    let at = req.at.as_deref().ok_or("Bitte die korrigierte Zeit eingeben.")?;
+                    if normalize_instant(at)? != at || at > now.as_str() {
+                        return Err("Ungültige Korrekturzeit.".into());
+                    }
+                    let name: String = db
+                        .query_row("SELECT employee_name FROM time_entries WHERE id=? AND employee_id=? AND NOT EXISTS(SELECT 1 FROM time_entries WHERE replaces_id=?)", params![replaces, req.employee_id, replaces], |r| r.get(0))
+                        .map_err(|_| "Bitte Zeitbuchungen neu laden.")?;
+                    (at.to_owned(), name)
+                } else {
+                    if req.at.is_some() || !req.note.is_empty() || req.employee_id != req.recorded_by_id {
+                        return Err(ERROR.into());
+                    }
+                    (now.clone(), super::staff::snapshot(db, Some(&req.employee_id))?.ok_or(ERROR)?)
+                };
+                db.execute(
+                    "INSERT INTO time_entries(request_id,employee_id,employee_name,kind,at,recorded_at,recorded_by_id,note,replaces_id) VALUES(?,?,?,?,?,?,?,?,?)",
+                    params![req.request_id, req.employee_id, name, kind_text(req.kind), at, now, req.recorded_by_id, req.note, req.replaces_id],
+                )
+                .map_err(|_| ERROR)?;
+                let mut last = Kind::Out;
+                for entry in entries(db, &req.employee_id)? {
+                    use Kind::*;
+                    if !matches!((last, entry.kind), (Out, In) | (In | BreakEnd, BreakStart | Out) | (BreakStart, BreakEnd)) {
+                        return Err("Diese Reihenfolge ist nicht möglich. Bitte Kommen, Pause, Pause Ende und Gehen prüfen.".into());
+                    }
+                    last = entry.kind;
                 }
-                last=entry.kind;
-            }
-            Ok(())
-        })
+                Ok(())
+            },
+        )
     }
 }

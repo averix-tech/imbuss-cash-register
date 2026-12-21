@@ -164,8 +164,8 @@ pub struct BundleItem {
 }
 
 fn load_bundles(conn: &Connection) -> Result<Vec<Bundle>, String> {
-    let mut bundles=conn.prepare("SELECT id,name,category_id,button_label,button_color,button_art,visible,archived,price_cents FROM catalog_bundles ORDER BY position").map_err(db_error)?;
-    let mut items=conn.prepare("SELECT product_id,name,price_cents,vat_permille FROM catalog_bundle_items WHERE bundle_id=? ORDER BY position").map_err(db_error)?;
+    let mut bundles = conn.prepare("SELECT id,name,category_id,button_label,button_color,button_art,visible,archived,price_cents FROM catalog_bundles ORDER BY position").map_err(db_error)?;
+    let mut items = conn.prepare("SELECT product_id,name,price_cents,vat_permille FROM catalog_bundle_items WHERE bundle_id=? ORDER BY position").map_err(db_error)?;
     let rows = bundles
         .query_map([], |r| {
             let id: String = r.get(0)?;

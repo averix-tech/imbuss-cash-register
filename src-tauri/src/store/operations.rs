@@ -2253,14 +2253,15 @@ impl Store {
             return Err("Bitte eine Zahlungsart wählen.".into());
         }
         let payload = serde_json::to_string(settings).map_err(|e| e.to_string())?;
-        self.write_once(|tx| replay_settings(tx,id,&payload),|tx|{
-            ensure_request_unused(tx,id)?;
-            tx.execute("INSERT INTO settings_requests(request_id,payload) VALUES (?,?)",params![id,payload])
-                .map_err(sql("Buchungs-ID konnte nicht gespeichert werden"))?;
-            tx.execute("INSERT INTO settings(key,value) VALUES ('register',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[&payload])
-                .map_err(sql("Einstellungen konnten nicht gespeichert werden"))?;
-            Ok(())
-        })
+        self.write_once(
+            |tx| replay_settings(tx, id, &payload),
+            |tx| {
+                ensure_request_unused(tx, id)?;
+                tx.execute("INSERT INTO settings_requests(request_id,payload) VALUES (?,?)", params![id, payload]).map_err(sql("Buchungs-ID konnte nicht gespeichert werden"))?;
+                tx.execute("INSERT INTO settings(key,value) VALUES ('register',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [&payload]).map_err(sql("Einstellungen konnten nicht gespeichert werden"))?;
+                Ok(())
+            },
+        )
     }
 }
 
@@ -2332,24 +2333,28 @@ impl Store {
     ) -> Result<bool, String> {
         validate_request_id(id)?;
         self.write_once(
-            |db|drawer_replay(db,id,sale,employee),
-            |db|{
-                ensure_request_unused(db,id)?;
-                let shift=open_shift_id(db)?;
-                let name=super::staff::snapshot(db,employee)?;
-                let reason=if let Some(sale)=sale{
-                    let valid:bool=db.query_row(
-                        "SELECT EXISTS(SELECT 1 FROM journal_entries WHERE sale_id=? AND shift_id IS ? AND kind IN ('sale','reversal') AND cash_cents<>0)",
-                        params![sale,shift],|r|r.get(0)
-                    ).map_err(sql("Barbuchung konnte nicht geprüft werden"))?;
-                    if !valid{return Err("Keine passende Barbuchung.".into());}
+            |db| drawer_replay(db, id, sale, employee),
+            |db| {
+                ensure_request_unused(db, id)?;
+                let shift = open_shift_id(db)?;
+                let name = super::staff::snapshot(db, employee)?;
+                let reason = if let Some(sale) = sale {
+                    let valid: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM journal_entries WHERE sale_id=? AND shift_id IS ? AND kind IN ('sale','reversal') AND cash_cents<>0)", params![sale, shift], |r| r.get(0)).map_err(sql("Barbuchung konnte nicht geprüft werden"))?;
+                    if !valid {
+                        return Err("Keine passende Barbuchung.".into());
+                    }
                     "sale"
-                }else{"manual"};
+                } else {
+                    "manual"
+                };
                 db.execute(
-                    &format!("INSERT INTO drawer_openings(request_id,created_at,shift_id,sale_id,employee_id,employee_name,reason)
-                        VALUES (?,{NOW},?,?,?,?,?)"),
-                    params![id,shift,sale,employee,name,reason]
-                ).map_err(sql("Ladenöffnung konnte nicht vorgemerkt werden"))?;
+                    &format!(
+                        "INSERT INTO drawer_openings(request_id,created_at,shift_id,sale_id,employee_id,employee_name,reason)
+                        VALUES (?,{NOW},?,?,?,?,?)"
+                    ),
+                    params![id, shift, sale, employee, name, reason],
+                )
+                .map_err(sql("Ladenöffnung konnte nicht vorgemerkt werden"))?;
                 Ok(true)
             },
         )
@@ -2414,10 +2419,14 @@ fn item_totals(
     id: &str,
     name: &str,
 ) -> Result<Vec<ItemTotal>, String> {
-    let mut stmt=conn.prepare(&format!("SELECT l.{id},l.{name},
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT l.{id},l.{name},
         SUM(CASE WHEN s.is_reversal THEN -l.quantity ELSE l.quantity END),SUM(l.discounted_gross_cents)
         FROM sale_lines l JOIN sales s ON l.sale_id=s.id WHERE {REPORT_FILTER}
-        GROUP BY l.{id},l.{name} ORDER BY l.{name}")).map_err(sql("Gruppenprüfung fehlgeschlagen"))?;
+        GROUP BY l.{id},l.{name} ORDER BY l.{name}"
+        ))
+        .map_err(sql("Gruppenprüfung fehlgeschlagen"))?;
     let rows = stmt
         .query_map(params![from, to, employee], |r| {
             Ok(ItemTotal {
@@ -2506,15 +2515,13 @@ fn write_counts(
 ) -> Result<(), String> {
     check_counts(items, expected)?;
     for (value, qty) in items {
-        db.execute("INSERT INTO shift_cash_counts(shift_id,phase,denomination_cents,quantity) VALUES(?,?,?,?)",params![id,phase,value,qty])
-            .map_err(sql("Münzliste konnte nicht gespeichert werden"))?;
+        db.execute("INSERT INTO shift_cash_counts(shift_id,phase,denomination_cents,quantity) VALUES(?,?,?,?)", params![id, phase, value, qty]).map_err(sql("Münzliste konnte nicht gespeichert werden"))?;
     }
     Ok(())
 }
 
 fn counts(db: &Connection, id: i64, phase: &str) -> Result<BTreeMap<i64, i64>, String> {
-    let mut stmt=db.prepare("SELECT denomination_cents, quantity FROM shift_cash_counts WHERE shift_id=? AND phase=?")
-        .map_err(sql("Münzliste fehlt"))?;
+    let mut stmt = db.prepare("SELECT denomination_cents, quantity FROM shift_cash_counts WHERE shift_id=? AND phase=?").map_err(sql("Münzliste fehlt"))?;
     let rows = stmt
         .query_map(params![id, phase], |r| Ok((r.get(0)?, r.get(1)?)))
         .map_err(sql("Münzliste fehlt"))?;
@@ -2530,15 +2537,19 @@ fn offer_totals(
     bundles: bool,
 ) -> Result<Vec<ItemTotal>, String> {
     let query = if bundles {
-        format!("SELECT bundle_id,bundle_name,SUM(qty),SUM(gross) FROM (
+        format!(
+            "SELECT bundle_id,bundle_name,SUM(qty),SUM(gross) FROM (
             SELECT l.bundle_id,l.bundle_name,MAX(CASE WHEN s.is_reversal THEN -l.quantity ELSE l.quantity END) qty,
             SUM(l.discounted_gross_cents) gross FROM sale_lines l JOIN sales s ON l.sale_id=s.id
             WHERE {REPORT_FILTER} AND l.bundle_instance IS NOT NULL GROUP BY s.id,l.bundle_instance)
-            GROUP BY bundle_id,bundle_name ORDER BY bundle_name")
+            GROUP BY bundle_id,bundle_name ORDER BY bundle_name"
+        )
     } else {
-        format!("SELECT l.product_id,l.name,SUM(CASE WHEN s.is_reversal THEN -l.quantity ELSE l.quantity END),
+        format!(
+            "SELECT l.product_id,l.name,SUM(CASE WHEN s.is_reversal THEN -l.quantity ELSE l.quantity END),
             SUM(l.discounted_gross_cents) FROM sale_lines l JOIN sales s ON s.id=l.sale_id WHERE {REPORT_FILTER}
-            AND l.open_price=1 GROUP BY l.product_id,l.name ORDER BY l.name")
+            AND l.open_price=1 GROUP BY l.product_id,l.name ORDER BY l.name"
+        )
     };
     let mut stmt = conn.prepare(&query).map_err(sql("Sonderartikel fehlen"))?;
     let rows = stmt
@@ -2650,7 +2661,7 @@ fn shift_holdings(db: &Connection, shift: i64, closed: bool) -> Result<Holdings,
         .map_err(sql("Währungen fehlen"))?
         .collect::<Result<Holdings, _>>()
         .map_err(sql("Währungen fehlen"))?;
-    let mut stmt=db.prepare("SELECT currency,expected_units,counted_units FROM shift_foreign_counts WHERE shift_id=?").map_err(sql("Fremdwährung fehlt"))?;
+    let mut stmt = db.prepare("SELECT currency,expected_units,counted_units FROM shift_foreign_counts WHERE shift_id=?").map_err(sql("Fremdwährung fehlt"))?;
     let rows = stmt
         .query_map([shift], |r| {
             Ok((
@@ -2688,8 +2699,7 @@ fn save_holdings(
     for (code, v) in expected {
         let counted = req.foreign_counts.get(code).ok_or(INVALID_CURRENCY)?;
         check_amount(*counted, "Gezählter Fremdbetrag", true)?;
-        db.execute("INSERT INTO shift_foreign_counts(shift_id,currency,expected_units,counted_units) VALUES(?,?,?,?)",params![req.shift_id,code,v.units,counted])
-            .map_err(sql("Fremdwährung konnte nicht gespeichert werden"))?;
+        db.execute("INSERT INTO shift_foreign_counts(shift_id,currency,expected_units,counted_units) VALUES(?,?,?,?)", params![req.shift_id, code, v.units, counted]).map_err(sql("Fremdwährung konnte nicht gespeichert werden"))?;
     }
     Ok(())
 }
