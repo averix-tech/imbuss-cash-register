@@ -249,6 +249,16 @@ fn search_sales(
 }
 
 #[tauri::command(async)]
+fn save_card_pin(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    pin: String,
+) -> Result<store::CardPinStatus, String> {
+    let pin = zeroize::Zeroizing::new(pin);
+    register.save_card_pin(&data_dir(&app)?, pin)
+}
+
+#[tauri::command(async)]
 fn fiscal(
     app: tauri::AppHandle,
     register: State<'_, Register>,
@@ -416,7 +426,10 @@ fn main() {
                     }
                     if matches!(
                         title.as_str(),
-                        "RKSV-VORSCHAU" | "SICHERUNG-VORSCHAU" | "BERICHT-VORSCHAU"
+                        "PIN-VORSCHAU"
+                            | "RKSV-VORSCHAU"
+                            | "SICHERUNG-VORSCHAU"
+                            | "BERICHT-VORSCHAU"
                     ) && std::env::var_os("RKSV_SCREENSHOT").is_some()
                     {
                         let file = std::env::temp_dir().join(format!(
@@ -476,6 +489,7 @@ fn main() {
             get_receipt,
             search_sales,
             fiscal,
+            save_card_pin,
             business,
             save_business,
             daily_report,

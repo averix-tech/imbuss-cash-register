@@ -28,10 +28,13 @@ debug = 0
 [target.'cfg(target_os = "linux")'.dependencies]
 gtk = "0.19"
 libc = "0.2"
+# Karten-PIN im Secret Service (GNOME-Schlüsselbund, KWallet, KeePassXC).
+dbus-secret-service = { version = "4.2", features = ["crypto-rust"] }
 
-# Bondrucker und Kassenlade über die Windows-Druckwarteschlange (src/devices).
+# Bondrucker und Kassenlade über die Windows-Druckwarteschlange (src/devices),
+# Karten-PIN in der Windows-Anmeldeinformationsverwaltung (DPAPI).
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Printing", "Win32_Security"] }
+windows-sys = { version = "0.61", features = ["Win32_Foundation", "Win32_Graphics_Gdi", "Win32_Graphics_Printing", "Win32_Security", "Win32_Security_Credentials"] }
 
 # Passwortableitung der geschützten Sicherung auch im Debug-Build zügig.
 [profile.dev.package.argon2]

@@ -131,7 +131,25 @@ pub struct RksvCardSigner<T: CardTransport> {
     /// Kartenwechsel ohne neue Einrichtung gilt als falsche Karte.
     known_serial: Option<String>,
     pin_error: Option<SignerError>,
+    /// Seit dem letzten Erfolg abgelehnte Eingaben und aktuelle Restversuche.
+    /// Dieselbe Eingabe wird nie erneut an die Karte gesendet.
+    rejected: Option<RejectedPins>,
     clock: Clock,
+}
+
+struct RejectedPins {
+    serial: String,
+    entries: Vec<Zeroizing<String>>,
+    error: SignerError,
+}
+
+fn same_serial(expected: &str, actual: &str) -> bool {
+    let expected = expected
+        .trim()
+        .trim_start_matches("0x")
+        .trim_start_matches('0');
+    let actual = actual.trim_start_matches('0');
+    expected.eq_ignore_ascii_case(actual)
 }
 
 fn system_now() -> i64 {
@@ -199,6 +217,7 @@ impl<T: CardTransport> RksvCardSigner<T> {
             session: None,
             known_serial: None,
             pin_error: None,
+            rejected: None,
             clock: Box::new(system_now),
         }
     }
@@ -219,6 +238,24 @@ impl<T: CardTransport> RksvCardSigner<T> {
         self.pin_error = None;
         self.known_serial = None;
         self.drop_session();
+    }
+
+    /// Übernimmt eine (zuvor mit [`RksvCardSigner::verify_pin`] geprüfte) PIN
+    /// für folgende Signaturen und hebt die PIN-Sperre der Sitzung auf. Die
+    /// erkannte Karte bleibt erhalten; ein Kartenwechsel bleibt eine falsche Karte.
+    pub fn set_pin(&mut self, pin: Zeroizing<String>) {
+        self.config.pin = Some(pin);
+        self.pin_error = None;
+    }
+
+    /// `true`, wenn eine formal gültige PIN eingerichtet ist (ohne Kartenkontakt).
+    pub fn has_pin(&self) -> bool {
+        self.pin_error.is_none()
+            && self
+                .config
+                .pin
+                .as_ref()
+                .is_some_and(|p| validate_pin(p).is_ok())
     }
 
     pub fn transport(&self) -> &T {
@@ -259,7 +296,7 @@ impl<T: CardTransport> RksvCardSigner<T> {
                 let mut data = std::mem::take(&mut response.data);
                 data.extend_from_slice(&next.data);
                 response = Response { data, sw: next.sw };
-            } else if sw1 == 0x6C && command.len() >= 5 {
+            } else if sw1 == 0x6C && command.len() >= 5 && command[1] != 0x20 {
                 let mut again = command.to_vec();
                 let last = again.len() - 1;
                 again[last] = sw2;
@@ -488,6 +525,100 @@ impl<T: CardTransport> RksvCardSigner<T> {
         }
     }
 
+    /// Prüft eine eingegebene PIN mit genau einem VERIFY auf der Karte, ohne
+    /// zu signieren und ohne die eingerichtete PIN zu ändern. Ist
+    /// `expected_serial_hex` gesetzt, wird die Zertifikatsseriennummer vor dem
+    /// PIN-Versuch verglichen. Es gibt keine automatische Wiederholung: Eine
+    /// abgelehnte Eingabe wird für dieselbe Karte nicht erneut gesendet, eine
+    /// gesperrte PIN gar nicht mehr. Eine andere (korrigierte) Eingabe ist im
+    /// Rahmen der Fehlversuche der Karte möglich.
+    pub fn verify_pin(&mut self, pin: &str, expected_serial_hex: Option<&str>) -> Result<()> {
+        validate_pin(pin)?;
+        if self.session.is_some() && self.transport.check_presence().is_err() {
+            self.drop_session();
+        }
+        let first_card = self.known_serial.is_none();
+        let session = self.ensure_session()?;
+        let profile = session.profile;
+        let serial = session.certificate.serial_hex();
+        if let Some(expected) = expected_serial_hex {
+            if !same_serial(expected, &serial) {
+                // Keine Bindung an eine beim ersten Versuch falsch gesteckte Karte.
+                if first_card {
+                    self.drop_session();
+                    self.known_serial = None;
+                }
+                return Err(SignerError::WrongCard(format!(
+                    "Zertifikat {serial} statt der registrierten Seriennummer {}",
+                    expected.trim()
+                )));
+            }
+        }
+        if self.pin_error == Some(SignerError::PinBlocked) {
+            return Err(SignerError::PinBlocked);
+        }
+        if let Some(r) = &self.rejected {
+            if r.serial == serial
+                && (r.error == SignerError::PinBlocked
+                    || r.entries.iter().any(|entry| **entry == pin))
+            {
+                return Err(r.error.clone());
+            }
+        }
+        if let Some(err) = &self.pin_error {
+            if self.config.pin.as_deref().is_some_and(|p| p == pin) {
+                return Err(err.clone());
+            }
+        }
+        if let Some(s) = self.session.as_mut() {
+            s.signing_selected = false;
+        }
+        self.select_fid(MASTER_FILE)
+            .and_then(|_| self.select_fid(profile.df_sig()))
+            .and_then(|_| self.verify_selected(profile, pin, serial))
+            .inspect_err(|e| {
+                if matches!(e, SignerError::Unavailable(_)) {
+                    self.drop_session();
+                }
+            })
+    }
+
+    /// Gemeinsame Auswertung von VERIFY für Einrichtung und Signatur.
+    fn verify_selected(&mut self, profile: CardProfile, pin: &str, serial: String) -> Result<()> {
+        let block = profile.pin_block(pin)?;
+        let verify = Zeroizing::new(case3(0x20, 0x00, profile.pin_reference(), block.as_ref()));
+        let error = match self.exchange(&verify)?.sw {
+            0x9000 => {
+                self.rejected = None;
+                return Ok(());
+            }
+            0x63C0 | 0x6983 => SignerError::PinBlocked,
+            sw if sw & 0xFFF0 == 0x63C0 => SignerError::WrongPin {
+                retries_left: Some((sw & 0x0F) as u8),
+            },
+            sw => return Err(card_status(sw)),
+        };
+        if self.pin_error.is_some()
+            || error == SignerError::PinBlocked
+            || self.config.pin.as_deref().is_some_and(|p| p == pin)
+        {
+            self.pin_error = Some(error.clone());
+        }
+        let mut entries = self
+            .rejected
+            .take()
+            .filter(|r| r.serial == serial)
+            .map(|r| r.entries)
+            .unwrap_or_default();
+        entries.push(Zeroizing::new(pin.to_owned()));
+        self.rejected = Some(RejectedPins {
+            serial,
+            entries,
+            error: error.clone(),
+        });
+        Err(error)
+    }
+
     /// Signiert die JWS-Signatureingabe mit ES256 auf der Karte und liefert
     /// R ‖ S (64 Byte). SHA-256 wird genau einmal hier gebildet; die Karte
     /// signiert den übergebenen Hashwert ohne erneutes Hashen. Die Signatur wird
@@ -559,24 +690,7 @@ impl<T: CardTransport> RksvCardSigner<T> {
             }
         }
 
-        let block = profile.pin_block(pin)?;
-        let verify = Zeroizing::new(case3(0x20, 0x00, profile.pin_reference(), block.as_ref()));
-        let r = self.exchange(&verify)?;
-        match r.sw {
-            0x9000 => {}
-            sw if sw & 0xFFF0 == 0x63C0 => {
-                let err = SignerError::WrongPin {
-                    retries_left: Some((sw & 0x0F) as u8),
-                };
-                self.pin_error = Some(err.clone());
-                return Err(err);
-            }
-            0x6983 => {
-                self.pin_error = Some(SignerError::PinBlocked);
-                return Err(SignerError::PinBlocked);
-            }
-            sw => return Err(card_status(sw)),
-        }
+        self.verify_selected(profile, pin, certificate.serial_hex())?;
 
         let r = if profile.uses_put_hash() {
             let put = self.exchange(&case3(0x2A, 0x90, 0x81, digest))?;

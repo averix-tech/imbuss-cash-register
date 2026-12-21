@@ -1104,7 +1104,7 @@ it('markiert nur den Küchenbon aus dem Verlauf als Nachdruck, nicht den ersten 
 function fiscalStorage() {
   const status: FiscalStatus = {
     mode: 'production', business: { name: 'Stand', address: 'Wien', taxNumber: '12-345/6789' }, registerId: 'IMBISS-01',
-    signerOptions: [], signer: null, aesChecksum: 'x', startReceipt: null,
+    signerOptions: [], signer: null, cardPin: { configured: false, sessionOnly: false }, aesChecksum: 'x', startReceipt: null,
     registration: null, startVerification: null, outage: null, due: { monthly: null, annual: null },
     annualVerificationPending: null, lastReceipt: null, lastDepExportAt: null,
   }

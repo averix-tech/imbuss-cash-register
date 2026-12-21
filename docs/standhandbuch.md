@@ -475,7 +475,10 @@ Vorher Probelauf im Demomodus abschließen und die Demoschicht schließen.
 Unter **Schicht → RKSV** führt die Kasse durch:
 
 1. **Betriebsdaten & Kassen-ID**: Anschrift, Steuernummer oder UID, je Unternehmen eindeutige Kassen-ID.
-2. **Signaturgerät & Zertifikat**: A-Trust-Signaturkarte im Leser prüfen.
+2. **Signaturgerät & Zertifikat** – A-Trust a.sign RK CHIP einstecken.
+   Die **Karten-PIN** mit 4 oder 6 Ziffern eingeben, **PIN speichern und prüfen**
+   antippen und die Bestätigung abwarten. Die Kasse leert das Feld und
+   übernimmt die bestätigte PIN sofort. Danach **Signaturgerät prüfen** wählen.
 3. **AES-Schlüssel & Prüfwert**: Schlüssel erzeugen und sicher verwahren.
 4. **Startbeleg**: erstellen, drucken, aufbewahren. Danach ist der Verkauf bis Schritt 6 gesperrt.
 5. **FinanzOnline-Registrierung**: binnen einer Woche Signaturerstellungseinheit und
@@ -488,6 +491,22 @@ Erst bei „RKSV aktiv“ und erledigten Abnahmen aus Abschnitt 1 eine neue
 Schicht eröffnen und echt verkaufen. Am Monatsende den **Monatsbeleg**, im
 Dezember den **Jahresbeleg** erstellen. Den Jahresbeleg drucken, mit der
 BMF-Belegcheck-App prüfen und das Ergebnis eintragen.
+
+#### Karten-PIN im Alltag
+
+- Bei fehlendem Leser zuerst Anschluss und Treiber prüfen. Bei fehlender Karte
+  die registrierte Karte einstecken. **Status neu laden** kostet keinen PIN-Versuch.
+- Bei falscher PIN die verbleibenden Versuche beachten. Nicht raten. Die richtige
+  PIN bei der Leitung klären. Bei gesperrter Karte mit A-Trust die Entsperrung
+  klären und danach die Kasse neu starten.
+- Die Windows-Anmeldeinformationsverwaltung bzw. der Linux Secret Service
+  verwahrt die PIN für das Kassenkonto. Bei **nur für diese Sitzung** vor
+  dem ersten Verkauf nach jedem Neustart unter **Schicht → RKSV** erneut
+  eingeben. Auf einer Ersatzkasse ebenfalls einrichten. Sicherungen enthalten
+  keine Karten-PIN.
+- Für die Technik sind zwei Umgebungsvariablen optional. `RKSV_READER` wählt
+  den Leser, `RKSV_CARD_PIN` dient nur als Ersatz, wenn keine gespeicherte PIN
+  verfügbar ist.
 
 ### 17.2 Sonderbelege
 

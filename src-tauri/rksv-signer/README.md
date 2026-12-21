@@ -46,7 +46,7 @@ immer erkennbar.
 | `WrongCard` | unbekannte ATR, Signaturanwendung fehlt, Aussteller nicht zugeordnet, andere Seriennummer als registriert, Kartentausch | Kein Signieren; Hinweis „falsche Karte“ |
 | `Unavailable(NoReader/NoCard/ConnectionLost/Service/CardStatus)` | Einheit nicht erreichbar | Beleg mit „Sicherheitseinrichtung ausgefallen“ (`rksv_core::SignatureOutcome::DeviceFailure`), Ausfall anzeigen |
 | `InvalidSignature` | Karte lieferte Signatur, die nicht zum Zertifikat passt | wie Ausfall behandeln und melden – nie die Signatur verwenden |
-| `WrongPin { retries_left }` / `PinBlocked` | PIN abgelehnt bzw. gesperrt | Weitere Versuche sind bis `set_config` gesperrt, damit Wiederholungen die Karte nicht blockieren |
+| `WrongPin { retries_left }` / `PinBlocked` | PIN abgelehnt bzw. gesperrt | Keine automatische Wiederholung. Eine korrigierte Eingabe ist nur bei verbleibenden Versuchen möglich |
 | `CertificateNotValid` | Zertifikat abgelaufen/noch nicht gültig | neue Karte, neue Registrierung |
 | `InvalidInput` | keine JWS-Signatureingabe | Programmierfehler |
 
@@ -77,13 +77,15 @@ Ohne Feature `pcsc` baut die Bibliothek ohne PC/SC-Abhängigkeit (Simulator und 
    `pcsc_scan` (Paket `pcsc-tools`) zeigt Leser und ATR.
 3. **Gerätetest** am echten Gerät ausführen (siehe unten). Er zeigt ZDA-ID `AT1` und die
    Seriennummer hex.
-4. **FinanzOnline**: Signaturerstellungseinheit mit Vertrauensdiensteanbieter A-Trust und der
-   **hexadezimalen** Zertifikatsseriennummer registrieren, dann die Kasse (Kassen-ID,
-   AES-Schlüssel samt Prüfwert aus `rksv-core`).
-5. In der Kasse `SignerConfig { pin, expected_serial_hex: Some(<Seriennummer>), issuers:
-   vec![IssuerMapping::a_trust()] }` dauerhaft speichern (PIN geschützt, nie protokollieren).
-   Ab jetzt wird jede andere Karte als `WrongCard` abgewiesen.
-6. Startbeleg erstellen und mit der BMF-Belegcheck-App prüfen.
+4. **Schicht → RKSV → Schritt 2** öffnen, **Karten-PIN** (4 oder 6 Ziffern)
+   eingeben und **PIN speichern und prüfen** wählen. Nach erfolgreicher Prüfung
+   übernimmt die Kasse die PIN sofort. Windows-Anmeldeinformationsverwaltung bzw.
+   Linux Secret Service haben Vorrang vor der optionalen Variable `RKSV_CARD_PIN`.
+   Bei **nur für diese Sitzung** nach jedem Neustart erneut eingeben. Optional
+   wählt `RKSV_READER` den Leser.
+5. **Signaturgerät prüfen** wählen, AES-Schlüssel erzeugen und Startbeleg erstellen.
+6. Mit der [RKSV-Inbetriebnahme](../../README.md#rksv-inbetriebnahme) fortfahren
+   und die Registrierung und Startbelegprüfung dokumentieren.
 
 Einbindung (Projektleitung): `RksvCardSigner<PcscTransport>` in einem `Mutex` halten,
 `SigningDevice` von `rksv-core` aus `device_info()` (ZDA-ID, Seriennummer hex, Schlüssel)
@@ -93,11 +95,17 @@ bilden, `sign_es256(prepared.signing_input().as_bytes())` aufrufen und bei `Err`
 
 ## Reproduzierbarer Test am echten Gerät
 
+Das separate Testprogramm liest die PIN aus der Prozessumgebung. Es greift
+nicht auf den PIN-Speicher der Kasse zu.
+
 ```bash
 cd src-tauri/rksv-signer
 # Linux einmalig: sudo apt install pcscd libccid libpcsclite-dev pkgconf pcsc-tools
-RKSV_CARD_PIN=<PIN> cargo run --features pcsc --example hardware_check -- \
-    --count 5 --expect-serial <hex-Seriennummer> --reconnect-test
+read -r -p "Seriennummer (hex): " serial
+read -r -s -p "Karten-PIN: " pin
+RKSV_CARD_PIN="$pin" cargo run --features pcsc --example hardware_check -- \
+    --count 5 --expect-serial "$serial" --reconnect-test
+unset pin
 ```
 
 Erwartete Ausgabe: Leserliste, Status `Ready`, Karte/ZDA `AT1`/Seriennummer, fünf gültige

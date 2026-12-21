@@ -101,7 +101,7 @@ fn documented_apdu_sequences_and_single_hashing() {
         vec![
             "00A4000C023F00".to_string(),
             "00A4000C02DF01".into(),
-            "002000810826123456FFFFFFFF".into(),
+            "0020008108".into(),
             format!("002A9E9A20{hash_hex}40"),
         ]
     );
@@ -117,7 +117,7 @@ fn documented_apdu_sequences_and_single_hashing() {
             "00A4000C023F00".to_string(),
             "00A4000C02DF70".into(),
             "002241B606840188800144".into(),
-            "00200081083132333435360000".into(),
+            "0020008108".into(),
             format!("002A908120{hash_hex}"),
             "002A9E9A00".into(),
         ]
@@ -128,7 +128,7 @@ fn documented_apdu_sequences_and_single_hashing() {
     handle.clear_log();
     signer.sign_es256(INPUT).unwrap();
     let verify_apdu = hex(&handle.apdu_log()[2]);
-    assert_eq!(verify_apdu, "0020008A0826123456FFFFFFFF");
+    assert_eq!(verify_apdu, "0020008A08");
 
     // Folgesignaturen ohne erneute Auswahl (schnellerer Ablauf laut Handbuch).
     handle.clear_log();
@@ -145,19 +145,13 @@ fn four_digit_pin_blocks() {
     options.pin = "1234".into();
     let (mut signer, handle) = setup_with(&options, config(Some("1234")));
     signer.sign_es256(INPUT).unwrap();
-    assert!(handle
-        .apdu_log()
-        .iter()
-        .any(|a| hex(a) == "0020008108241234FFFFFFFFFF"));
+    assert!(handle.apdu_log().iter().any(|a| hex(a) == "0020008108"));
 
     let mut options = SimulatorOptions::new(CardProfile::Acos);
     options.pin = "1234".into();
     let (mut signer, handle) = setup_with(&options, config(Some("1234")));
     signer.sign_es256(INPUT).unwrap();
-    assert!(handle
-        .apdu_log()
-        .iter()
-        .any(|a| hex(a) == "00200081083132333400000000"));
+    assert!(handle.apdu_log().iter().any(|a| hex(a) == "0020008108"));
 }
 
 #[test]
@@ -494,4 +488,241 @@ fn end_to_end_with_rksv_core() {
     );
     assert_eq!(state.turnover_cents, 1780);
     assert_eq!(handle.signature_count(), 3);
+}
+
+/// Anzahl der gesendeten VERIFY-Kommandos (INS 0x20).
+fn verify_count(handle: &SimulatorHandle) -> usize {
+    handle
+        .apdu_log()
+        .iter()
+        .filter(|a| a.get(1) == Some(&0x20))
+        .count()
+}
+
+#[test]
+fn pin_check_verifies_once_without_signing_for_all_card_generations() {
+    for profile in PROFILES {
+        let (mut signer, handle) = setup_with(&SimulatorOptions::new(profile), config(None));
+        assert!(!signer.has_pin());
+        signer.verify_pin(SIMULATOR_DEFAULT_PIN, None).unwrap();
+        assert_eq!(verify_count(&handle), 1, "{profile:?}");
+        assert_eq!(handle.signature_count(), 0, "{profile:?}");
+        // Geprüft, aber erst durch set_pin eingerichtet.
+        assert!(matches!(
+            signer.sign_es256(INPUT).unwrap_err(),
+            SignerError::NotConfigured(_)
+        ));
+        signer.set_pin(Zeroizing::new(SIMULATOR_DEFAULT_PIN.into()));
+        assert!(signer.has_pin());
+        verify(&handle, &signer.sign_es256(INPUT).unwrap());
+        assert_eq!(handle.signature_count(), 1, "{profile:?}");
+    }
+}
+
+#[test]
+fn pin_check_rejects_invalid_formats_without_card_contact() {
+    let (mut signer, handle) = setup(CardProfile::AcosId);
+    for pin in [
+        "",
+        "123",
+        "12345",
+        "1234567",
+        "12a4",
+        "12 34",
+        "١٢٣٤",
+        "１２３４",
+    ] {
+        assert!(matches!(
+            signer.verify_pin(pin, None).unwrap_err(),
+            SignerError::NotConfigured(_)
+        ));
+    }
+    assert!(handle.apdu_log().is_empty());
+    let mut four = SimulatorOptions::new(CardProfile::Acos);
+    four.pin = "0815".into();
+    let (mut signer, handle) = setup_with(&four, config(None));
+    signer.verify_pin("0815", None).unwrap();
+    assert_eq!(handle.pin_retries_left(), Some(3));
+}
+
+#[test]
+fn wrong_pin_is_not_repeated_but_a_correction_is_possible() {
+    let (mut signer, handle) = setup(CardProfile::CardOs53);
+    let wrong = SignerError::WrongPin {
+        retries_left: Some(2),
+    };
+    assert_eq!(signer.verify_pin("111111", None).unwrap_err(), wrong);
+    // Identische Fehleingabe, Status und Wiederverbindung senden kein VERIFY.
+    assert_eq!(signer.verify_pin("111111", None).unwrap_err(), wrong);
+    signer.status();
+    signer.reconnect().unwrap();
+    assert_eq!(signer.verify_pin("111111", None).unwrap_err(), wrong);
+    assert_eq!(verify_count(&handle), 1);
+    assert_eq!(handle.pin_retries_left(), Some(2));
+    // Die bisher eingerichtete gültige PIN signiert weiter.
+    assert_eq!(signer.status().state, DeviceState::Ready);
+    verify(&handle, &signer.sign_es256(INPUT).unwrap());
+    assert_eq!(handle.pin_retries_left(), Some(3));
+    // Bewusst korrigierte Eingabe wird geprüft.
+    assert_eq!(
+        signer.verify_pin("222222", None).unwrap_err(),
+        SignerError::WrongPin {
+            retries_left: Some(2)
+        }
+    );
+    signer.verify_pin(SIMULATOR_DEFAULT_PIN, None).unwrap();
+    assert_eq!(handle.pin_retries_left(), Some(3));
+    assert_eq!(verify_count(&handle), 4);
+}
+
+#[test]
+fn blocked_pin_is_never_sent_again() {
+    let mut options = SimulatorOptions::new(CardProfile::Acos);
+    options.pin_retries = 2;
+    let (mut signer, handle) = setup_with(&options, config(None));
+    assert_eq!(
+        signer.verify_pin("000000", None).unwrap_err(),
+        SignerError::WrongPin {
+            retries_left: Some(1)
+        }
+    );
+    assert_eq!(
+        signer.verify_pin("999999", None).unwrap_err(),
+        SignerError::PinBlocked
+    );
+    let sent = verify_count(&handle);
+    assert_eq!(
+        signer.verify_pin(SIMULATOR_DEFAULT_PIN, None).unwrap_err(),
+        SignerError::PinBlocked
+    );
+    signer.set_pin(Zeroizing::new(SIMULATOR_DEFAULT_PIN.into()));
+    assert_eq!(
+        signer.verify_pin(SIMULATOR_DEFAULT_PIN, None).unwrap_err(),
+        SignerError::PinBlocked
+    );
+    assert_eq!(verify_count(&handle), sent);
+    assert_eq!(handle.pin_retries_left(), Some(0));
+}
+
+#[test]
+fn rejected_configured_pin_is_not_resent_by_the_pin_check() {
+    let mut options = SimulatorOptions::new(CardProfile::AcosId);
+    options.pin = "4711".into();
+    let (mut signer, handle) = setup_with(&options, config(Some("1234")));
+    assert!(matches!(
+        signer.sign_es256(INPUT).unwrap_err(),
+        SignerError::WrongPin { .. }
+    ));
+    let sent = verify_count(&handle);
+    assert!(matches!(
+        signer.verify_pin("1234", None).unwrap_err(),
+        SignerError::WrongPin { .. }
+    ));
+    assert_eq!(verify_count(&handle), sent);
+    signer.verify_pin("4711", None).unwrap();
+    signer.set_pin(Zeroizing::new("4711".into()));
+    assert_eq!(signer.status().state, DeviceState::Ready);
+    verify(&handle, &signer.sign_es256(INPUT).unwrap());
+}
+
+#[test]
+fn pin_check_compares_the_registered_serial_before_verify() {
+    let (mut signer, handle) = setup(CardProfile::AcosId);
+    let serial = signer.certificate_serial_hex().unwrap();
+    signer
+        .verify_pin(
+            SIMULATOR_DEFAULT_PIN,
+            Some(&format!("0x00{}", serial.to_lowercase())),
+        )
+        .unwrap();
+    assert!(matches!(
+        signer
+            .verify_pin(SIMULATOR_DEFAULT_PIN, Some("1234ABCD"))
+            .unwrap_err(),
+        SignerError::WrongCard(_)
+    ));
+    assert_eq!(verify_count(&handle), 1);
+
+    let mut other = SimulatorOptions::new(CardProfile::AcosId);
+    other.serial = 0x1234_5678;
+    handle.insert_other_card(&other).unwrap();
+    assert!(matches!(
+        signer
+            .verify_pin(SIMULATOR_DEFAULT_PIN, Some(&serial))
+            .unwrap_err(),
+        SignerError::WrongCard(_)
+    ));
+    assert!(matches!(
+        signer.verify_pin(SIMULATOR_DEFAULT_PIN, None).unwrap_err(),
+        SignerError::WrongCard(_)
+    ));
+    assert_eq!(verify_count(&handle), 1);
+    assert_eq!(handle.pin_retries_left(), Some(3));
+}
+
+#[test]
+fn pin_check_reports_missing_devices_without_retry() {
+    let (mut signer, handle) = setup(CardProfile::CardOs53);
+    handle.remove_card();
+    assert_eq!(
+        signer.verify_pin(SIMULATOR_DEFAULT_PIN, None).unwrap_err(),
+        SignerError::Unavailable(UnavailableReason::NoCard)
+    );
+    handle.set_reader_present(false);
+    assert_eq!(
+        signer.verify_pin(SIMULATOR_DEFAULT_PIN, None).unwrap_err(),
+        SignerError::Unavailable(UnavailableReason::NoReader)
+    );
+    handle.set_reader_present(true);
+    handle.insert_card();
+    signer.verify_pin(SIMULATOR_DEFAULT_PIN, None).unwrap();
+    // Übertragungsfehler vor dem VERIFY: kein automatischer zweiter Versuch.
+    let sent = verify_count(&handle);
+    handle.fail_next_transmits(1);
+    assert!(signer.verify_pin(SIMULATOR_DEFAULT_PIN, None).is_err());
+    assert_eq!(verify_count(&handle), sent);
+}
+
+#[test]
+fn rejected_saved_pin_cannot_be_retried_by_signing() {
+    let (mut signer, handle) = setup_with(
+        &SimulatorOptions::new(CardProfile::Acos),
+        config(Some("4711")),
+    );
+    let error = signer.verify_pin("4711", None).unwrap_err();
+    assert!(!signer.has_pin());
+    assert_eq!(signer.sign_es256(INPUT).unwrap_err(), error);
+    assert_eq!(verify_count(&handle), 1);
+    assert!(handle
+        .apdu_log()
+        .iter()
+        .all(|a| a.get(1) != Some(&0x20) || a.len() == 5));
+    signer.verify_pin(SIMULATOR_DEFAULT_PIN, None).unwrap();
+    signer.set_pin(Zeroizing::new(SIMULATOR_DEFAULT_PIN.into()));
+    signer.sign_es256(INPUT).unwrap();
+}
+
+#[test]
+fn first_wrong_card_and_alternating_rejections_do_not_consume_extra_attempts() {
+    let (mut signer, handle) = setup(CardProfile::AcosId);
+    let mut other = SimulatorOptions::new(CardProfile::AcosId);
+    other.serial = 0x1234abcd;
+    assert!(matches!(
+        signer.verify_pin("0000", Some("1234ABCD")),
+        Err(SignerError::WrongCard(_))
+    ));
+    handle.insert_other_card(&other).unwrap();
+    for (pin, left) in [("1111", 2), ("2222", 1), ("1111", 1)] {
+        assert_eq!(
+            signer.verify_pin(pin, Some("1234ABCD")),
+            Err(SignerError::WrongPin {
+                retries_left: Some(left)
+            })
+        );
+    }
+    assert_eq!(verify_count(&handle), 2);
+    signer
+        .verify_pin(SIMULATOR_DEFAULT_PIN, Some("1234ABCD"))
+        .unwrap();
+    assert_eq!(handle.pin_retries_left(), Some(3));
 }

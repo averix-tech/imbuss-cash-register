@@ -691,6 +691,18 @@ impl Register {
         })
     }
 
+    // Die PIN ändert nur den Kartenkanal, nie Journal oder Sicherungsstand.
+    pub fn save_card_pin(
+        &self,
+        dir: &Path,
+        pin: zeroize::Zeroizing<String>,
+    ) -> Result<crate::store::CardPinStatus, String> {
+        self.with_session(dir, Access::Read, |session| {
+            session.check_pair()?;
+            session.store.save_card_pin(pin)
+        })
+    }
+
     pub fn fiscal(
         &self,
         dir: &Path,

@@ -118,6 +118,14 @@ describe('SetupGuide', () => {
     expect(guide(['business', 'fiscal']).get('.sg-banner--lock').text()).toContain('schaltet keinen Echtbetrieb frei')
   })
 
+  it('erklärt die PIN-Einrichtung und beide optionalen Umgebungsvariablen', async () => {
+    const view = guide([], false)
+    await view.get('[data-step=fiscal]').trigger('click')
+    expect(view.get('.sg-tasks').text()).toContain('PIN speichern und prüfen')
+    expect(view.get('.sg-pin-info').text()).toContain('RKSV_CARD_PIN')
+    expect(view.get('.sg-pin-info').text()).toContain('RKSV_READER')
+  })
+
   it('kennzeichnet die Demokasse als Übungsbetrieb', async () => {
     const demo = guide([], true)
     expect(demo.get('.sg-banner--demo').text()).toContain('Übungsbelege')

@@ -133,3 +133,12 @@
 .fiscal-badge--closed { background: #e6ecf2; color: #233f5c; }
 details.card summary { cursor: pointer; font-weight: 750; padding: 12px 0; }
 details.card[open] > * + * { margin-top: 12px; overflow-wrap: anywhere; }
+
+/* Karten-PIN: maskiertes Feld mit Prüfknopf in einer Zeile, Status darunter. */
+.card-pin { display: flex; flex-direction: column; gap: 8px; padding: 12px; border: 1px solid #dde4ed; border-radius: 12px; background: #f9fbfd; }
+.card-pin-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px 12px; }
+.card-pin-field { flex: 1 1 180px; min-width: 0; }
+.card-pin-input { min-width: 0; letter-spacing: .3em; font-size: 1.2rem !important; }
+.card-pin-row .save-card-pin { min-height: 54px; display: inline-flex; align-items: center; gap: 6px; }
+.card-pin-status { margin: 0; align-items: flex-start; }
+.card-pin-card .card-pin { border: 0; padding: 0; background: none; }

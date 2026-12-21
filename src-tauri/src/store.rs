@@ -26,6 +26,7 @@ const MIGRATION_0010: &str = include_str!("../migrations/0010_button_art.sql");
 pub const SCHEMA_VERSION: i64 = 10;
 
 mod fiscal;
+pub(crate) use fiscal::CardPinStatus;
 #[cfg(test)]
 pub(crate) use fiscal::{test_card, test_time};
 mod operations;

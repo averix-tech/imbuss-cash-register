@@ -40,6 +40,7 @@ function emptyStatus(): FiscalStatus {
     registerId: null,
     signerOptions: [{ id: 'card', label: 'Signaturkarte im Kartenleser', offline: true }],
     signer: null,
+    cardPin: { configured: false, sessionOnly: false },
     aesChecksum: null,
     startReceipt: null,
     registration: null,
@@ -107,6 +108,11 @@ function createStorage(initial: Partial<FiscalStatus> = {}) {
         : { optionId: 'card', state: 'failed' as const, certificateSerial: null, issuer: null, validUntil: null, checkedAt: new Date().toISOString(), message: 'Keine Karte im Leser.' }
       state = { ...state, signer }
       return signer
+    }),
+    saveCardPin: vi.fn(async () => {
+      await gate('saveCardPin')
+      state = { ...state, cardPin: { configured: true, sessionOnly: false } }
+      return state.cardPin
     }),
     createStartReceipt: vi.fn(async (requestId) => {
       await gate('createStartReceipt')

@@ -58,7 +58,7 @@ pub enum SimFault {
 }
 
 /// Startwerte des Simulators.
-#[derive(Debug, Clone)]
+#[derive(Clone)]
 pub struct SimulatorOptions {
     pub profile: CardProfile,
     pub pin: String,
@@ -337,7 +337,7 @@ impl SimulatorHandle {
         lock(&self.state).fault = fault;
     }
 
-    /// Alle gesendeten Kommando-APDUs (PIN-Blöcke sind darin enthalten – nur in Tests verwenden).
+    /// Gesendete Kommandos. Bei VERIFY wird nur der Kopf aufgezeichnet.
     pub fn apdu_log(&self) -> Vec<Vec<u8>> {
         lock(&self.state).log.clone()
     }
@@ -375,6 +375,14 @@ impl SimulatorHandle {
     }
 }
 
+fn log_entry(command: &[u8]) -> Vec<u8> {
+    if command.get(1) == Some(&0x20) {
+        command[..command.len().min(5)].to_vec()
+    } else {
+        command.to_vec()
+    }
+}
+
 impl CardTransport for SimulatedCard {
     fn connect(&mut self) -> Result<Vec<u8>, TransportError> {
         let mut s = lock(&self.state);
@@ -406,7 +414,7 @@ impl CardTransport for SimulatedCard {
             return Err(TransportError::Communication("nicht verbunden".into()));
         }
         if s.foreign_card {
-            s.log.push(command.to_vec());
+            s.log.push(log_entry(command));
             return Ok(sw(0x6A82));
         }
         if s.card.is_none() {
@@ -426,7 +434,7 @@ impl CardTransport for SimulatedCard {
                 "Übertragungsfehler (simuliert)".into(),
             ));
         }
-        s.log.push(command.to_vec());
+        s.log.push(log_entry(command));
         Ok(process(&mut s, command))
     }
 

@@ -187,3 +187,29 @@ impl Response {
         self.sw == 0x9000
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    // Die Kodierung direkt prüfen, damit das Simulatorprotokoll nie PIN-Daten erfasst.
+    #[test]
+    fn documented_pin_blocks() {
+        for (profile, four, six) in [
+            (CardProfile::Acos, "3132333400000000", "3132333435360000"),
+            (
+                CardProfile::CardOs53,
+                "241234FFFFFFFFFF",
+                "26123456FFFFFFFF",
+            ),
+            (CardProfile::AcosId, "241234FFFFFFFFFF", "26123456FFFFFFFF"),
+        ] {
+            for (pin, expected) in [("1234", four), ("123456", six)] {
+                assert_eq!(
+                    hex_upper(profile.pin_block(pin).unwrap().as_ref()),
+                    expected
+                );
+            }
+        }
+    }
+}

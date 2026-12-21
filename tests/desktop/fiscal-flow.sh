@@ -10,7 +10,7 @@ export RKSV_DESKTOP_TMP="$work"
 cargo test --manifest-path src-tauri/Cargo.toml --locked --features tauri/custom-protocol --no-run
 run_desktop() {
   timeout 180s xvfb-run -a -s "-screen 0 940x640x24 -nolisten tcp" dbus-run-session -- \
-    cargo test --manifest-path src-tauri/Cargo.toml --locked --features tauri/custom-protocol fiscal_desktop -- --ignored --nocapture
+    cargo test --manifest-path src-tauri/Cargo.toml --locked --features tauri/custom-protocol fiscal_desktop -- --ignored --nocapture 2>&1 | tee -a "$work/desktop.log"
   test -f "$work/passed"
 }
 run_desktop
@@ -52,13 +52,24 @@ mv "$work/data" "$work/original"
 rm "$work/passed"
 run_desktop
 python3 - "$work" <<'END'
-import pathlib, sqlite3, sys
+import pathlib, re, sqlite3, sys
 work = pathlib.Path(sys.argv[1])
 original = next((work/'original').glob('*/demo.sqlite3'))
 restored = next((work/'data').glob('*/Bestand/demo.sqlite3'))
 with sqlite3.connect(original) as a, sqlite3.connect(restored) as b:
-    for table in ('fiscal_receipts', 'fiscal_state', 'sales', 'shifts', 'journal_entries', 'payments', 'cash_movements'):
+    for table in ('fiscal_receipts', 'fiscal_state', 'fiscal_events', 'sales', 'shifts', 'journal_entries', 'payments', 'cash_movements'):
         sql = f'SELECT * FROM {table} ORDER BY rowid'
         assert a.execute(sql).fetchall() == b.execute(sql).fetchall(), table
+    for conn in (a, b):
+        # Auch den Inhalt der entschlüsselten, wiederhergestellten Sicherung prüfen.
+        assert not conn.execute("""SELECT 1 FROM fiscal_events, json_tree(fiscal_events.event)
+            WHERE lower(json_tree.key) IN ('pin', 'cardpin', 'card_pin')""").fetchone()
+        assert not conn.execute("SELECT 1 FROM fiscal_state WHERE lower(config) LIKE '%cardpin%'").fetchone()
+# Nur eigenständige Testwerte suchen, keine Teilfolgen zufälliger Zeitstempel.
+markers = re.compile(rb'(?<![0-9])(?:805917|781036)(?![0-9])')
+for path in [work/'desktop.log', work/'schicht.imbuss', *original.parent.rglob('*'), *restored.parent.rglob('*')]:
+    if path.is_file() and (path.suffix in {'.log', '.imbuss', '.csv', '.json'} or '.sqlite3' in path.name):
+        assert not markers.search(path.read_bytes()), 'PIN in ' + path.name
+print('PIN-Prüfung bestanden für Protokoll, SQLite, Fiskaljournal, Sicherung, Wiederherstellung, CSV und DEP.')
 print('Ersatzkasse geprüft: falscher Nachweis abgelehnt, 8 Fiskalbelege und Schicht unverändert.')
 END

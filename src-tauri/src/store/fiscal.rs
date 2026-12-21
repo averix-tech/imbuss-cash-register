@@ -18,6 +18,7 @@ use std::path::Path;
 mod card;
 #[cfg(test)]
 pub(crate) use card::connected as test_card;
+pub(crate) use card::CardPinStatus;
 #[cfg(test)]
 thread_local! { static TIME:std::cell::Cell<Option<Timestamp>>=const{std::cell::Cell::new(None)}; }
 #[cfg(test)]
@@ -157,7 +158,8 @@ impl Config {
             "annualVerification":annual_checks.last(),"annualVerifications":annual_checks,
             "mode":if self.chain.closed{"closed"}else if self.active(){"production"}else{"setup"},
             "business":self.business,"registerId":(!self.id.is_empty()).then_some(&self.id),
-            "signerOptions":[{"id":"atrust","label":"A-Trust a.sign RK CHIP","offline":true,"hint":"PC/SC · PIN über RKSV_CARD_PIN"}],
+            "signerOptions":[{"id":"atrust","label":"A-Trust a.sign RK CHIP","offline":true,"hint":"PC/SC"}],
+            "cardPin":card::pin_status(),
             "signer":self.signer,
             "aesChecksum":if self.aes.is_empty(){None}else{Some(self.identity()?.aes_key().check_value())},
             "startReceipt":get(1)?,"registration":self.registration,"startVerification":self.verification,
@@ -619,7 +621,37 @@ fn check_period(db: &Connection, c: &Config) -> Result<()> {
     Ok(())
 }
 
+// Das Journal übernimmt die vollständige Anfrage. Auch versehentlich über
+// den allgemeinen Befehl gesendete PIN-Felder vor der Verarbeitung ablehnen.
+fn contains_pin(value: &Value) -> bool {
+    match value {
+        Value::Array(values) => values.iter().any(contains_pin),
+        Value::Object(fields) => fields.iter().any(|(key, value)| {
+            matches!(
+                key.replace(['_', '-'], "").to_ascii_lowercase().as_str(),
+                "pin" | "cardpin" | "rksvcardpin"
+            ) || contains_pin(value)
+        }),
+        _ => false,
+    }
+}
+
 impl Store {
+    pub fn save_card_pin(&self, pin: zeroize::Zeroizing<String>) -> Result<CardPinStatus> {
+        let conn = self.conn.lock().map_err(|_| INVALID)?;
+        let config = Config::load(&conn)?;
+        config.require_open()?;
+        if config.id.is_empty() {
+            return Err("Bitte zuerst Betriebsdaten und Kassen-ID speichern.".into());
+        }
+        let serial = if config.chain.is_started() || config.signer["state"] == "ok" {
+            Some(field(&config.signer, "certificateSerial")?)
+        } else {
+            None
+        };
+        card::save_pin(pin, serial)
+    }
+
     pub fn allow_payment(&self) -> Result<()> {
         let conn = self.conn.lock().map_err(|_| INVALID)?;
         let config = Config::load(&conn)?;
@@ -627,6 +659,9 @@ impl Store {
         check_period(&conn, &config)
     }
     pub fn fiscal(&self, dir: &Path, request: Value) -> Result<Value> {
+        if contains_pin(&request) {
+            return Err("Karten-PIN ausschließlich über die PIN-Einrichtung eingeben.".into());
+        }
         let mut conn = self.conn.lock().map_err(|_| INVALID)?;
         let db = conn
             .transaction_with_behavior(TransactionBehavior::Immediate)

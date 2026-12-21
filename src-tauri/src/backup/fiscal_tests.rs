@@ -499,3 +499,57 @@ fn tampered_fiscal_receipt_backup_is_rejected_everywhere() {
     assert!(verify_backup(&fake).is_err());
     drop(reg);
 }
+
+#[test]
+fn card_pin_uses_no_ledger_transaction_or_event() {
+    use zeroize::Zeroizing;
+    let live = Temp::new("card-pin");
+    let dir = &live.0;
+    let reg = Register::default();
+    commission(&reg, dir);
+    let status = || send(&reg, dir, json!({"action":"status"}));
+    let before = status();
+    let identity = reg.backup_identity(dir).unwrap();
+    let db =
+        Connection::open_with_flags(dir.join("demo.sqlite3"), OpenFlags::SQLITE_OPEN_READ_ONLY)
+            .unwrap();
+    let events = || {
+        db.query_row("SELECT COUNT(*) FROM fiscal_events", [], |row| {
+            row.get::<_, i64>(0)
+        })
+        .unwrap()
+    };
+    let count = events();
+    let wrong = "781036";
+    for _ in 0..2 {
+        let message = reg
+            .save_card_pin(dir, Zeroizing::new(wrong.into()))
+            .unwrap_err();
+        assert!(message.contains("2 Versuche") && !message.contains(wrong));
+        assert_eq!(before, status());
+    }
+    let result = reg
+        .save_card_pin(
+            dir,
+            Zeroizing::new(rksv_signer::simulator::SIMULATOR_DEFAULT_PIN.into()),
+        )
+        .unwrap();
+    assert_eq!(
+        json!(result),
+        json!({"configured": true, "sessionOnly": false})
+    );
+    assert_eq!(status(), before);
+    assert_eq!(events(), count);
+    assert_eq!(reg.backup_identity(dir).unwrap(), identity);
+
+    // Ein versehentlich falsch verdrahteter Aufruf darf ebenfalls nie im Journal landen.
+    for request in [
+        json!({"action":"outage","reason":"Test","pin":wrong}),
+        json!({"action":"outage","reason":"Test","input":{"cardPin":wrong}}),
+    ] {
+        let err = reg.fiscal(dir, request).unwrap_err();
+        assert!(err.contains("PIN-Einrichtung") && !err.contains(wrong));
+    }
+    assert_eq!(events(), count);
+    assert_eq!(status(), before);
+}

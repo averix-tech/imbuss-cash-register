@@ -2,6 +2,7 @@ import { computed, onScopeDispose, reactive, ref, shallowRef } from 'vue'
 import { createRequestId } from '../../domain/register'
 import { viennaDate } from '../operations/operations'
 import { errorText } from '../operations/useOperations'
+import { isCardPin } from './fiscal'
 import type {
   DepExportResult,
   FiscalReceipt,
@@ -191,6 +192,36 @@ export function useFiscal(storage: FiscalStorage, hooks: FiscalHooks, generateId
     return true
   }
 
+  /**
+   * Prüft und speichert die Karten-PIN. Die PIN kommt nur als Argument herein
+   * und wird weder in `forms` noch sonst im Zustand abgelegt. Meldungen des
+   * Backends werden verworfen, falls sie die Eingabe enthalten sollten.
+   */
+  async function saveCardPin(pin: string): Promise<boolean> {
+    if (!isCardPin(pin)) {
+      error.value = 'Die Karten-PIN besteht aus genau 4 oder 6 Ziffern.'
+      return false
+    }
+    const fallback = 'Karten-PIN konnte nicht geprüft werden. Karte und Kartenleser prüfen.'
+    const saved = await run('card-pin', async () => {
+      try {
+        return await storage.saveCardPin(pin)
+      } catch (cause) {
+        const message = errorText(cause, fallback)
+        throw message.includes(pin) ? fallback : message
+      }
+    }, fallback)
+    if (!saved) return false
+    if (!saved.configured) {
+      error.value = fallback
+      return false
+    }
+    notice.value = saved.sessionOnly
+      ? 'Karten-PIN geprüft. Kein sicherer Speicher verfügbar: Die PIN gilt nur bis zum Neustart der Kasse.'
+      : 'Karten-PIN geprüft und sicher im Betriebssystem gespeichert.'
+    return true
+  }
+
   async function createAesKey(): Promise<boolean> {
     const done = await run('aes', () => storage.configure({ step: 'aes' }).then(() => true), 'AES-Schlüssel konnte nicht erzeugt werden.')
     if (done) notice.value = 'AES-Schlüssel erzeugt. Prüfwert für FinanzOnline notieren.'
@@ -373,6 +404,7 @@ export function useFiscal(storage: FiscalStorage, hooks: FiscalHooks, generateId
     refresh,
     saveBusiness,
     checkSigner,
+    saveCardPin,
     createAesKey,
     createStartReceipt,
     confirmRegistration,

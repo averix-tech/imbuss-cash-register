@@ -41,6 +41,26 @@ export function registerIdError(value: string): string | null {
   return null
 }
 
+/** Signaturgeräte, deren Karte eine PIN braucht (A-Trust a.sign RK CHIP). */
+export const PIN_SIGNERS: readonly string[] = ['atrust']
+
+export function needsCardPin(signerId: string | null | undefined): boolean {
+  return !!signerId && PIN_SIGNERS.includes(signerId)
+}
+
+/** Karten-PIN: genau vier oder sechs ASCII-Ziffern, führende Nullen erlaubt. */
+export function isCardPin(value: string): boolean {
+  return /^(?:[0-9]{4}|[0-9]{6})$/.test(value)
+}
+
+/** Fehlertext für eine begonnene Eingabe; null, solange die Eingabe noch gültig werden kann. */
+export function cardPinInputError(value: string): string | null {
+  if (!value || isCardPin(value)) return null
+  if (/[^0-9]/.test(value)) return 'Nur Ziffern 0–9 eingeben.'
+  if (value.length > 6) return 'Höchstens 6 Ziffern.'
+  return null
+}
+
 /** Steuernummer im Format 12-345/6789 oder UID ATU12345678. */
 export function taxNumberError(value: string): string | null {
   const tax = value.trim().replace(/\s+/g, '')

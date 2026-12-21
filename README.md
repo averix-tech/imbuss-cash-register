@@ -35,7 +35,7 @@ Nach bestätigtem Gerätetest lässt sich die Lade nach einer Barbuchung mit
 
 Benötigt werden Node.js 22.12+ mit npm, eine aktuelle stabile Rust-Toolchain und die
 Systembibliotheken für Tauri 2. Unter Linux gehören dazu ein C/C++-Compiler,
-pkg-config, GTK 3 und die Entwicklungspakete für WebKitGTK 4.1 und PC/SC (libpcsclite-dev).
+pkg-config, GTK 3 und die Entwicklungspakete für WebKitGTK 4.1, D-Bus (libdbus-1-dev) und PC/SC (libpcsclite-dev).
 SQLite wird mitkompiliert.
 
 Einmal mit Netz im Projektverzeichnis ausführen, um Abhängigkeiten für die aktuelle Plattform zu laden.
@@ -71,13 +71,14 @@ Produktivbericht mit dem Startbeleg. Den Demobericht bei Bedarf vorher sichern.
 
 1. Aktivierte **A-Trust a.sign RK CHIP** in einen PC/SC-Leser stecken.
    Unter Linux werden pcscd, ein passender Lesertreiber und libpcsclite benötigt.
-   Der App die Karten-PIN über die Prozessvariable `RKSV_CARD_PIN` bereitstellen.
-   Optional mit `RKSV_READER` den Leser auswählen. Die PIN weder im Projekt
-   noch in der Shell-Historie hinterlegen. Den [Gerätetest](src-tauri/rksv-signer/README.md)
-   einschließlich Kartenwechsel und Wiederverbindung vor der Inbetriebnahme durchführen.
+   Den [Gerätetest](src-tauri/rksv-signer/README.md) einschließlich Kartenwechsel
+   und Wiederverbindung vor der Inbetriebnahme durchführen.
    Die App unterstützt eine registrierte Karte pro Kasse.
 2. Unter **Schicht → RKSV** den Betrieb mit Anschrift, Steuernummer oder UID
-   und eindeutiger Kassen-ID anlegen. Signaturgerät prüfen, AES-Schlüssel
+   und eindeutiger Kassen-ID anlegen. In **Schritt 2 → Signaturgerät & Zertifikat**
+   die **Karten-PIN** (4 oder 6 Ziffern) eingeben und **PIN speichern und prüfen**
+   wählen. Die Kasse prüft die PIN direkt auf der Karte und übernimmt sie bei
+   Erfolg sofort. Dann **Signaturgerät prüfen** wählen, AES-Schlüssel
    erzeugen und die Demoschicht abschließen. Die Kassendatenbank und ihre
    Sicherungen enthalten den AES-Schlüssel. Zugriff einschränken und Datenträger
    verschlüsseln. Die Karte hält den privaten Signaturschlüssel.
@@ -106,6 +107,19 @@ Produktivbericht mit dem Startbeleg. Den Demobericht bei Bedarf vorher sichern.
    `V-` für Verkauf oder `S-` für Storno eingeben. Sonderbelege unter
    **Schicht → RKSV** suchen. Frühere Demoverkäufe bleiben als Demo
    gekennzeichnet und können im Echtbetrieb nicht storniert werden.
+
+### Karten-PIN und Leser
+
+Die Kasse nutzt die Windows-Anmeldeinformationsverwaltung bzw. unter Linux
+den Secret Service des Kassenkontos (z. B. GNOME-Schlüsselbund). Bei **nur
+für diese Sitzung** nach jedem Neustart unter **Schicht → RKSV** die PIN
+erneut eingeben. Sie fehlt auch in Sicherungen. Auf einem Ersatzgerät vor dem
+ersten Verkauf wieder einrichten. Die Eingabe ändert die PIN der Karte nicht.
+
+Die App benötigt keine Umgebungsvariable. Optional wählt `RKSV_READER` einen
+PC/SC-Leser per Name oder eindeutigem Namensteil. Eine gespeicherte PIN hat
+Vorrang vor dem optionalen Ersatzwert `RKSV_CARD_PIN`. Keine PIN in
+Startskripte, Shell-Verlauf oder Protokolle schreiben.
 
 ### Abnahme am Stand
 

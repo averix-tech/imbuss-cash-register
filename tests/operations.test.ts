@@ -533,7 +533,7 @@ it('macht den Dialog während der Sonderbelegvorschau inert, hält den Fokus dar
   }
   const status: FiscalStatus = {
     mode: 'production', business: { name: 'Stand', address: 'Wien', taxNumber: '12-345/6789' }, registerId: 'CASHBOX-DEMO-1',
-    signerOptions: [], signer: null, aesChecksum: 'x', startReceipt: start,
+    signerOptions: [], signer: null, cardPin: { configured: false, sessionOnly: false }, aesChecksum: 'x', startReceipt: start,
     registration: { registeredOn: '2016-03-11', reference: '', recordedAt: '2016-03-11T05:00:00.000Z' },
     startVerification: null, outage: null, due: { monthly: null, annual: null }, annualVerificationPending: null,
     lastReceipt: start, lastDepExportAt: null,

@@ -390,7 +390,7 @@ it('öffnet den gespeicherten Startbeleg über Schicht → RKSV mit seinem QR-Co
   const receipt = fiscal('start', BMF.start, '2016-03-11T02:57:08Z')
   const startReceipt = { kind: 'start' as const, receiptNumber: receipt.receiptId, createdAt: receipt.issuedAt, totalCents: 0, signatureFailed: false, qrPayload: BMF.start }
   const state: FiscalStatus = {
-    mode: 'production', business: null, registerId: receipt.registerId, signerOptions: [], signer: null,
+    mode: 'production', business: null, registerId: receipt.registerId, signerOptions: [], signer: null, cardPin: { configured: false, sessionOnly: false },
     aesChecksum: null, startReceipt, registration: null, startVerification: null, outage: null,
     due: { monthly: null, annual: null }, annualVerificationPending: null, lastReceipt: startReceipt, lastDepExportAt: null,
   }

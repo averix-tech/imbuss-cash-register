@@ -113,7 +113,10 @@ const STEPS: Step[] = [
     action: 'RKSV-Bereich öffnen',
     icon: ShieldCheck,
     tasks: [
-      'Signaturkarte einrichten und Kassen-ID festlegen',
+      'Betriebsdaten und Kassen-ID festlegen',
+      'In Schritt 2 die A-Trust-Karten-PIN eingeben (4 oder 6 Ziffern) und „PIN speichern und prüfen“ wählen',
+      'Bei „nur für diese Sitzung“ nach jedem Neustart die PIN unter Schicht → RKSV erneut eingeben',
+      'Signaturgerät prüfen und AES-Schlüssel erzeugen',
       'Startbeleg erstellen, ausdrucken und aufbewahren',
       'Kasse und Signatureinheit bei FinanzOnline registrieren',
       'Startbeleg mit der BMF-Belegcheck-App prüfen und das Ergebnis bestätigen',
@@ -252,6 +255,18 @@ function go(id: StepId): void {
           <ul v-else class="sg-tasks">
             <li v-for="task in selected.tasks" :key="task">{{ task }}</li>
           </ul>
+
+          <details v-if="selected.id === 'fiscal'" class="sg-pin-info">
+            <summary>PIN-Speicher und optionale Lesereinstellungen</summary>
+            <p>
+              Die Kasse speichert die geprüfte PIN in der Windows-Anmeldeinformationsverwaltung
+              oder im Linux-Schlüsselbund (Secret Service). Sicherungen enthalten keine PIN.
+            </p>
+            <p>
+              Umgebungsvariablen sind optional. <code>RKSV_READER</code> wählt den Leser aus.
+              <code>RKSV_CARD_PIN</code> dient nur als Ersatz, wenn keine gespeicherte PIN verfügbar ist.
+            </p>
+          </details>
 
           <p v-if="selected.id === 'fiscal' && demo" class="sg-note">
             Auf der Demokasse wird nur geübt. Die echte Inbetriebnahme erfolgt auf dem Gerät, das am Stand kassiert.
@@ -449,6 +464,8 @@ h2 { margin: 0; font-size: 1.3rem; line-height: 1.25; }
 .sg-badge--skip { background: #fff4ed; color: #7a2709; }
 .sg-tasks { margin: 0; padding-left: 22px; display: flex; flex-direction: column; gap: 6px; }
 .sg-tasks li::marker { color: var(--primary); }
+.sg-pin-info summary { padding: 12px 0; color: var(--primary); font-weight: 700; cursor: pointer; }
+.sg-pin-info p { margin: 0 0 8px; }
 .sg-note { margin: 0; padding: 10px 12px; border-left: 4px solid #f5a524; background: #fffaf0; color: #5c3200; border-radius: 6px; }
 .sg-note--live { display: flex; flex-direction: column; gap: 6px; border-left-color: #c4320a; background: #fff4ed; color: #7a2709; }
 .sg-note--live p { margin: 0; }

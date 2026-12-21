@@ -100,6 +100,17 @@ export type FiscalOutage = {
   detected: boolean
 }
 
+/**
+ * Einrichtungsstand der Karten-PIN. Die PIN selbst verlässt das Backend nie;
+ * die Oberfläche sieht nur den Einrichtungsstatus.
+ */
+export type CardPinStatus = {
+  /** true, wenn eine formal gültige PIN zur Verfügung steht. */
+  configured: boolean
+  /** true, wenn kein sicherer Speicher des Betriebssystems verfügbar ist und die PIN nur bis zum Neustart gilt. */
+  sessionOnly: boolean
+}
+
 /** Vollständiger RKSV-Status, wie ihn das Backend bestätigt. */
 export type FiscalStatus = {
   mode: FiscalMode
@@ -108,6 +119,8 @@ export type FiscalStatus = {
   registerId: string | null
   signerOptions: SignerOption[]
   signer: SignerInfo | null
+  /** Einrichtungsstand der Karten-PIN (nie die PIN selbst). */
+  cardPin: CardPinStatus
   /** Prüfwert des AES-256-Schlüssels; der Schlüssel selbst bleibt im Backend. */
   aesChecksum: string | null
   startReceipt: FiscalReceipt | null
@@ -163,6 +176,12 @@ export type FiscalStorage = {
   configure: (input: FiscalConfigInput) => Promise<void>
   /** Prüft Signaturerstellungseinheit und Zertifikat (ohne Online-Dienst des BMF). */
   checkSigner: () => Promise<SignerInfo>
+  /**
+   * Prüft die Karten-PIN an der Signaturkarte und speichert sie bei Erfolg im
+   * sicheren Speicher des Betriebssystems, sonst nur für die laufende Sitzung.
+   * Eigener Befehl: Die PIN gelangt nie in das Fiskaljournal.
+   */
+  saveCardPin: (pin: string) => Promise<CardPinStatus>
   createStartReceipt: (requestId: string) => Promise<FiscalReceipt>
   confirmRegistration: (input: RegistrationInput) => Promise<void>
   /** Protokolliert das in der BMF-Belegcheck-App abgelesene Prüfergebnis. */

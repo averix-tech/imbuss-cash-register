@@ -5,6 +5,7 @@ import {
   CircleCheck,
   Download,
   GraduationCap,
+  KeyRound,
   ReceiptText,
   ScanQrCode,
   ShieldAlert,
@@ -13,12 +14,14 @@ import {
 } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { viennaDate } from '../operations/operations'
+import CardPinForm from './CardPinForm.vue'
 import {
   checkDateError,
   depBackupOverdue,
   formatMonth,
   formatIsoDate,
   formatViennaDateTime,
+  needsCardPin,
   RECEIPT_LABELS,
   SPECIAL_RECEIPTS,
 } from './fiscal'
@@ -40,6 +43,14 @@ function dueText(kind: SpecialReceiptKind): string | null {
   if (kind === 'annual' && props.status.due.annual) return `Fällig für ${props.status.due.annual}`
   return null
 }
+
+/**
+ * PIN erneut eingeben, ohne die registrierte Karte zu ändern: nötig, wenn die
+ * PIN nur für die Sitzung gespeichert werden kann oder (noch) keine vorliegt.
+ */
+const pinEntry = computed(() => props.status.mode === 'production'
+  && needsCardPin(props.status.signer?.optionId)
+  && (!props.status.cardPin?.configured || !!props.status.cardPin?.sessionOnly))
 
 const backupOverdue = computed(() => depBackupOverdue(props.status.lastDepExportAt))
 
@@ -84,6 +95,12 @@ async function beginOutage(): Promise<void> {
           </dd>
         </div>
       </dl>
+    </section>
+
+    <section v-if="pinEntry" class="card card-pin-card" aria-labelledby="card-pin-title">
+      <h3 id="card-pin-title"><KeyRound :size="20" aria-hidden="true" /> Karten-PIN</h3>
+      <p class="muted">Die registrierte Signaturkarte bleibt unverändert. Nur die PIN wird geprüft und für die Signatur übernommen.</p>
+      <CardPinForm :fiscal="fiscal" :card-pin="status.cardPin" />
     </section>
 
     <details v-if="status.annualVerifications?.length" class="card annual-history">

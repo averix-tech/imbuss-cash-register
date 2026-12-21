@@ -174,13 +174,23 @@ Unbeaufsichtigte Installation durch Administratoren:
    [Hardwareprotokoll](geraeteabnahme.md) ausfüllen. Nur „Lade öffnen“
    löst den Impuls aus.
 4. Signaturkarte (RKSV): Lesertreiber installieren, A-Trust a.sign RK CHIP
-   einstecken. Die PIN erhält die Kasse über die Benutzer-Umgebungsvariable
-   `RKSV_CARD_PIN` des Kassenkontos (**Systemsteuerung → Umgebungsvariablen
-   für dieses Konto bearbeiten → Neu**). Optional `RKSV_READER` mit dem
-   Lesernamen. Danach die Kasse neu starten. Die Variable ist für jedes
-   Programm dieses Kontos lesbar. Das Kassenkonto daher ausschließlich für
-   die Kasse nutzen und nicht mit anderen teilen. Inbetriebnahme gemäß README,
-   Abschnitt „RKSV-Inbetriebnahme“.
+   einstecken. Unter **Schicht → RKSV** zuerst die Betriebsdaten speichern.
+   In **Schritt 2 – Signaturgerät & Zertifikat** die **Karten-PIN** (4 oder 6
+   Ziffern) eingeben und **PIN speichern und prüfen** wählen. Dann
+   **Signaturgerät prüfen** und gemäß [README](../README.md#rksv-inbetriebnahme)
+   fortfahren. Ein Neustart ist für die Übernahme der PIN nicht erforderlich.
+
+   Die Windows-Anmeldeinformationsverwaltung speichert die geprüfte PIN für
+   das Kassenkonto auf diesem Gerät. Bei **nur für diese Sitzung** die PIN
+   nach jedem Neustart unter **Schicht → RKSV** erneut eingeben. Auch nach
+   einem Geräte- oder Kontowechsel die PIN vor dem ersten Verkauf einrichten.
+   Sie wird nicht mit der Kassensicherung übertragen.
+
+   Beide Umgebungsvariablen sind optional. `RKSV_READER` wählt den Leser per
+   Namen aus. `RKSV_CARD_PIN` dient als Ersatz, wenn keine gespeicherte PIN
+   verfügbar ist. Eine alte PIN aus den Benutzer-Umgebungsvariablen entfernen,
+   sobald die dauerhafte Einrichtung bestätigt ist. Programme des Kontos
+   können die Variable lesen.
 5. `check-terminal.ps1` ausführen und das Ergebnis ins Abnahmeprotokoll
    übernehmen:
 
