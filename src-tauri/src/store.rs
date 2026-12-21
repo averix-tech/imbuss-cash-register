@@ -2273,14 +2273,9 @@ pub(crate) fn migrate_database(conn: &mut Connection) -> Result<(), String> {
             tx.execute_batch(include_str!("../migrations/0014_drawer.sql"))
                 .map_err(|e| format!("Ladenöffnungen konnten nicht angelegt werden: {e}"))?;
         }
-        if version < 17 && !table_has_column(&tx, "catalog_products", "open_price")? {
-            tx.execute_batch(include_str!("../migrations/0017_offers.sql"))
-                .map_err(|e| format!("Aktionen konnten nicht angelegt werden: {e}"))?;
-        }
-        if version < 9 {
-            catalog::seed_once(&tx)?;
-        }
-        if version < 15 && !table_has_column(&tx, "sale_lines", "category_label")? {
+        let add_categories =
+            version < 15 && !table_has_column(&tx, "sale_lines", "category_label")?;
+        if add_categories {
             tx.execute_batch(include_str!("../migrations/0015_categories.sql"))
                 .map_err(|e| format!("Warengruppen konnten nicht ergänzt werden: {e}"))?;
         }
@@ -2288,9 +2283,27 @@ pub(crate) fn migrate_database(conn: &mut Connection) -> Result<(), String> {
             tx.execute_batch(include_str!("../migrations/0016_counts.sql"))
                 .map_err(|e| format!("Münzlisten konnten nicht angelegt werden: {e}"))?;
         }
+        if version < 17 && !table_has_column(&tx, "catalog_products", "open_price")? {
+            tx.execute_batch(include_str!("../migrations/0017_offers.sql"))
+                .map_err(|e| format!("Aktionen konnten nicht angelegt werden: {e}"))?;
+        }
         if version < 18 && !table_has_column(&tx, "payments", "currency")? {
             tx.execute_batch(include_str!("../migrations/0018_currency.sql"))
                 .map_err(|e| format!("Fremdwährungen konnten nicht angelegt werden: {e}"))?;
+        }
+        if version < 9 {
+            catalog::seed_once(&tx)?;
+        }
+        // Für alte Bestände erst nach der einmaligen Katalogbefüllung zuordnen.
+        if add_categories {
+            tx.execute_batch(
+                "UPDATE sale_lines SET category_id = (
+                    SELECT category_id FROM catalog_products WHERE product_id=sale_lines.product_id
+                 );
+                 UPDATE sale_lines SET category_label = COALESCE(
+                    (SELECT label FROM catalog_categories WHERE id=sale_lines.category_id), 'Ohne Warengruppe'
+                 );",
+            ).map_err(|e|format!("Warengruppen konnten nicht zugeordnet werden: {e}"))?;
         }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
             .map_err(|e| format!("Schemaversion konnte nicht gespeichert werden: {e}"))?;

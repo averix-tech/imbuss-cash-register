@@ -346,7 +346,7 @@ impl Register {
         location: String,
     ) -> Result<String, String> {
         let _guard = self.1.try_lock().map_err(|_| BUSY)?;
-        self.with_session(dir, Access::Settled, |_| Ok(()))?;
+        self.with_session(dir, Access::Settled, |s| self.manager(s))?;
         config.pair(code, location)
     }
     pub fn configure(&self, dir: &Path, settings: Config) -> Result<(), String> {
@@ -354,7 +354,7 @@ impl Register {
         if settings.test {
             return Err("Testmodus nur für den Verbindungstest.".into());
         }
-        self.with_session(dir, Access::Settled, |_| Ok(()))?;
+        self.with_session(dir, Access::Settled, |s| self.manager(s))?;
         settings.check()?;
         self.store_config(dir, &settings)
     }

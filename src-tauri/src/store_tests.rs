@@ -3250,10 +3250,7 @@ fn interrupted_migration_from_schema_nine_keeps_previous_state() {
 fn schema_ten_settings_migration_and_replay() {
     let db = TempDb::new("einstellungen");
     drop(Store::open(&db.path).unwrap());
-    exec(
-        &db,
-        "DROP TABLE settings_requests; DROP TABLE settings; PRAGMA user_version=10;",
-    );
+    exec(&db, include_str!("store/v10_fixture.sql"));
     let before = generation(&db);
     let store = Store::open(&db.path).unwrap();
     assert_eq!(generation(&db), before);
@@ -3274,12 +3271,7 @@ fn schema_ten_settings_migration_and_replay() {
 fn schema_ten_employees_migration_preserves_generation() {
     let db = TempDb::new("personal");
     drop(Store::open(&db.path).unwrap());
-    exec(&db,"ALTER TABLE sales DROP COLUMN employee_id; ALTER TABLE sales DROP COLUMN employee_name;
-        ALTER TABLE cash_movements DROP COLUMN employee_id; ALTER TABLE cash_movements DROP COLUMN employee_name;
-        ALTER TABLE shifts DROP COLUMN opened_by_id; ALTER TABLE shifts DROP COLUMN opened_by_name;
-        ALTER TABLE shifts DROP COLUMN closed_by_id; ALTER TABLE shifts DROP COLUMN closed_by_name;
-        DROP TABLE employees; DROP TABLE employee_requests; DROP TABLE settings; DROP TABLE settings_requests;
-        PRAGMA user_version=10;");
+    exec(&db, include_str!("store/v10_fixture.sql"));
     let before = generation(&db);
     let store = Store::open(&db.path).unwrap();
     assert!(store.employees().unwrap().is_empty());
@@ -3291,7 +3283,7 @@ fn schema_ten_employees_migration_preserves_generation() {
 fn schema_ten_time_entries_append_only_and_sequence() {
     let db = TempDb::new("zeiten");
     drop(Store::open(&db.path).unwrap());
-    exec(&db,"DROP TABLE time_entries; DROP TABLE settings; DROP TABLE settings_requests; PRAGMA user_version=10;");
+    exec(&db, include_str!("store/v10_fixture.sql"));
     let store = Store::open(&db.path).unwrap();
     store.save_employee(&serde_json::from_value(serde_json::json!({"requestId":"admin","id":"a","active":true,"role":"leitung","name":"Anna"})).unwrap()).unwrap();
     let record = |id: &str, kind: &str| {
@@ -3328,12 +3320,7 @@ fn schema_ten_time_entries_append_only_and_sequence() {
 fn schema_ten_offers_preserve_parked_prices_and_reject_partial_bundles() {
     let db = TempDb::new("aktionen");
     drop(Store::open(&db.path).unwrap());
-    exec(&db,"DROP TABLE catalog_bundle_items; DROP TABLE catalog_bundles;
- ALTER TABLE catalog_products DROP COLUMN open_price;
- ALTER TABLE sale_lines DROP COLUMN open_price;
- ALTER TABLE sale_lines DROP COLUMN bundle_id; ALTER TABLE sale_lines DROP COLUMN bundle_instance; ALTER TABLE sale_lines DROP COLUMN bundle_name;
- ALTER TABLE parked_order_lines DROP COLUMN bundle_id; ALTER TABLE parked_order_lines DROP COLUMN bundle_instance; ALTER TABLE parked_order_lines DROP COLUMN bundle_name;
- DROP TABLE settings; DROP TABLE settings_requests; PRAGMA user_version=10;");
+    exec(&db, include_str!("store/v10_fixture.sql"));
     let store = Store::open(&db.path).unwrap();
     let mut cat = store.get_catalog().unwrap();
     let product = find(&mut cat, "bosna");

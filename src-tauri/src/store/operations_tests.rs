@@ -1087,7 +1087,7 @@ fn search_by_amount_and_local_minute_across_dst() {
 fn schema_ten_drawer_attempts_are_never_repeated() {
     let db = TempDb::new("lade");
     drop(Store::open(&db.path).unwrap());
-    db.exec("DROP TABLE drawer_openings; PRAGMA user_version=10;");
+    db.exec(include_str!("v10_fixture.sql"));
     let store = Store::open(&db.path).unwrap();
     assert!(store.start_drawer("manual", None, None).unwrap());
     assert!(!store.start_drawer("manual", None, None).unwrap());
@@ -1129,8 +1129,7 @@ fn schema_ten_report_groups_and_filtered_validation() {
     let store = Store::open(&db.path).unwrap();
     cash_sale(&store, "alt");
     drop(store);
-    db.exec("ALTER TABLE sale_lines DROP COLUMN category_id; ALTER TABLE sale_lines DROP COLUMN category_label;
-    DROP TABLE settings; DROP TABLE settings_requests; PRAGMA user_version=10;");
+    db.exec(include_str!("v10_fixture.sql"));
     let store = Store::open(&db.path).unwrap();
     let (from, to) = now_bounds(&db);
     let first = store.daily_report(&from, &to).unwrap();
@@ -1213,7 +1212,7 @@ fn annual_report_50000() {
 fn schema_ten_optional_cash_counts_are_atomic() {
     let db = TempDb::new("liste");
     drop(Store::open(&db.path).unwrap());
-    db.exec("DROP TABLE shift_cash_counts; PRAGMA user_version=10;");
+    db.exec(include_str!("v10_fixture.sql"));
     let store = Store::open(&db.path).unwrap();
     let mut req = OpenShiftRequest {
         cash_counts: BTreeMap::from([(500, 2), (1, 3)]),
