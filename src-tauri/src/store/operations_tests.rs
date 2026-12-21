@@ -1110,3 +1110,89 @@ fn schema_ten_drawer_attempts_are_never_repeated() {
     assert_eq!(daily.drawer.total, 3);
     assert_eq!(daily.total.gross_cents, total());
 }
+
+#[test]
+fn schema_ten_report_groups_and_filtered_validation() {
+    let db = TempDb::new("gruppen");
+    let store = Store::open(&db.path).unwrap();
+    cash_sale(&store, "alt");
+    drop(store);
+    db.exec("ALTER TABLE sale_lines DROP COLUMN category_id; ALTER TABLE sale_lines DROP COLUMN category_label;
+    DROP TABLE settings; DROP TABLE settings_requests; PRAGMA user_version=10;");
+    let store = Store::open(&db.path).unwrap();
+    let (from, to) = now_bounds(&db);
+    let first = store.daily_report(&from, &to).unwrap();
+    assert_eq!(first.groups.len(), 2);
+    db.exec("UPDATE catalog_categories SET label='Neu' || label");
+    reverse(&store, "storno", 1).unwrap();
+    let report = store.period(&from, &to, None, false).unwrap();
+    assert!(report.receipts.is_empty() && report.journal.is_empty());
+    assert_eq!(report.groups.len(), 2);
+    assert!(report
+        .groups
+        .iter()
+        .all(|row| row.quantity == 0 && row.gross_cents == 0));
+    db.exec("INSERT INTO employees(id,name,role,active,created_at) VALUES('a','Anna','leitung',1,CURRENT_TIMESTAMP)");
+    let mut sale = sale_request("personal", total(), total());
+    sale.employee_id = Some("a".into());
+    store.save_demo_sale(sale).unwrap();
+    let person = store.period(&from, &to, Some("a"), false).unwrap();
+    assert_eq!(person.operators[0].revenue, total());
+    assert_eq!(person.checked_receipts, 1);
+    db.exec("UPDATE payments SET amount_cents=5 WHERE sale_id=1");
+    assert!(store.period(&from, &to, Some("a"), false).is_err());
+}
+
+#[test]
+#[ignore = "Zeitmessung mit 50 000 Barverkäufen"]
+fn annual_report_50000() {
+    let db = TempDb::new("jahr");
+    let store = Store::open(&db.path).unwrap();
+    cash_sale(&store, "template");
+    let conn = Connection::open(&db.path).unwrap();
+    conn.execute_batch("BEGIN; CREATE TEMP TABLE fixture AS
+    WITH RECURSIVE seq(n) AS (SELECT 2 UNION ALL SELECT n+1 FROM seq WHERE n<50001)
+    SELECT n,strftime('%Y-%m-%dT%H:%M:%fZ','2025-01-01',printf('+%d seconds',n*620)) AS stamp FROM seq;").unwrap();
+    for table in [
+        "sales",
+        "sale_lines",
+        "payments",
+        "sale_vat",
+        "journal_entries",
+    ] {
+        let mut stmt = conn
+            .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .unwrap();
+        let columns = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let values = columns
+            .iter()
+            .map(|name| match name.as_str() {
+                "id" if table == "sales" => "n".to_string(),
+                "id" => "NULL".to_string(),
+                "sale_id" => "n".to_string(),
+                "created_at" => "stamp".to_string(),
+                "request_id" => "'fixture-'||n".to_string(),
+                _ => format!("original.{name}"),
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        conn.execute_batch(&format!(
+            "INSERT INTO {table} SELECT {values} FROM {table} original CROSS JOIN fixture"
+        ))
+        .unwrap();
+    }
+    conn.execute_batch("COMMIT").unwrap();
+    drop(conn);
+    let from = vienna_day_bounds("2025-01-01").unwrap().0;
+    let to = vienna_day_bounds("2025-12-31").unwrap().1;
+    let start = std::time::Instant::now();
+    let report = store.period(&from, &to, None, false).unwrap();
+    println!("50 000 Verkäufe: {:?}", start.elapsed());
+    assert_eq!(report.checked_receipts, 50000);
+    assert_eq!(report.total.gross_cents, 50000 * total());
+    assert!(report.receipts.is_empty() && report.journal.is_empty());
+}

@@ -139,7 +139,17 @@ export type JournalEntry = {
 }
 
 /** Tagesbericht für einen Kalendertag in Europe/Vienna. */
+export type ReportPeriod = { from: string, to: string, employeeId?: string, detail: boolean }
+export type ItemTotal = { id: string | null, name: string, quantity: number, grossCents: number }
 export type DailyReport = {
+  endDate?: string
+  employeeName?: string | null
+  detail?: boolean
+  checkedReceipts?: number
+  journalGross?: number
+  groups?: ItemTotal[]
+  articles?: ItemTotal[]
+  operators?: { employeeId: string, name: string, sales: number, revenue: number, reversals: number, reversalCents: number }[]
   drawer?: DrawerCounts
   fiscal?: boolean
   openCardRefundCents: number
@@ -210,6 +220,7 @@ export type OperationsStorage = {
   /** Liefert die abgeschlossene Schicht mit festgeschriebenem Soll, Ist und Differenz. */
   closeShift: (requestId: string, shiftId: number, countedCents: number, employeeId?: string) => Promise<Shift>
   /** date: YYYY-MM-DD in Europe/Vienna. */
+  periodReport?: (period: ReportPeriod) => Promise<DailyReport>
   dailyReport: (date: string) => Promise<DailyReport>
   /** Speichert die CSV-Datei. Liefert den Speicherort oder null bei Abbruch. */
   exportCsv: (filename: string, content: string) => Promise<string | null>

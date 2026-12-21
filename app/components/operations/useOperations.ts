@@ -262,7 +262,7 @@ export function useOperations(
   }
 
   let reportToken = 0
-  async function loadReport(date: string = reportDate.value): Promise<boolean> {
+  async function loadReport(date: string = reportDate.value, period?: import('./types').ReportPeriod): Promise<boolean> {
     if (!isIsoDate(date) || date > viennaDate()) {
       reportError.value = 'Bitte ein gültiges Datum wählen.'
       return false
@@ -273,7 +273,8 @@ export function useOperations(
     report.value = null
     notice.value = reportError.value = ''
     try {
-      const loaded = await storage.dailyReport(date)
+      const loaded = period && storage.periodReport ? await storage.periodReport(period) : await storage.dailyReport(date)
+      if (period && loaded.endDate !== period.to) throw new Error('Das Enddatum stimmt nicht mit der Auswahl überein.')
       if (token !== reportToken) return false
       if (loaded.date !== date) throw new Error('Das Berichtsdatum stimmt nicht mit der Auswahl überein.')
       report.value = loaded
@@ -299,7 +300,7 @@ export function useOperations(
     reportError.value = ''
     notice.value = ''
     try {
-      const saved = await storage.exportCsv(reportFilename(current.date), dailyReportCsv(current))
+      const saved = await storage.exportCsv(reportFilename(current.date, current.endDate), dailyReportCsv(current))
       notice.value = saved ? `CSV gespeichert: ${saved}` : 'Export abgebrochen.'
       return saved !== null
     } catch (cause) {
@@ -333,6 +334,7 @@ export function useOperations(
     openShift,
     cashMovement,
     closeShift,
+    periods: !!storage.periodReport,
     loadReport,
     exportReport,
   }

@@ -280,3 +280,10 @@ Zahlungsweg und Ergebnis am Gerät abgleichen.
    Zahlungsarten, Küchenbon und Kopie prüfen. Bei Papiermangel Auftrag
    kontrollieren. Es darf keine automatische Wiederholung geben. Bei
    unklarer Rückmeldung Warteschlange leeren und Gerät erneut testen.
+
+### Kassenberichte
+
+Tag und Woche am Stand vergleichen. Kassenbericht, Gruppenprüfung und
+Schichtabschluss einzeln ausgeben. Die Kopfzeile „KASSENBERICHT – KEIN
+BELEG“, lange Namen, Beträge und Papiertrennung prüfen. Ein Bericht
+darf keinen Ladenimpuls auslösen.

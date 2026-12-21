@@ -28,6 +28,7 @@ const props = defineProps<{
   hasTerminal?: boolean
   initialTab?: OperationsTab
   getReceipt?: RegisterStorage['getReceipt']
+  printReport?: (rows: import('../receipts/receipt').PrintRow[]) => Promise<boolean>
   directCopy?: (sale: SaleRecord & { business: ReceiptBusiness }) => Promise<boolean>
   draftOpen?: boolean
   /** Bestellung, die in einer externen Sicherung fehlen würde. */
@@ -348,7 +349,7 @@ onUnmounted(() => {
         <KeepAlive v-if="!(shiftError || recovery) || tab === 'report' || tab === 'business'">
           <ShiftPanel v-if="tab === 'shift'" :ops="ops" @movement="select('movement')" />
           <MovementPanel v-else-if="tab === 'movement'" :ops="ops" @open-shift="select('shift')" />
-          <DailyReportPanel v-else-if="tab === 'report'" :ops="ops" :can-read-receipts="!!getReceipt" @copy="openCopy" />
+          <DailyReportPanel v-else-if="tab === 'report'" :ops="ops" :print-report="printReport" :can-read-receipts="!!getReceipt" @copy="openCopy" />
         </KeepAlive>
       </div>
 

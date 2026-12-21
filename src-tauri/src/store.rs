@@ -23,7 +23,7 @@ const MIGRATION_0006: &str = include_str!("../migrations/0006_integrity.sql");
 const MIGRATION_0007: &str = include_str!("../migrations/0007_operations.sql");
 const MIGRATION_0010: &str = include_str!("../migrations/0010_button_art.sql");
 /// Aktuelle Schemaversion (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 14;
+pub const SCHEMA_VERSION: i64 = 15;
 
 mod fiscal;
 pub(crate) use fiscal::CardPinStatus;
@@ -61,6 +61,7 @@ pub(crate) fn ensure_known_schema(conn: &Connection) -> Result<i64, String> {
                 || !table_has_column(conn, "fiscal_receipts", "receipt")?
                 || !table_has_column(conn, "fiscal_events", "event")?
                 || !table_has_column(conn, "payments", "tip_cents")?))
+        || (version >= 15 && !table_has_column(conn, "sale_lines", "category_label")?)
         || (version >= 14 && !table_has_column(conn, "drawer_openings", "outcome")?)
         || (version >= 13 && !table_has_column(conn, "time_entries", "at")?)
         || (version >= 12 && !table_has_column(conn, "sales", "employee_id")?)
@@ -677,8 +678,9 @@ impl Store {
                 .prepare(
                     "INSERT INTO sale_lines \
                      (sale_id, line_index, line_id, product_id, name, unit_price_cents, quantity, \
-                      extras_json, note, vat_permille, line_total_cents, discount_cents, discounted_gross_cents) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                      extras_json, note, vat_permille, line_total_cents, discount_cents, discounted_gross_cents,category_id,category_label) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, (SELECT category_id FROM catalog_products WHERE product_id=?4),
+                          COALESCE((SELECT c.label FROM catalog_products p JOIN catalog_categories c ON p.category_id=c.id WHERE p.product_id=?4),'Ohne Warengruppe'))",
                 )
                 .map_err(|e| format!("Positionen konnten nicht vorbereitet werden: {e}"))?;
 
@@ -1059,8 +1061,9 @@ impl Store {
                 .prepare(
                     "INSERT INTO sale_lines \
                      (sale_id, line_index, line_id, product_id, name, unit_price_cents, quantity, \
-                      extras_json, note, vat_permille, line_total_cents, discount_cents, discounted_gross_cents) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                      extras_json, note, vat_permille, line_total_cents, discount_cents, discounted_gross_cents,category_id,category_label) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, (SELECT category_id FROM sale_lines WHERE sale_id=?14 AND line_index=?2),
+                          (SELECT category_label FROM sale_lines WHERE sale_id=?14 AND line_index=?2))",
                 )
                 .map_err(|e| format!("Stornopositionen konnten nicht vorbereitet werden: {e}"))?;
             for (index, stored) in original.lines.iter().enumerate() {
@@ -1080,6 +1083,7 @@ impl Store {
                     neg(stored.gross_cents)?,
                     neg(stored.discount_cents)?,
                     neg(stored.discounted_gross_cents)?,
+                    request.sale_id,
                 ])
                 .map_err(|e| format!("Stornoposition konnte nicht gespeichert werden: {e}"))?;
             }
@@ -2178,6 +2182,10 @@ fn migrate_database(conn: &mut Connection) -> Result<(), String> {
         if version < 14 {
             tx.execute_batch(include_str!("../migrations/0014_drawer.sql"))
                 .map_err(|e| format!("Ladenöffnungen konnten nicht angelegt werden: {e}"))?;
+        }
+        if version < 15 && !table_has_column(&tx, "sale_lines", "category_label")? {
+            tx.execute_batch(include_str!("../migrations/0015_categories.sql"))
+                .map_err(|e| format!("Warengruppen konnten nicht ergänzt werden: {e}"))?;
         }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
             .map_err(|e| format!("Schemaversion konnte nicht gespeichert werden: {e}"))?;

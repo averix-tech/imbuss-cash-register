@@ -302,6 +302,13 @@ pub struct ConfirmedCardRefund {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DailyReport {
+    pub detail: bool,
+    pub employee_name: Option<String>,
+    pub operators: Vec<OperatorTotal>,
+    pub groups: Vec<ItemTotal>,
+    pub articles: Vec<ItemTotal>,
+    pub checked_receipts: i64,
+    pub journal_gross: i64,
     pub drawer: DrawerCounts,
     pub fiscal: bool,
     pub tip_cents: i64,
@@ -1789,7 +1796,22 @@ impl Store {
     /// Tagesbericht über das UTC-Intervall `[from, to)`. Alle Summen stammen
     /// aus vollständig geprüften Belegen und werden mit dem Buchungsjournal
     /// abgeglichen; Abweichungen sperren den Bericht.
+    #[cfg(test)]
     pub fn daily_report(&self, from: &str, to: &str) -> Result<DailyReport, String> {
+        self.period(from, to, None, true)
+    }
+
+    pub fn period(
+        &self,
+        from: &str,
+        to: &str,
+        employee: Option<&str>,
+        detail: bool,
+    ) -> Result<DailyReport, String> {
+        // Die vollständige Prüfung muss vor jeder personenbezogenen Auswahl erfolgreich sein.
+        if employee.is_some() {
+            self.period(from, to, None, false)?;
+        }
         let from = normalize_instant(from)?;
         let to = normalize_instant(to)?;
         if from >= to {
@@ -1801,9 +1823,28 @@ impl Store {
             .filter(|at| at < &to);
         let fiscal = start.is_some();
         let from = start.map_or_else(|| from.clone(), |at| at.max(from.clone()));
-        let journal = load_journal(&conn, "created_at >= ?1 AND created_at < ?2", &[&from, &to])?;
-        let cash_movements =
-            load_movements(&conn, "created_at >= ?1 AND created_at < ?2", &[&from, &to])?;
+        let employee_name = employee
+            .map(|id| {
+                conn.query_row("SELECT name FROM employees WHERE id=?", [id], |r| {
+                    r.get::<_, String>(0)
+                })
+                .map_err(|_| "Mitarbeiter nicht gefunden.")
+            })
+            .transpose()?;
+        let filter = "created_at>=?1 AND created_at<?2";
+        let journal = load_journal(
+            &conn,
+            &format!(
+                "{filter} AND (?3 IS NULL OR sale_id IN (SELECT id FROM sales WHERE employee_id=?3)
+           OR movement_id IN (SELECT id FROM cash_movements WHERE employee_id=?3))"
+            ),
+            &[&from, &to, &employee],
+        )?;
+        let cash_movements = load_movements(
+            &conn,
+            &format!("{filter} AND (?3 IS NULL OR employee_id=?3)"),
+            &[&from, &to, &employee],
+        )?;
         check_movements(&journal, &cash_movements)?;
 
         let mut sales = ReportAmounts::default();
@@ -1926,8 +1967,8 @@ impl Store {
         let stored: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sales WHERE strftime('%Y-%m-%dT%H:%M:%fZ', created_at) >= ?1 \
-                 AND strftime('%Y-%m-%dT%H:%M:%fZ', created_at) < ?2",
-                params![from, to],
+                 AND strftime('%Y-%m-%dT%H:%M:%fZ', created_at) < ?2 AND (?3 IS NULL OR employee_id=?3)",
+                params![from, to,employee],
                 |r| r.get(0),
             )
             .map_err(sql("Belege konnten nicht gezählt werden"))?;
@@ -1977,8 +2018,55 @@ impl Store {
                 summarize_shift(&conn, row, false)
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let groups = item_totals(&conn, &from, &to, employee, "category_id", "category_label")?;
+        let articles = item_totals(&conn, &from, &to, employee, "product_id", "name")?;
+        let journal_gross = journal
+            .iter()
+            .filter(|e| matches!(e.kind, JournalKind::Sale | JournalKind::Reversal))
+            .try_fold(0, |sum, e| add(sum, e.amount_cents))?;
+        let gross = total.gross_cents;
+        if journal_gross != gross
+            || groups
+                .iter()
+                .try_fold(0, |sum, r| add(sum, r.gross_cents))?
+                != gross
+            || articles
+                .iter()
+                .try_fold(0, |sum, r| add(sum, r.gross_cents))?
+                != gross
+            || payments
+                .iter()
+                .try_fold(0, |sum, r| add(sum, r.total_cents))?
+                != gross
+            || vat
+                .iter()
+                .try_fold(0, |sum, r| add(sum, r.total.gross_cents))?
+                != gross
+        {
+            return Err(INCONSISTENT.into());
+        }
+        let operators = operator_totals(&conn, &from, &to, employee)?;
+        let mut shifts = shifts;
+        if !detail {
+            receipts.clear();
+            confirmed_card_refunds.clear();
+            for shift in &mut shifts {
+                shift.movements.clear();
+            }
+        }
         Ok(DailyReport {
-            drawer: drawer_counts(&conn, "created_at>=? AND created_at<?", &[&from, &to])?,
+            detail,
+            employee_name,
+            groups,
+            articles,
+            operators,
+            checked_receipts: stored,
+            journal_gross,
+            drawer: drawer_counts(
+                &conn,
+                "created_at>=?1 AND created_at<?2 AND (?3 IS NULL OR employee_id=?3)",
+                &[&from, &to, &employee],
+            )?,
             fiscal,
             tip_cents,
             shifts,
@@ -1990,14 +2078,14 @@ impl Store {
             payments,
             vat,
             receipts,
-            cash_movements,
+            cash_movements: if detail { cash_movements } else { vec![] },
             deposits_cents,
             withdrawals_cents,
             cash_flow_cents,
             card_refunds_confirmed_cents,
             open_card_refund_cents,
             confirmed_card_refunds,
-            journal,
+            journal: if detail { journal } else { vec![] },
         })
     }
 }
@@ -2231,4 +2319,83 @@ impl Store {
             },
         )
     }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemTotal {
+    pub id: Option<String>,
+    pub name: String,
+    pub quantity: i64,
+    pub gross_cents: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperatorTotal {
+    pub employee_id: String,
+    pub name: String,
+    pub sales: i64,
+    pub revenue: i64,
+    pub reversals: i64,
+    pub reversal_cents: i64,
+}
+
+const REPORT_FILTER: &str = "strftime('%Y-%m-%dT%H:%M:%fZ',s.created_at)>=?1
+    AND strftime('%Y-%m-%dT%H:%M:%fZ',s.created_at)<?2 AND (?3 IS NULL OR s.employee_id=?3)";
+
+fn item_totals(
+    conn: &Connection,
+    from: &str,
+    to: &str,
+    employee: Option<&str>,
+    id: &str,
+    name: &str,
+) -> Result<Vec<ItemTotal>, String> {
+    let mut stmt=conn.prepare(&format!("SELECT l.{id},l.{name},
+        SUM(CASE WHEN s.is_reversal THEN -l.quantity ELSE l.quantity END),SUM(l.discounted_gross_cents)
+        FROM sale_lines l JOIN sales s ON l.sale_id=s.id WHERE {REPORT_FILTER}
+        GROUP BY l.{id},l.{name} ORDER BY l.{name}")).map_err(sql("Gruppenprüfung fehlgeschlagen"))?;
+    let rows = stmt
+        .query_map(params![from, to, employee], |r| {
+            Ok(ItemTotal {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                quantity: r.get(2)?,
+                gross_cents: r.get(3)?,
+            })
+        })
+        .map_err(sql("Gruppenprüfung fehlgeschlagen"))?;
+    rows.collect::<Result<_, _>>()
+        .map_err(sql("Gruppenprüfung fehlgeschlagen"))
+}
+
+fn operator_totals(
+    conn: &Connection,
+    from: &str,
+    to: &str,
+    employee: Option<&str>,
+) -> Result<Vec<OperatorTotal>, String> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT s.employee_id,s.employee_name,
+        SUM(1-s.is_reversal),SUM(s.total_cents),SUM(s.is_reversal),SUM(s.is_reversal*s.total_cents)
+        FROM sales s WHERE {REPORT_FILTER} AND s.employee_id IS NOT NULL
+        GROUP BY s.employee_id,s.employee_name ORDER BY s.employee_name"
+        ))
+        .map_err(sql("Bediener fehlen"))?;
+    let rows = stmt
+        .query_map(params![from, to, employee], |r| {
+            Ok(OperatorTotal {
+                employee_id: r.get(0)?,
+                name: r.get(1)?,
+                sales: r.get(2)?,
+                revenue: r.get(3)?,
+                reversals: r.get(4)?,
+                reversal_cents: r.get(5)?,
+            })
+        })
+        .map_err(sql("Bediener fehlen"))?;
+    rows.collect::<Result<_, _>>()
+        .map_err(sql("Bediener fehlen"))
 }

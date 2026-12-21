@@ -992,11 +992,21 @@ impl Register {
 
     /// Tagesbericht für das UTC-Intervall `[from, to)`.
     pub fn daily_report(&self, dir: &Path, from: &str, to: &str) -> Result<DailyReport, String> {
+        self.report_period(dir, from, to, None, true)
+    }
+    pub fn report_period(
+        &self,
+        dir: &Path,
+        from: &str,
+        to: &str,
+        employee: Option<&str>,
+        detail: bool,
+    ) -> Result<DailyReport, String> {
         self.with_session(dir, Access::Read, |session| {
             session.check_pair()?;
             let mut report = session
                 .store
-                .daily_report(from, to)
+                .period(from, to, employee, detail)
                 .map_err(financial_error)?;
             for receipt in &mut report.receipts {
                 if receipt.card_cents != 0 {

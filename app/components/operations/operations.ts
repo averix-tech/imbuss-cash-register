@@ -139,6 +139,15 @@ export function reportChecks(report: DailyReport): ReportCheck[] {
   compare('Verkäufe + Stornos = Umsatz', report.revenueCents, report.sales.amountCents + report.reversals.amountCents)
   compare('Zahlungsarten = Umsatz', report.revenueCents, sum(report.payments.map(p => p.totalCents)))
   compare('USt-Gruppen brutto = Umsatz', report.revenueCents, sum(report.vat.map(v => v.total.grossCents)))
+  if (report.groups) compare('Warengruppen = Umsatz', report.revenueCents, sum(report.groups.map(g => g.grossCents)))
+  if (report.articles) compare('Artikel = Umsatz', report.revenueCents, sum(report.articles.map(g => g.grossCents)))
+  if (report.detail === false) {
+    compare('Geprüfte Belege', report.sales.count + report.reversals.count, report.checkedReceipts ?? -1, true)
+    compare('Journal = Umsatz', report.revenueCents, report.journalGross ?? NaN)
+    compare('Bargeld laut Journal', report.cashFlowCents, report.depositsCents - report.withdrawalsCents
+      + report.tipCents + (report.payments.find(p => p.method === 'cash')?.totalCents ?? 0))
+    return checks
+  }
   compare('Belege = Umsatz', report.revenueCents, sum(report.receipts.map(r => r.totalCents)))
   compare('Journal (Verkäufe und Stornos) = Umsatz', report.revenueCents, sum(revenueJournal.map(e => e.amountCents)))
   compare('Anzahl Belege im Journal', report.sales.count + report.reversals.count, revenueJournal.length, true)
@@ -180,7 +189,11 @@ export function reportChecks(report: DailyReport): ReportCheck[] {
     compare(MOVEMENT_LABELS[kind] + ' laut Liste', expected, sum(report.movements.filter(m => m.kind === kind).map(movementSignedCents)))
   }
   // Bestätigungen können auch zu einem Storno eines früheren Tages gehören.
-  const day = (value: string) => Number.isFinite(Date.parse(value)) && viennaDate(new Date(value)) === report.date
+  const day = (value: string) => {
+    if (!Number.isFinite(Date.parse(value))) return false
+    const date = viennaDate(new Date(value))
+    return date >= report.date && date <= (report.endDate ?? report.date)
+  }
   const verify = (label: string, valid: boolean) => {
     if (!valid) checks.push({ label, expectedCents: 1, actualCents: 0, ok: false, mismatch: true })
   }
@@ -337,7 +350,8 @@ function csvTime(value: string): string {
 }
 
 /** Dateiname des CSV-Exports. */
-export function reportFilename(date: string): string {
+export function reportFilename(date: string, end?: string): string {
+  if (end && date !== end) return `kassenbericht-${date}_${end}.csv`
   return `tagesbericht-${date}.csv`
 }
 
@@ -362,7 +376,20 @@ export function dailyReportCsv(report: DailyReport): string {
   const blank = () => lines.push('')
   const sumOf = (values: number[]) => values.reduce((total, value) => total + value, 0)
 
-  lines.push(row(['Tagesbericht', raw(report.date)]))
+  if (report.endDate && report.date !== report.endDate) lines.push(row(['Kassenbericht', report.date, report.endDate]))
+  else lines.push(row(['Tagesbericht', raw(report.date)]))
+  if (report.employeeName) lines.push(row(['Auswertung für', report.employeeName]))
+  if (report.drawer) lines.push(row(['Kassenlade', 'Gesamt', raw(String(report.drawer.total)), 'Mit Beleg', raw(String(report.drawer.withSale)), 'Ohne Beleg', raw(String(report.drawer.manual))]))
+  if (report.operators) {
+    lines.push(row(['Bediener', raw(String(new Set(report.operators.map(p => p.employeeId)).size))]))
+    lines.push(row(['Name', 'Verkäufe', 'Umsatz', 'Stornos', 'Stornobetrag']))
+    for (const p of report.operators) lines.push(row([p.name, raw(String(p.sales)), amount(p.revenue), raw(String(p.reversals)), amount(p.reversalCents)]))
+  }
+  for (const [label, items] of [['Warengruppen', report.groups], ['Artikel', report.articles]] as const) {
+    if (!items) continue
+    lines.push(row([label, 'Menge', 'Brutto']))
+    for (const item of items) lines.push(row([item.name, raw(String(item.quantity)), amount(item.grossCents)]))
+  }
   lines.push(row(['Erstellt', csvTime(report.generatedAt)]))
   lines.push(row(['Hinweis', report.fiscal ? 'RKSV · Tagesbericht ab Inbetriebnahme' : 'DEMO – KEIN FISKALBELEG']))
   lines.push(row(['Beträge', 'Euro, Stornos und Entnahmen negativ']))
@@ -433,6 +460,12 @@ export function dailyReportCsv(report: DailyReport): string {
   ]))
   blank()
 
+  if (report.detail === false) {
+    lines.push(row(['Geprüfte Belege', raw(String(report.checkedReceipts))]))
+    lines.push(row(['Summe Umsatz', amount(report.revenueCents)]))
+    lines.push(row(['Summe Bargeldbewegung', amount(report.cashFlowCents)]))
+    return CSV_BOM + lines.join(CSV_NEWLINE) + CSV_NEWLINE
+  }
   lines.push(row(['Belege']))
   lines.push(row(['Referenz', 'Zeitpunkt', 'Art', 'Bezug', 'Betrag', 'Bar', 'Karte', 'Bartrinkgeld']))
   for (const receipt of report.receipts) {

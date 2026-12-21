@@ -86,11 +86,12 @@ export const operations: OperationsStorage = {
   cashMovement: (requestId, shiftId, kind, amountCents, reason, employeeId) =>
     book('cash_movement', { requestId, shiftId, kind, amountCents, reason, employeeId }),
   closeShift: (requestId, shiftId, countedCents, employeeId) => book('close_shift', { requestId, shiftId, countedCents, employeeId }),
-  async dailyReport(date) {
-    const row = await invoke<StoredReport>('daily_report', { date })
+  dailyReport: date => operations.periodReport!({ from: date, to: date, detail: true }),
+  async periodReport({ from: date, to, employeeId, detail }) {
+    const row = await invoke<StoredReport>('daily_report', { from: date, to, employeeId, detail })
     return {
       ...row,
-      date,
+      date, endDate: to,
       fiscal: row.fiscal,
       generatedAt: new Date().toISOString(),
       sales: { count: row.sales.count, amountCents: row.sales.grossCents },

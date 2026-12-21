@@ -257,6 +257,18 @@ async fn open_drawer(
 }
 
 #[tauri::command]
+async fn print_report(
+    app: tauri::AppHandle,
+    rows: Vec<devices::escpos::Row>,
+) -> Result<bool, String> {
+    if !matches!(rows.first(),Some(devices::escpos::Row::Text{text,..}) if text=="KASSENBERICHT – KEIN BELEG")
+    {
+        return Err("Berichtskopf fehlt.".into());
+    }
+    devices::print_document(app, rows, None).await
+}
+
+#[tauri::command]
 async fn print_receipt(
     app: tauri::AppHandle,
     register: State<'_, Register>,
@@ -441,10 +453,26 @@ fn save_business(
 fn daily_report(
     app: tauri::AppHandle,
     register: State<'_, Register>,
-    date: String,
+    date: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+    employee_id: Option<String>,
+    detail: Option<bool>,
 ) -> Result<store::DailyReport, String> {
-    let (from, to) = store::vienna_day_bounds(&date)?;
-    register.daily_report(&data_dir(&app)?, &from, &to)
+    let start = from.or(date).ok_or("Berichtsdatum fehlt.")?;
+    let (from, _) = store::vienna_day_bounds(&start)?;
+    let (_, to) = store::vienna_day_bounds(to.as_deref().unwrap_or(&start))?;
+    if employee_id.is_none() && detail.unwrap_or(true) {
+        register.daily_report(&data_dir(&app)?, &from, &to)
+    } else {
+        register.report_period(
+            &data_dir(&app)?,
+            &from,
+            &to,
+            employee_id.as_deref(),
+            detail.unwrap_or(true),
+        )
+    }
 }
 
 #[tauri::command(async)]
@@ -611,6 +639,7 @@ fn main() {
             devices::get_device_config,
             devices::get_device_tested,
             devices::set_device_tested,
+            print_report,
             print_receipt,
             save_device_config,
             devices::test_printer,

@@ -664,12 +664,22 @@ let printQueue = Promise.resolve()
 async function directPrint(sale: Printable, mode: ReceiptMode) {
   const devices = props.storage?.devices
   if (settings.value.receiptPrint !== 'direct' || !devices?.printReceipt) return false
+  const sent = await sendPrint(() => devices.printReceipt!(sale.saleId, mode, receiptRows(sale, mode)))
+  if (sent && mode === 'original' && lastReceipt.value?.saleId === sale.saleId) lastReceipt.value.mode = 'copy'
+  return sent
+}
+
+async function printReport(rows: import('./receipts/receipt').PrintRow[]) {
+  const send = props.storage?.devices?.printReport
+  return settings.value.receiptPrint === 'direct' && send ? sendPrint(() => send(rows)) : false
+}
+
+async function sendPrint(send: () => Promise<boolean>) {
+  const devices = props.storage?.devices
+  if (!devices) return false
   if (setup.queue.value) throw new Error('Zuerst die Windows-Warteschlange unter Geräte prüfen.')
   try {
-    const sent = await withTimeout(devices.printReceipt(sale.saleId, mode, receiptRows(sale, mode)),
-      DEVICE_TIMEOUTS.print, 'Druckergebnis unklar. Warteschlange prüfen.')
-    if (sent && mode === 'original' && lastReceipt.value?.saleId === sale.saleId) lastReceipt.value.mode = 'copy'
-    return sent
+    return await withTimeout(send(), DEVICE_TIMEOUTS.print, 'Druckergebnis unklar. Warteschlange prüfen.')
   } catch (problem) {
     if (isQueueUnclear(problem)) {
       setup.confirmed.value = false
@@ -1372,7 +1382,7 @@ function checkout(direct?: CardMode) {
       :busy="busy || phase === 'saving'" :card-confirmed="cardConfirmed"
       :api="storage?.terminal" :terminal="terminalState" @approved="approveTerminal"
       @card="confirmCard" @release="release" @settle="settle" />
-    <OperationsDialog v-if="modal === 'operations' && storage?.operations" :storage="storage.operations" :get-receipt="storage.getReceipt" :direct-copy="sale => directPrint(sale, 'copy')" :initial-tab="opsTab ?? (fiscalBlocked ? 'fiscal' : undefined)"
+    <OperationsDialog v-if="modal === 'operations' && storage?.operations" :storage="storage.operations" :print-report="printReport" :get-receipt="storage.getReceipt" :direct-copy="sale => directPrint(sale, 'copy')" :initial-tab="opsTab ?? (fiscalBlocked ? 'fiscal' : undefined)"
       :settings="settings" @settings="settings = $event"
       :has-terminal="!!storage.terminal" @terminal="openTool('terminal')"
       :has-devices="!!storage.devices" @setup="openTool('setup')" @devices="openTool('devices')" @completed="setup.mark($event)"

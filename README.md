@@ -594,3 +594,18 @@ Bei Direktdruck lösen **Beleg**, **Küchenbon** und **Kopie** sofort einen
 Auftrag aus. Papier prüfen. Bei fehlender Ausgabe zuerst die Warteschlange
 prüfen. Die Kasse wiederholt den Auftrag nicht automatisch. Keine Zahlung
 wiederholen. Über den Verlauf bleibt der Nachdruck möglich.
+
+## Kassenbericht und Gruppenprüfung
+
+Unter **Schicht → Tagesbericht** ein Bezugsdatum und dann **Tag**, **Woche**
+(Montag bis Sonntag), **Monat**, **Jahr** oder **Zeitraum** wählen. Von und
+Bis schließen beide Wiener Kalendertage ein. Mehrtägige Berichte zeigen
+Summen. Die Kasse prüft trotzdem jeden Beleg. Für einzelne Kopien **Tag**
+wählen. Die Auswahl eines Bedieners beschränkt die Auswertung nach Prüfung
+des Gesamtzeitraums. Stornos zählen beim Bediener der Gegenbuchung.
+
+**Warengruppen** und **Artikel** zeigen Mengen und Bruttoumsatz nach Rabatt
+und Storno. Beim Upgrade werden frühere Positionen dem aktuellen Sortiment
+zugeordnet, fehlende Zuordnungen heißen „Ohne Warengruppe“. Danach bleibt
+die Zuordnung vom Verkauf erhalten. Kassenbericht, Gruppenprüfung und
+Schichtabschluss getrennt drucken. Der CSV-Export enthält die Summen.

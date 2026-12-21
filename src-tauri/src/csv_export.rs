@@ -34,7 +34,9 @@ fn write_with(
     content: &str,
     write: impl Fn(&mut File, &[u8]) -> io::Result<()>,
 ) -> Result<PathBuf, String> {
-    let prefix = if filename.starts_with("arbeitszeit-") {
+    let prefix = if filename.starts_with("kassenbericht-") {
+        "kassenbericht-"
+    } else if filename.starts_with("arbeitszeit-") {
         "arbeitszeit-"
     } else {
         "tagesbericht-"
@@ -43,7 +45,16 @@ fn write_with(
         .strip_prefix(prefix)
         .and_then(|s| s.strip_suffix(".csv"))
         .ok_or(INVALID_NAME)?;
-    vienna_day_bounds(date).map_err(|_| INVALID_NAME)?;
+    if prefix == "kassenbericht-" {
+        let (from, to) = date.split_once("_").ok_or(INVALID_NAME)?;
+        if from > to {
+            return Err(INVALID_NAME.into());
+        }
+        vienna_day_bounds(from).map_err(|_| INVALID_NAME)?;
+        vienna_day_bounds(to).map_err(|_| INVALID_NAME)?;
+    } else {
+        vienna_day_bounds(date).map_err(|_| INVALID_NAME)?;
+    }
     private_directory(dir).map_err(|_| NO_DIRECTORY)?;
     for i in 0..=MAX_SUFFIX {
         let path = if i == 0 {
