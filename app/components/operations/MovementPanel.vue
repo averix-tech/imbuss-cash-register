@@ -156,8 +156,11 @@ async function submit(): Promise<void> {
           </div>
         </dl>
         <h4>Bisherige Bewegungen</h4>
-        <p v-if="shift.movements.length === 0" class="muted">Noch keine Einlagen oder Entnahmen.</p>
-        <ul v-else class="movement-list">
+        <ul class="movement-list">
+          <li>
+            <span>{{ formatViennaDateTime(shift.openedAt) }}<br>Anfangsbestand</span>
+            <strong>{{ formatEuro(shift.openingCents) }}</strong>
+          </li>
           <li v-for="movement in shift.movements" :key="movement.movementId">
             <span>
               {{ reference.movement(movement.movementId) }} · {{ formatViennaDateTime(movement.createdAt) }}<br>

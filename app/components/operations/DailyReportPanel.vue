@@ -43,6 +43,9 @@ const providers = computed(() => providerTotals(report.value))
 const failedChecks = computed(() => checks.value.filter(check => !check.ok))
 const empty = computed(() => !!report.value && report.value.journal.length === 0
   && report.value.receipts.length === 0 && report.value.movements.length === 0)
+const openings = computed(() => report.value?.shifts.filter(shift =>
+  report.value?.journal.some(entry => entry.kind === 'shift_open' && entry.shiftId === shift.shiftId),
+) ?? [])
 const locked = computed(() => busy.value || reportLoading.value)
 
 function load(date: string): void {
@@ -256,12 +259,18 @@ function step(days: number): void {
 
       <section class="card" aria-labelledby="report-movements">
         <h4 id="report-movements">Kassenbewegungen</h4>
-        <p v-if="report.movements.length === 0" class="muted">Keine Einlagen oder Entnahmen.</p>
+        <p v-if="!openings.length && !report.movements.length" class="muted">Keine Einlagen oder Entnahmen.</p>
         <table v-else class="data-table movements-table">
           <thead>
             <tr><th scope="col">Ref.</th><th scope="col">Zeit</th><th scope="col">Art</th><th scope="col">Grund</th><th scope="col" class="num">Betrag</th></tr>
           </thead>
           <tbody>
+            <tr v-for="shift in openings" :key="reference.shift(shift.shiftId)">
+              <th scope="row">{{ reference.shift(shift.shiftId) }}</th>
+              <td>{{ formatViennaDateTime(shift.openedAt) }}</td>
+              <td colspan="2">Anfangsbestand</td>
+              <td class="num">{{ formatEuro(shift.openingCents) }}</td>
+            </tr>
             <tr v-for="movement in report.movements" :key="movement.movementId">
               <th scope="row">{{ reference.movement(movement.movementId) }}</th>
               <td>{{ formatViennaDateTime(movement.createdAt) }}</td>

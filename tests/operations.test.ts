@@ -583,3 +583,19 @@ it('macht den Dialog während der Sonderbelegvorschau inert, hält den Fokus dar
   expect(document.activeElement).toBe(opener.element)
   dialog.unmount()
 })
+
+it('zeigt den Anfangsbestand ohne zusätzliche Einlage in beiden Bewegungslisten', async () => {
+  const { storage } = createMemoryStorage()
+  const shift = await storage.openShift('seed', 12345)
+  const movement = await mountDialog(storage, 'movement')
+  expect(normalize(movement.get('.movement-list li').text())).toContain('Anfangsbestand€ 123,45')
+  const report = emptyReport()
+  report.shifts = [shift]
+  report.journal.push({
+    entryId: 1, kind: 'shift_open', shiftId: shift.shiftId, createdAt: shift.openedAt,
+    saleId: null, movementId: null, amountCents: 12345, cashCents: 0, tipCents: 0,
+  })
+  storage.dailyReport.mockResolvedValue(report)
+  const dialog = await mountDialog(storage, 'report')
+  expect(normalize(dialog.get('.movements-table tbody').text())).toContain('Anfangsbestand€ 123,45')
+})
