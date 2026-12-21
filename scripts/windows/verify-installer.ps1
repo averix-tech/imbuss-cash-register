@@ -9,7 +9,7 @@
   übereinstimmender Prüfsumme.
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File verify-installer.ps1 -Path "E:\Imbuss_0.1.1_x64-setup.exe"
+  powershell -ExecutionPolicy Bypass -File verify-installer.ps1 -Path "E:\Imbuss_0.2.0_x64-setup.exe"
 #>
 [CmdletBinding()]
 param(
