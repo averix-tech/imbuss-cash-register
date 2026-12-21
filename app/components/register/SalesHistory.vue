@@ -38,6 +38,7 @@ const props = defineProps<{
   hasMore?: boolean
   hasPrevious?: boolean
   shiftClosed?: boolean
+  operatorRequired?: boolean
   commissioned?: boolean
   closed?: boolean
   filters?: HistorySearch
@@ -204,7 +205,7 @@ function saleLabel(sale: SaleHistoryEntry): string {
   return (sale.fiscal ? 'Beleg Nr. ' + sale.fiscal.receiptId : 'DEMO') + ' · Vorgang V-' + sale.saleId
 }
 function openStorno(sale: SaleHistoryEntry): void {
-  if (locked.value || historicDemo(sale) || props.closed || sale.reversed || props.shiftClosed) return
+  if (locked.value || historicDemo(sale) || props.closed || sale.reversed || props.shiftClosed || props.operatorRequired) return
   pendingSaleId.value = sale.saleId
   reason.value = ''
   submitted.value = false
@@ -403,6 +404,7 @@ onUnmounted(() => {
 
       <div class="dialog-body">
         <p v-if="error" class="notice notice--error" role="alert">{{ error }}</p>
+        <p v-if="operatorRequired" class="notice notice--warning">Für ein Storno zuerst einen Bediener wählen.</p>
         <p v-if="shiftClosed && !closed && sales.length" class="notice notice--warning">
           Vor einem Storno bitte unter „Schicht“ eine Schicht eröffnen.
         </p>
@@ -420,6 +422,7 @@ onUnmounted(() => {
             <header class="sale-head">
               <div>
                 <h3>{{ saleLabel(sale) }}</h3>
+                <p v-if="sale.employeeName" class="sale-time">Bediener: {{ sale.employeeName }}</p>
                 <p v-if="sale.timestamp" class="sale-time">
                   <Clock3 :size="14" aria-hidden="true" /> {{ sale.timestamp }}
                 </p>
@@ -561,7 +564,7 @@ onUnmounted(() => {
               <button
                 type="button"
                 class="storno-button"
-                :disabled="locked || shiftClosed || closed || historicDemo(sale)"
+                :disabled="locked || operatorRequired || shiftClosed || closed || historicDemo(sale)"
                 :aria-label="`${saleLabel(sale)} stornieren`"
                 @click="openStorno(sale)"
               >

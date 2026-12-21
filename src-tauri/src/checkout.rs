@@ -287,7 +287,11 @@ fn boundary(point: &'static str) {
 }
 
 #[derive(Default)]
-pub struct Register(Mutex<RegisterState>, Mutex<()>);
+pub struct Register(
+    Mutex<RegisterState>,
+    Mutex<()>,
+    Mutex<crate::store::staff::Login>,
+);
 
 pub const NOT_EMPTY: &str = "Diese Kasse enthält bereits Daten. Nur auf einer unbenutzten Ersatzkasse wiederherstellen. Vorhandene Daten bleiben erhalten.";
 
@@ -490,6 +494,7 @@ impl Register {
         previous_id: Option<String>,
     ) -> Result<String, String> {
         self.with_session(dir, Access::Write, |session| {
+            self.operator(session, request.employee_id.as_deref())?;
             session.reserve(request, previous_id.as_deref())
         })
     }
@@ -636,6 +641,52 @@ impl Register {
         })
     }
 
+    pub fn list_employees(&self, dir: &Path) -> Result<Vec<crate::store::staff::Employee>, String> {
+        self.with_session(dir, Access::Read, |s| s.store.employees())
+    }
+    pub fn verify_employee_pin(&self, dir: &Path, id: &str, pin: &str) -> Result<(), String> {
+        self.with_session(dir, Access::Read, |s| {
+            self.2
+                .lock()
+                .map_err(|_| UNAVAILABLE)?
+                .verify(&s.store, id, pin)
+        })
+    }
+    fn operator(&self, s: &Session, id: Option<&str>) -> Result<(), String> {
+        self.2
+            .lock()
+            .map_err(|_| UNAVAILABLE)?
+            .authorize(&s.store, id, false)
+    }
+    pub fn require_manager(&self, dir: &Path) -> Result<(), String> {
+        self.with_session(dir, Access::Read, |s| self.manager(s))
+    }
+    fn manager(&self, s: &Session) -> Result<(), String> {
+        let auth = self.2.lock().map_err(|_| UNAVAILABLE)?;
+        auth.authorize(&s.store, auth.current.as_deref(), true)
+    }
+    pub fn save_employee(
+        &self,
+        dir: &Path,
+        request: crate::store::staff::EmployeeRequest,
+    ) -> Result<(), String> {
+        self.with_session(dir, Access::Settled, |s| {
+            if s.store.employee_saved(&request)? {
+                return Ok(());
+            }
+            self.manager(s)?;
+            if s.store.pending_movement()?.is_some() {
+                return Err("Bitte zuerst die letzte Kassenbewegung abgleichen.".into());
+            }
+            s.ledger_change(|store| store.save_employee(&request))?;
+            let mut auth = self.2.lock().map_err(|_| UNAVAILABLE)?;
+            if auth.current.as_ref() == Some(&request.id) {
+                auth.current = None;
+            }
+            Ok(())
+        })
+    }
+
     pub fn get_settings(&self, dir: &Path) -> Result<crate::store::Settings, String> {
         self.with_session(dir, Access::Read, |session| {
             session.check_pair()?;
@@ -650,6 +701,7 @@ impl Register {
         settings: crate::store::Settings,
     ) -> Result<(), String> {
         self.with_session(dir, Access::Settled, |session| {
+            self.manager(session)?;
             if session.store.settings_saved(id, &settings)? {
                 return Ok(());
             }
@@ -667,6 +719,7 @@ impl Register {
     /// Katalogänderungen sind nur ohne offene oder ungeklärte Zahlung erlaubt.
     pub fn save_catalog(&self, dir: &Path, catalog: Catalog) -> Result<Catalog, String> {
         self.with_session(dir, Access::Settled, |session| {
+            self.manager(session)?;
             session.ledger_change(|store| store.save_catalog(catalog).map_err(financial_error))
         })
     }
@@ -712,6 +765,7 @@ impl Register {
         request: ReverseSaleRequest,
     ) -> Result<SaleResult, String> {
         self.with_session(dir, Access::Settled, |session| {
+            self.operator(session, request.employee_id.as_deref())?;
             session.ledger_change(|store| store.reverse_sale(&request).map_err(financial_error))
         })
     }
@@ -769,6 +823,7 @@ impl Register {
             {
                 return Ok(());
             }
+            self.manager(s)?;
             s.ledger_change(|store| store.save_business(&business).map_err(financial_error))
         })
     }
@@ -806,6 +861,7 @@ impl Register {
             {
                 return Ok(shift);
             }
+            self.operator(session, request.employee_id.as_deref())?;
             session.ledger_change(|store| store.open_shift(&request).map_err(financial_error))
         })
     }
@@ -819,6 +875,7 @@ impl Register {
 
     pub fn prepare_movement(&self, dir: &Path, request: CashMovementRequest) -> Result<(), String> {
         self.with_session(dir, Access::Settled, |s| {
+            self.operator(s, request.employee_id.as_deref())?;
             s.ledger_change(|store| store.prepare_movement(&request))
         })
     }
@@ -865,6 +922,7 @@ impl Register {
             if session.store.pending_movement()?.is_some() {
                 return Err("Bitte zuerst die letzte Kassenbewegung abgleichen.".into());
             }
+            self.operator(session, request.employee_id.as_deref())?;
             session.ledger_change(|store| store.close_shift(&request).map_err(financial_error))
         })
     }
@@ -2551,6 +2609,7 @@ mod tests {
     fn bosna(id: &str) -> SaleRequest {
         let product = catalog::product("bosna").unwrap();
         SaleRequest {
+            employee_id: None,
             request_id: id.into(),
             lines: vec![SaleLine {
                 product_id: "bosna".into(),
@@ -2582,6 +2641,7 @@ mod tests {
                 .open_shift(
                     path,
                     OpenShiftRequest {
+                        employee_id: None,
                         request_id: "test-schicht".into(),
                         opening_cents: 0,
                     },
@@ -2830,6 +2890,7 @@ mod tests {
             .reverse_sale(
                 &dir.0,
                 ReverseSaleRequest {
+                    employee_id: None,
                     request_id: "rev".into(),
                     sale_id: sale.sale_id,
                     reason: "Reklamation".into(),
@@ -3362,6 +3423,7 @@ mod tests {
                     r.close_shift(
                         d,
                         CloseShiftRequest {
+                            employee_id: None,
                             request_id: "abschluss".into(),
                             shift_id: 1,
                             counted_cents: 0,
@@ -3403,6 +3465,7 @@ mod tests {
                     r.reverse_sale(
                         d,
                         ReverseSaleRequest {
+                            employee_id: None,
                             request_id: "s-rev".into(),
                             sale_id: 1,
                             reason: "Retour".into(),
@@ -3421,6 +3484,7 @@ mod tests {
                     r.reverse_sale(
                         d,
                         ReverseSaleRequest {
+                            employee_id: None,
                             request_id: "k-rev".into(),
                             sale_id: 1,
                             reason: "Retour".into(),
@@ -3761,6 +3825,64 @@ mod tests {
     /// Migration abschließbar; neue Zahlungen brauchen eine offene Schicht,
     /// und eine offene Zahlung verhindert den Schichtabschluss.
     #[test]
+    fn operator_survives_reserved_sale_but_login_expires() {
+        let dir = Directory::new();
+        let d = &dir.0;
+        let r = Register::default();
+        r.recover(d).unwrap();
+        let employee = |id: &str, role: &str, pin: &str| {
+            serde_json::from_value(serde_json::json!({"requestId":id,"id":id,"name":"Monika","active":true,"role":role,"pin":pin})).unwrap()
+        };
+        assert!(r
+            .save_employee(d, employee("1", "mitarbeiter", ""))
+            .is_err());
+        assert!(r.save_employee(d, employee("1", "leitung", "12")).is_err());
+        r.save_employee(d, employee("1", "leitung", "1234"))
+            .unwrap();
+        r.save_employee(d, employee("1", "leitung", "1234"))
+            .unwrap();
+        let open = OpenShiftRequest {
+            employee_id: Some("1".into()),
+            request_id: "open".into(),
+            opening_cents: 0,
+        };
+        assert!(r.open_shift(d, open.clone()).is_err());
+        r.verify_employee_pin(d, "1", "1234").unwrap();
+        assert_eq!(
+            r.open_shift(d, open).unwrap().opened_by_name.as_deref(),
+            Some("Monika")
+        );
+        r.save_employee(d, employee("2", "mitarbeiter", ""))
+            .unwrap();
+        r.verify_employee_pin(d, "2", "").unwrap();
+        assert!(r.save_settings(d, "forbidden", Default::default()).is_err());
+        let mut req = bosna("staff-sale");
+        req.payments[0].confirmed = false;
+        assert!(r.reserve(d, req.clone(), None).is_err());
+        req.employee_id = Some("2".into());
+        r.reserve(d, req.clone(), None).unwrap();
+        drop(r);
+        let r = Register::default();
+        let pending = r.recover(d).unwrap().unwrap();
+        assert_eq!(pending.request, req);
+        let sale = r.save(planned(&pending.request), None).unwrap();
+        let receipt = r.get_receipt(d, sale.sale_id).unwrap();
+        assert_eq!(receipt.employee_id, req.employee_id);
+        assert_eq!(receipt.employee_name.as_deref(), Some("Monika"));
+        let mut changed = planned(&req);
+        changed.employee_id = Some("1".into());
+        assert!(r.save(changed, None).is_err());
+        r.recover(d).unwrap();
+        for _ in 0..5 {
+            assert!(r.verify_employee_pin(d, "1", "1235").is_err());
+        }
+        assert!(r
+            .verify_employee_pin(d, "1", "1234")
+            .unwrap_err()
+            .contains("30 Sekunden"));
+    }
+
+    #[test]
     fn open_payment_survives_migration_and_shift_rules_apply() {
         let dir = Directory::new();
         let register = Register::default();
@@ -3771,6 +3893,8 @@ mod tests {
         sql(
             &dir.0.join("demo.sqlite3"),
             "DROP TABLE journal_entries; DROP TABLE cash_movements; DROP TABLE shifts; \
+             ALTER TABLE sales DROP COLUMN employee_id; ALTER TABLE sales DROP COLUMN employee_name; \
+             DROP TABLE employee_requests; DROP TABLE employees; \
              PRAGMA user_version = 6;",
         );
         let register = Register::default();
@@ -3798,6 +3922,7 @@ mod tests {
                 .reverse_sale(
                     &dir.0,
                     ReverseSaleRequest {
+                        employee_id: None,
                         request_id: "r".into(),
                         sale_id: sale.sale_id,
                         reason: "Retour".into(),
@@ -3811,6 +3936,7 @@ mod tests {
             .open_shift(
                 &dir.0,
                 OpenShiftRequest {
+                    employee_id: None,
                     request_id: "s1".into(),
                     opening_cents: 1000,
                 },
@@ -3820,6 +3946,7 @@ mod tests {
             .reserve(&dir.0, next, Some("offen".into()))
             .unwrap();
         let closing = CloseShiftRequest {
+            employee_id: None,
             request_id: "s1-ende".into(),
             shift_id: shift.shift_id,
             counted_cents: 1000,
@@ -3903,6 +4030,7 @@ mod tests {
             r.open_shift(
                 d,
                 OpenShiftRequest {
+                    employee_id: None,
                     request_id: "auf".into(),
                     opening_cents: 1_000,
                 },
@@ -3917,6 +4045,7 @@ mod tests {
                     r.open_shift(
                         d,
                         OpenShiftRequest {
+                            employee_id: None,
                             request_id: "auf".into(),
                             opening_cents: 1_000,
                         },
@@ -3944,6 +4073,7 @@ mod tests {
                 r.close_shift(
                     d,
                     CloseShiftRequest {
+                        employee_id: None,
                         request_id: "zu".into(),
                         shift_id: 1,
                         counted_cents: 990,
@@ -4149,6 +4279,7 @@ mod tests {
             .open_shift(
                 dir,
                 OpenShiftRequest {
+                    employee_id: None,
                     request_id: "auf".into(),
                     opening_cents: 10_000,
                 },
@@ -4159,6 +4290,7 @@ mod tests {
             ("aus", crate::store::CashMovementKind::Withdrawal, 500),
         ] {
             let req = CashMovementRequest {
+                employee_id: None,
                 shift_id: shift.shift_id,
                 request_id: id.into(),
                 kind,
@@ -4185,6 +4317,7 @@ mod tests {
                 .reverse_sale(
                     dir,
                     ReverseSaleRequest {
+                        employee_id: None,
                         request_id: id.into(),
                         sale_id,
                         reason: "Retour".into(),
@@ -4199,6 +4332,7 @@ mod tests {
             .close_shift(
                 dir,
                 CloseShiftRequest {
+                    employee_id: None,
                     request_id: "zu".into(),
                     shift_id: shift.shift_id,
                     counted_cents: expected - 20,
@@ -4210,6 +4344,7 @@ mod tests {
             .open_shift(
                 dir,
                 OpenShiftRequest {
+                    employee_id: None,
                     request_id: "auf2".into(),
                     opening_cents: expected - 20,
                 },
@@ -4219,6 +4354,7 @@ mod tests {
             .reverse_sale(
                 dir,
                 ReverseSaleRequest {
+                    employee_id: None,
                     request_id: "karte2-storno".into(),
                     sale_id: 3,
                     reason: "Retour".into(),
@@ -4337,6 +4473,7 @@ mod tests {
     fn movement(id: &str, deposit: bool, amount_cents: i64) -> CashMovementRequest {
         use crate::store::CashMovementKind;
         CashMovementRequest {
+            employee_id: None,
             shift_id: 1,
             request_id: id.into(),
             kind: if deposit {
@@ -4375,6 +4512,7 @@ mod tests {
             .close_shift(
                 d,
                 CloseShiftRequest {
+                    employee_id: None,
                     shift_id: 1,
                     request_id: "ende".into(),
                     counted_cents: 500,

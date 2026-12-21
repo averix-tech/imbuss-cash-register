@@ -578,3 +578,25 @@ und PINs bei der Eingabe vor fremden Blicken schützen.
 Im Zahlungsdialog bleibt der Ziffernblock sichtbar. Bei geteilter Zahlung das
 Feld für den Kartenanteil antippen und eingeben, danach auf Bargeld wechseln.
 Ziel über dem Ziffernblock und beide Beträge vor der Freigabe prüfen.
+
+## Mitarbeiter und Schichtwechsel
+
+1. **Schicht → Mitarbeiter → + Mitarbeiter** wählen. Die erste Person erhält
+   die Rolle Leitung. Mindestens eine Leitung muss aktiv bleiben. Für die
+   Leitung eine PIN setzen, sonst kann jeder am Gerät diese Rolle auswählen.
+2. Unter **Bediener wählen** den eigenen Namen und gegebenenfalls die PIN
+   eingeben. Nach fünf Fehlversuchen ist die Person 30 Sekunden gesperrt.
+   Nach jedem Neustart erneut anmelden. Eine bereits vorgemerkte Zahlung
+   unter dem ursprünglichen Namen abgleichen und abschließen.
+3. Als Leitung weitere Personen anlegen, bearbeiten oder über **Aktiv**
+   deaktivieren. Ein leeres PIN-Feld behält die bisherige PIN. Zum Entfernen
+   **PIN entfernen** wählen. Nach Änderung des eigenen Eintrags erneut anmelden.
+   Bei Bedienerwechsel den neuen Namen oben kontrollieren.
+4. Zum Wechsel den Bestand zählen und die Schicht abschließen. **Schicht
+   übergeben** wählen und die nächste Person anmelden. Den vorgeschlagenen
+   Anfangsbestand mit dem übergebenen Bargeld vergleichen, gegebenenfalls
+   korrigieren und die Schicht eröffnen. Der Tagesbericht kann später folgen.
+
+Verlauf und Kundenbeleg zeigen den bei Buchung gespeicherten Namen. Frühere
+Abschlüsse nennen die Personen bei Eröffnung und Abschluss. Alte Buchungen
+ohne Mitarbeiterzuordnung bleiben unverändert.

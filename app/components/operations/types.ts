@@ -6,10 +6,12 @@ import type { PaymentMethod, VatRate } from '../../domain/register'
 export type CashMovementKind = 'deposit' | 'withdrawal'
 
 /** Bereiche des Kassenbetriebsdialogs. */
-export type OperationsTab = 'settings' | 'shift' | 'movement' | 'report' | 'business' | 'fiscal' | 'backup'
+export type OperationsTab = 'staff' | 'settings' | 'shift' | 'movement' | 'report' | 'business' | 'fiscal' | 'backup'
 
 /** Gespeicherte Einlage oder Entnahme. Beträge sind immer positive ganze Cent. */
 export type CashMovement = {
+  employeeId?: string | null
+  employeeName?: string | null
   movementId: number
   /** Buchungs-ID der Anfrage, mit der die Bewegung gespeichert wurde. */
   requestId: string
@@ -43,6 +45,10 @@ export type ShiftStatus = 'open' | 'closed'
 
 /** Schicht mit Kassensturzdaten. Bei offener Schicht sind die Abschlussfelder null. */
 export type Shift = {
+  openedById?: string | null
+  openedByName?: string | null
+  closedById?: string | null
+  closedByName?: string | null
   openCardRefundCents: number
   openCardRefundCount: number
   openRequestId: string
@@ -167,6 +173,7 @@ export type Settings = { keyboard: 'auto' | 'always' | 'off' }
  * doppelt buchen und liefern das bereits gespeicherte Ergebnis.
  */
 export type OperationsStorage = {
+  staff?: import('../staff/staff').StaffStorage
   settings?: {
     get: () => Promise<Settings>
     save: (requestId: string, settings: Settings) => Promise<void>
@@ -180,7 +187,7 @@ export type OperationsStorage = {
   getShift: () => Promise<Shift | null>
   /** Abgeschlossene Schichten, neueste zuerst. */
   listShifts: () => Promise<Shift[]>
-  openShift: (requestId: string, openingCents: number) => Promise<Shift>
+  openShift: (requestId: string, openingCents: number, employeeId?: string) => Promise<Shift>
   /** Liefert die aktualisierte offene Schicht. amountCents ist immer positiv. */
   cashMovement: (
     requestId: string,
@@ -188,9 +195,10 @@ export type OperationsStorage = {
     kind: CashMovementKind,
     amountCents: number,
     reason: string,
+    employeeId?: string,
   ) => Promise<Shift>
   /** Liefert die abgeschlossene Schicht mit festgeschriebenem Soll, Ist und Differenz. */
-  closeShift: (requestId: string, shiftId: number, countedCents: number) => Promise<Shift>
+  closeShift: (requestId: string, shiftId: number, countedCents: number, employeeId?: string) => Promise<Shift>
   /** date: YYYY-MM-DD in Europe/Vienna. */
   dailyReport: (date: string) => Promise<DailyReport>
   /** Speichert die CSV-Datei. Liefert den Speicherort oder null bei Abbruch. */

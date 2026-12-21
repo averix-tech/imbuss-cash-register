@@ -95,6 +95,7 @@ fn split_card_single_charge_after_restart_and_original_provider_refund() {
         .reverse_sale(
             &d.0,
             ReverseSaleRequest {
+                employee_id: None,
                 request_id: "reverse-terminal".into(),
                 sale_id: sale.sale_id,
                 reason: "Test".into(),

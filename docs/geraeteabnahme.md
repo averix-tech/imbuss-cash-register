@@ -242,3 +242,10 @@ Fokuswechsel und **Fertig** prüfen. Passwort und PIN nur mit Testdaten ohne
 Bestätigung erproben. Automatisch, Immer und Aus testen. Nach dem Neustart
 Auswahl und unveränderten Gerätetest kontrollieren. Modell, Auflösung,
 Eingabeart, Ergebnis und Abweichungen protokollieren.
+
+### Bedienerwechsel
+
+Mit Testpersonal die Anmeldung mit und ohne PIN, die Sperre nach fünf
+Fehlversuchen und eine Übergabe prüfen. Eine reservierte Zahlung nach
+Neustart fortsetzen. Ursprünglichen Namen im Verlauf und auf 72 mm
+Druckbreite prüfen. Beide Namen im Schichtverlauf vergleichen.

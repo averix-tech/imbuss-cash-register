@@ -149,10 +149,12 @@ fn reverse_sale(
     request_id: String,
     sale_id: i64,
     reason: String,
+    employee_id: Option<String>,
 ) -> Result<SaleResult, String> {
     register.reverse_sale(
         &data_dir(&app)?,
         ReverseSaleRequest {
+            employee_id,
             request_id,
             sale_id,
             reason,
@@ -175,6 +177,40 @@ fn list_shifts(
     before_id: Option<i64>,
 ) -> Result<store::ShiftsPage, String> {
     register.list_shifts(&data_dir(&app)?, before_id)
+}
+
+#[tauri::command(async)]
+fn list_employees(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+) -> Result<Vec<store::staff::Employee>, String> {
+    register.list_employees(&data_dir(&app)?)
+}
+#[tauri::command(async)]
+fn save_employee(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    request: store::staff::EmployeeRequest,
+) -> Result<(), String> {
+    register.save_employee(&data_dir(&app)?, request)
+}
+#[tauri::command(async)]
+fn verify_employee_pin(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    id: String,
+    pin: String,
+) -> Result<(), String> {
+    register.verify_employee_pin(&data_dir(&app)?, &id, &zeroize::Zeroizing::new(pin))
+}
+#[tauri::command(async)]
+fn save_device_config(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    config: devices::DeviceConfig,
+) -> Result<(), String> {
+    register.require_manager(&data_dir(&app)?)?;
+    devices::save_device_config(app, config)
 }
 
 #[tauri::command(async)]
@@ -497,7 +533,7 @@ fn main() {
             devices::get_device_config,
             devices::get_device_tested,
             devices::set_device_tested,
-            devices::save_device_config,
+            save_device_config,
             devices::test_printer,
             devices::open_drawer,
             recover_checkout,
@@ -514,6 +550,9 @@ fn main() {
             reverse_sale,
             get_shift,
             list_shifts,
+            list_employees,
+            save_employee,
+            verify_employee_pin,
             get_settings,
             save_settings,
             open_shift,

@@ -704,7 +704,6 @@ pub fn get_device_config(app: tauri::AppHandle) -> Result<DeviceConfig, String> 
     load_config(&config_dir(&app)?)
 }
 
-#[tauri::command(async)]
 pub fn save_device_config(app: tauri::AppHandle, config: DeviceConfig) -> Result<(), String> {
     let _guard = Exclusive::acquire(&ACTIVE)?;
     store_config(&config_dir(&app)?, &config)

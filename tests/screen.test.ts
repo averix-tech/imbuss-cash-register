@@ -1951,3 +1951,38 @@ it('zeigt den Wiener Kalendertag auch vor Mitternacht UTC', () => {
     vi.useRealTimers()
   }
 })
+
+it('verlangt eine Bedienung und behält die Zuordnung nach Neustart der Reservierung', async () => {
+  const { operations } = shiftStorage()
+  await operations.openShift('shift', 1000)
+  const staff = {
+    list: vi.fn(async () => [{ id: 'm', name: 'Maria', active: true, role: 'mitarbeiter' as const, hasPin: false }]),
+    verify: vi.fn(), save: vi.fn(),
+  }
+  const storage = { ...ledger(), operations: { ...operations, staff } }
+  const saveSale = vi.fn()
+  const screen = mount(RegisterScreen, { props: { storage, saveSale } })
+  await flushPromises()
+  await screen.get('[aria-label^="Bosna hinzufügen"]').trigger('click')
+  await screen.get('.checkout-button').trigger('click')
+  expect(screen.text()).toContain('Bitte oben einen Bediener wählen')
+  const dialog = screen.get<HTMLDialogElement>('.topbar dialog')
+  dialog.element.close = vi.fn()
+  await dialog.get('.tiles button').trigger('click')
+  await flushPromises()
+  expect(staff.verify).toHaveBeenCalledWith('m', '')
+  expect(screen.get('.topbar .operator').text()).toBe('Maria')
+  await screen.get('.checkout-button').trigger('click')
+  await screen.get('.quick-button').trigger('click')
+  await screen.get('.confirm-button').trigger('click')
+  await flushPromises()
+  const request = storage.reserve.mock.calls[0]![0]
+  expect(request.employeeId).toBe('m')
+  screen.unmount()
+  const recoverCheckout = async () => ({ request, reserved: true, result: null })
+  const next = mount(RegisterScreen, { props: { storage, saveSale, recoverCheckout } })
+  await flushPromises()
+  expect(next.get('.topbar .operator').text()).toContain('Bediener wählen')
+  await next.get('.settle').trigger('click')
+  expect(saveSale).toHaveBeenCalledWith(expect.objectContaining({ employeeId: 'm' }), null)
+})

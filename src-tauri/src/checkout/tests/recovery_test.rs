@@ -187,6 +187,7 @@ fn crash_at_every_commit_boundary_of_card_sale_is_recovered_exactly_once() {
 fn crash_at_every_commit_boundary_of_reversal_keeps_one_reversal() {
     let base = Directory::new();
     let reversal = ReverseSaleRequest {
+        employee_id: None,
         request_id: "storno".into(),
         sale_id: 1,
         reason: "Retour".into(),
@@ -773,6 +774,7 @@ fn transferred_fiscal_stock_needs_last_receipt_before_booking() {
         copy.open_shift(
             &restored,
             OpenShiftRequest {
+                employee_id: None,
                 request_id: "ersatz".into(),
                 opening_cents: 0
             }
@@ -868,6 +870,7 @@ fn transferred_fiscal_stock_needs_last_receipt_before_booking() {
     reg.reverse_sale(
         &live,
         ReverseSaleRequest {
+            employee_id: None,
             request_id: "storno-live".into(),
             sale_id: v2,
             reason: "Retour".into(),

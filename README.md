@@ -554,3 +554,13 @@ Maus und Tastaturfokus ein, **Aus** deaktiviert die eingeblendete Tastatur.
 Die Auswahl liegt im Kassenbestand (Schema 11) und verändert keinen Gerätetest.
 Der Ziffernblock im Zahlungsdialog bleibt verfügbar. Bei **Bar + Karte** zuerst
 das gewünschte Feld antippen. Die Beschriftung über dem Block zeigt das Ziel.
+
+## Mitarbeiter und Übergabe
+
+Ohne Mitarbeiter bleibt die Bedienung anonym. Unter **Schicht → Mitarbeiter**
+zuerst eine Leitung anlegen. Die Leitung verwaltet das Team, das Sortiment,
+den Belegkopf und die Einstellungen. Mit einer optionalen PIN (4 bis 6 Ziffern)
+lässt sich die Auswahl absichern. Nach dem Start oben einen Namen wählen.
+Die Kasse speichert die Bedienung bei Verkauf, Storno, Kassenbewegung und
+Schichtbeginn bzw. -ende. Eine reservierte Zahlung behält ihre Zuordnung.
+**Schicht übergeben** übernimmt den gezählten Endbestand als Vorschlag.

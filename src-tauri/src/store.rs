@@ -23,13 +23,14 @@ const MIGRATION_0006: &str = include_str!("../migrations/0006_integrity.sql");
 const MIGRATION_0007: &str = include_str!("../migrations/0007_operations.sql");
 const MIGRATION_0010: &str = include_str!("../migrations/0010_button_art.sql");
 /// Aktuelle Schemaversion (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 11;
+pub const SCHEMA_VERSION: i64 = 12;
 
 mod fiscal;
 pub(crate) use fiscal::CardPinStatus;
 #[cfg(test)]
 pub(crate) use fiscal::{test_card, test_card_activity, test_time, test_without_pin};
 mod operations;
+pub mod staff;
 pub(crate) use operations::check_journal_complete;
 #[cfg(test)]
 pub use operations::CashMovementKind;
@@ -59,6 +60,7 @@ pub(crate) fn ensure_known_schema(conn: &Connection) -> Result<i64, String> {
                 || !table_has_column(conn, "fiscal_receipts", "receipt")?
                 || !table_has_column(conn, "fiscal_events", "event")?
                 || !table_has_column(conn, "payments", "tip_cents")?))
+        || (version >= 12 && !table_has_column(conn, "sales", "employee_id")?)
         || (version >= 11 && !table_has_column(conn, "settings", "value")?)
         || (version >= 10 && !table_has_column(conn, "catalog_products", "button_art")?)
     {
@@ -203,6 +205,8 @@ pub struct Payment {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaleRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_id: Option<String>,
     pub request_id: String,
     #[serde(default)]
     pub lines: Vec<SaleLine>,
@@ -230,6 +234,8 @@ pub struct SaleResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReverseSaleRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_id: Option<String>,
     pub request_id: String,
     pub sale_id: i64,
     pub reason: String,
@@ -306,6 +312,8 @@ pub struct SalesPage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaleRecord {
+    pub employee_id: Option<String>,
+    pub employee_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<crate::payments::State>,
     pub fiscal: Option<serde_json::Value>,
@@ -483,7 +491,8 @@ impl Store {
                         && stored.confirmed == current.confirmed
                 });
 
-        if lines_match
+        if staff::sale_employee(conn, stored.id)?.0 == validated.employee_id
+            && lines_match
             && payments_match
             && verified.vat == validated.order.vat_breakdown
             && stored.note == validated.order.note
@@ -643,8 +652,8 @@ impl Store {
         tx.execute(
             "INSERT INTO sales \
              (request_id, created_at, is_demo_bar_sale, total_cents, note, discount_cents, \
-              change_cents, parked_order_id, is_reversal, reversal_of_sale_id, reversal_reason) \
-             VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?7, ?2, ?3, ?4, ?5, ?6, 0, NULL, NULL)",
+              change_cents, parked_order_id, is_reversal, reversal_of_sale_id, reversal_reason,employee_id,employee_name) \
+             VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?7, ?2, ?3, ?4, ?5, ?6, 0, NULL, NULL,?8,?9)",
             params![
                 validated.request_id,
                 validated.order.total_cents,
@@ -653,7 +662,7 @@ impl Store {
                 validated.change_cents,
                 validated.parked_order_id.as_deref(),
                 // Steuerlicher Barumsatz (§ 131b BAO): Bar, Karte und Split.
-                true,
+                true,validated.employee_id,staff::snapshot(&tx,validated.employee_id.as_deref())?,
             ],
         )
         .map_err(|e| format!("Bestellung konnte nicht gespeichert werden: {e}"))?;
@@ -978,6 +987,7 @@ impl Store {
         if let Some(existing) = load_sale_header_by_request(&tx, &request.request_id)? {
             if existing.is_reversal
                 && existing.reversal_of_sale_id == Some(request.sale_id)
+                && staff::sale_employee(&tx, existing.id)?.0 == request.employee_id
                 && existing.reversal_reason.as_deref() == Some(reason)
             {
                 let verified = verify_reversal_sale(&tx, &existing)?;
@@ -1027,15 +1037,15 @@ impl Store {
         tx.execute(
             "INSERT INTO sales \
              (request_id, created_at, is_demo_bar_sale, total_cents, note, discount_cents, \
-              change_cents, parked_order_id, is_reversal, reversal_of_sale_id, reversal_reason) \
-             VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 1, ?2, '', ?3, ?4, NULL, 1, ?5, ?6)",
+              change_cents, parked_order_id, is_reversal, reversal_of_sale_id, reversal_reason,employee_id,employee_name) \
+             VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 1, ?2, '', ?3, ?4, NULL, 1, ?5, ?6,?7,?8)",
             params![
                 request.request_id,
                 neg_total,
                 neg_discount,
                 neg_change,
                 request.sale_id,
-                reason
+                reason,request.employee_id,staff::snapshot(&tx,request.employee_id.as_deref())?
             ],
         )
         .map_err(|e| format!("Storno konnte nicht gespeichert werden: {e}"))?;
@@ -1820,7 +1830,10 @@ fn build_sale_record(
         None => None,
     };
     let reversed_by_sale_id = reversal_header.as_ref().map(|reversal| reversal.id);
+    let (employee_id, employee_name) = staff::sale_employee(conn, header.id)?;
     Ok(SaleRecord {
+        employee_id,
+        employee_name,
         terminal: None,
         fiscal: fiscal::sale_receipt(conn, header.id)?,
         business: operations::receipt_business(conn, header.id)?,
@@ -2151,6 +2164,10 @@ fn migrate_database(conn: &mut Connection) -> Result<(), String> {
             tx.execute_batch(include_str!("../migrations/0011_settings.sql"))
                 .map_err(|e| format!("Einstellungen konnten nicht angelegt werden: {e}"))?;
         }
+        if version < 12 && !table_has_column(&tx, "sales", "employee_id")? {
+            tx.execute_batch(include_str!("../migrations/0012_employees.sql"))
+                .map_err(|e| format!("Mitarbeiter konnten nicht angelegt werden: {e}"))?;
+        }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
             .map_err(|e| format!("Schemaversion konnte nicht gespeichert werden: {e}"))?;
         #[cfg(test)]
@@ -2287,6 +2304,7 @@ struct ValidatedOrder {
 }
 
 struct ValidatedSale {
+    employee_id: Option<String>,
     request_id: String,
     order: ValidatedOrder,
     payments: Vec<Payment>,
@@ -2629,6 +2647,7 @@ fn validate_sale(request: &SaleRequest) -> Result<ValidatedSale, String> {
     };
     let (payments, change_cents) = validate_payments(&request.payments, order.total_cents)?;
     Ok(ValidatedSale {
+        employee_id: request.employee_id.clone(),
         request_id: request.request_id.clone(),
         order,
         payments,

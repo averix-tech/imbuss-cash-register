@@ -91,6 +91,7 @@ fn sale_request(id: &str, cash: i64, tendered: i64) -> SaleRequest {
         });
     }
     SaleRequest {
+        employee_id: None,
         request_id: id.into(),
         lines: vec![line("kaesekrainer", 1), line("radler", 1)],
         note: String::new(),
@@ -112,6 +113,7 @@ fn cash_sale(store: &Store, id: &str) -> SaleResult {
 
 fn reverse(store: &Store, id: &str, sale_id: i64) -> Result<SaleResult, String> {
     store.reverse_sale(&ReverseSaleRequest {
+        employee_id: None,
         request_id: id.into(),
         sale_id,
         reason: "Retour".into(),
@@ -121,6 +123,7 @@ fn reverse(store: &Store, id: &str, sale_id: i64) -> Result<SaleResult, String> 
 fn open(store: &Store, id: &str, opening: i64) -> Shift {
     store
         .open_shift(&OpenShiftRequest {
+            employee_id: None,
             request_id: id.into(),
             opening_cents: opening,
         })
@@ -129,6 +132,7 @@ fn open(store: &Store, id: &str, opening: i64) -> Shift {
 
 fn movement(id: &str, kind: CashMovementKind, amount: i64) -> CashMovementRequest {
     CashMovementRequest {
+        employee_id: None,
         shift_id: 1,
         request_id: id.into(),
         kind,
@@ -139,6 +143,7 @@ fn movement(id: &str, kind: CashMovementKind, amount: i64) -> CashMovementReques
 
 fn close(id: &str, shift_id: i64, counted: i64) -> CloseShiftRequest {
     CloseShiftRequest {
+        employee_id: None,
         request_id: id.into(),
         shift_id,
         counted_cents: counted,
@@ -190,6 +195,8 @@ fn legacy_sales_reversals_and_refunds_are_journaled_exactly_once() {
     // Stand vor Phase 4: ohne Journal und Schichten.
     db.exec(
         "DROP TABLE journal_entries; DROP TABLE cash_movements; DROP TABLE shifts; \
+             ALTER TABLE sales DROP COLUMN employee_id; ALTER TABLE sales DROP COLUMN employee_name; \
+             DROP TABLE employee_requests; DROP TABLE employees; \
          PRAGMA user_version = 6;",
     );
     let journal = || {
@@ -303,6 +310,7 @@ fn shift_lifecycle_reconciles_split_sales_movements_and_difference() {
     assert_eq!(generation(&db), g0 + 1);
     assert!(store
         .open_shift(&OpenShiftRequest {
+            employee_id: None,
             request_id: "s1".into(),
             opening_cents: 1
         })
@@ -310,6 +318,7 @@ fn shift_lifecycle_reconciles_split_sales_movements_and_difference() {
     assert_eq!(
         store
             .open_shift(&OpenShiftRequest {
+                employee_id: None,
                 request_id: "s-zweite".into(),
                 opening_cents: 0
             })
@@ -929,6 +938,7 @@ fn parallel_identical_requests_book_once() {
     let g0 = generation(&db);
     let shift = all_same(|| {
         store.open_shift(&OpenShiftRequest {
+            employee_id: None,
             request_id: "auf".into(),
             opening_cents: 5_000,
         })
@@ -949,6 +959,7 @@ fn parallel_identical_requests_book_once() {
     store.save_business(&business).unwrap();
     store
         .open_shift(&OpenShiftRequest {
+            employee_id: None,
             request_id: "auf".into(),
             opening_cents: 5_000,
         })

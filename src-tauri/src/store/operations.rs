@@ -100,6 +100,8 @@ impl JournalKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenShiftRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_id: Option<String>,
     pub request_id: String,
     pub opening_cents: i64,
 }
@@ -108,6 +110,8 @@ pub struct OpenShiftRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CashMovementRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_id: Option<String>,
     pub shift_id: i64,
     pub request_id: String,
     pub kind: CashMovementKind,
@@ -119,6 +123,8 @@ pub struct CashMovementRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloseShiftRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_id: Option<String>,
     pub request_id: String,
     pub shift_id: i64,
     pub counted_cents: i64,
@@ -130,6 +136,8 @@ pub struct CloseShiftRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CashMovement {
+    pub employee_id: Option<String>,
+    pub employee_name: Option<String>,
     pub movement_id: i64,
     pub request_id: String,
     pub shift_id: i64,
@@ -146,6 +154,10 @@ pub struct CashMovement {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Shift {
+    pub opened_by_id: Option<String>,
+    pub opened_by_name: Option<String>,
+    pub closed_by_id: Option<String>,
+    pub closed_by_name: Option<String>,
     pub tip_cents: i64,
     pub open_request_id: String,
     pub close_request_id: Option<String>,
@@ -571,7 +583,7 @@ fn load_movements(
 ) -> Result<Vec<CashMovement>, String> {
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT id, request_id, shift_id, created_at, kind, amount_cents, reason \
+            "SELECT id, request_id, shift_id, created_at, kind, amount_cents, reason, employee_id,employee_name \
              FROM cash_movements WHERE {filter} ORDER BY id ASC"
         ))
         .map_err(sql("Kassenbewegungen konnten nicht gelesen werden"))?;
@@ -585,6 +597,8 @@ fn load_movements(
                 r.get::<_, String>(4)?,
                 r.get::<_, i64>(5)?,
                 r.get::<_, String>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<String>>(8)?,
             ))
         })
         .map_err(sql("Kassenbewegungen konnten nicht gelesen werden"))?
@@ -592,8 +606,20 @@ fn load_movements(
         .map_err(sql("Kassenbewegungen konnten nicht gelesen werden"))?;
     rows.into_iter()
         .map(
-            |(movement_id, request_id, shift_id, created_at, kind, amount_cents, reason)| {
+            |(
+                movement_id,
+                request_id,
+                shift_id,
+                created_at,
+                kind,
+                amount_cents,
+                reason,
+                employee_id,
+                employee_name,
+            )| {
                 Ok(CashMovement {
+                    employee_id,
+                    employee_name,
                     movement_id,
                     request_id,
                     shift_id,
@@ -724,6 +750,10 @@ fn open_card_refunds(conn: &Connection, entry: &JournalEntry) -> Result<(i64, i6
 }
 
 struct ShiftRow {
+    opened_by_id: Option<String>,
+    opened_by_name: Option<String>,
+    closed_by_id: Option<String>,
+    closed_by_name: Option<String>,
     open_request_id: String,
     id: i64,
     opened_at: String,
@@ -738,10 +768,14 @@ struct ShiftRow {
 }
 
 const SHIFT_COLUMNS: &str = "id, open_request_id, opened_at, opening_cents, open_slot, \
-     close_request_id, closed_at, counted_cents, expected_cents, difference_cents, close_note";
+     close_request_id, closed_at, counted_cents, expected_cents, difference_cents, close_note,opened_by_id,opened_by_name,closed_by_id,closed_by_name";
 
 fn shift_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ShiftRow> {
     Ok(ShiftRow {
+        opened_by_id: r.get(11)?,
+        opened_by_name: r.get(12)?,
+        closed_by_id: r.get(13)?,
+        closed_by_name: r.get(14)?,
         open_request_id: r.get(1)?,
         id: r.get(0)?,
         opened_at: r.get(2)?,
@@ -774,6 +808,10 @@ fn summarize_shift(conn: &Connection, row: ShiftRow, verify: bool) -> Result<Shi
     let entries = load_journal(conn, "shift_id = ?1", &[&row.id])?;
     let movements = load_movements(conn, "shift_id = ?1", &[&row.id])?;
     let mut shift = Shift {
+        opened_by_id: row.opened_by_id,
+        opened_by_name: row.opened_by_name,
+        closed_by_id: row.closed_by_id,
+        closed_by_name: row.closed_by_name,
         tip_cents: 0,
         open_request_id: row.open_request_id,
         close_request_id: row.close_request_id.clone(),
@@ -896,6 +934,7 @@ pub(super) fn ensure_request_unused(conn: &Connection, request_id: &str) -> Resu
             "SELECT EXISTS(SELECT 1 FROM sales WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM fiscal_receipts WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM shifts WHERE open_request_id = ?1 OR close_request_id = ?1) \
+             OR EXISTS(SELECT 1 FROM employee_requests WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM settings_requests WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM cash_movements WHERE request_id = ?1)",
             [request_id],
@@ -981,7 +1020,7 @@ fn replay_open(conn: &Connection, request: &OpenShiftRequest) -> Result<Option<S
         .optional()
         .map_err(sql("Schicht konnte nicht gelesen werden"))?;
     let Some(row) = row else { return Ok(None) };
-    if row.opening_cents != request.opening_cents {
+    if row.opened_by_id != request.employee_id || row.opening_cents != request.opening_cents {
         return Err(REUSED_REQUEST.into());
     }
     summarize_shift(conn, row, true).map(Some)
@@ -996,7 +1035,8 @@ fn replay_movement(
     let Some(movement) = found.into_iter().next() else {
         return Ok(None);
     };
-    if movement.shift_id != request.shift_id
+    if movement.employee_id != request.employee_id
+        || movement.shift_id != request.shift_id
         || movement.kind != request.kind
         || movement.amount_cents != request.amount_cents
         || movement.reason != reason
@@ -1021,7 +1061,8 @@ fn replay_close(
         .optional()
         .map_err(sql("Schicht konnte nicht gelesen werden"))?;
     let Some(row) = row else { return Ok(None) };
-    if row.id != request.shift_id
+    if row.closed_by_id != request.employee_id
+        || row.id != request.shift_id
         || row.counted_cents != Some(request.counted_cents)
         || row.close_note != note
     {
@@ -1395,7 +1436,7 @@ impl Store {
         Ok(receipt_business(&*self.lock()?, i64::MAX)? == business)
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
+    pub(super) fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
         self.conn
             .lock()
             .map_err(|_| "Datenbanksperre ist beschädigt".to_string())
@@ -1405,7 +1446,7 @@ impl Store {
     /// neuere Schemaversion wird nie beschrieben. Zuerst wird innerhalb
     /// derselben Immediate-Transaktion eine bereits gebuchte Wiederholung
     /// erkannt und ohne Änderung und ohne neuen Datenstand zurückgegeben.
-    fn write_once<T>(
+    pub(super) fn write_once<T>(
         &self,
         replay: impl FnOnce(&Connection) -> Result<Option<T>, String>,
         action: impl FnOnce(&Connection) -> Result<T, String>,
@@ -1514,9 +1555,9 @@ impl Store {
                     .query_row(&format!("SELECT {NOW}"), [], |r| r.get(0))
                     .map_err(sql("Zeitpunkt konnte nicht bestimmt werden"))?;
                 tx.execute(
-                    "INSERT INTO shifts (open_request_id, opened_at, opening_cents, open_slot) \
-                     VALUES (?1, ?2, ?3, 1)",
-                    params![request.request_id, opened_at, request.opening_cents],
+                    "INSERT INTO shifts (open_request_id, opened_at, opening_cents, open_slot,opened_by_id,opened_by_name) \
+                     VALUES (?1, ?2, ?3, 1,?4,?5)",
+                    params![request.request_id, opened_at, request.opening_cents,request.employee_id,super::staff::snapshot(tx,request.employee_id.as_deref())?],
                 )
                 .map_err(sql("Schicht konnte nicht eröffnet werden"))?;
                 let shift_id = tx.last_insert_rowid();
@@ -1558,15 +1599,15 @@ impl Store {
                     .query_row(&format!("SELECT {NOW}"), [], |r| r.get(0))
                     .map_err(sql("Zeitpunkt konnte nicht bestimmt werden"))?;
                 tx.execute(
-                    "INSERT INTO cash_movements (request_id, shift_id, created_at, kind, amount_cents, reason) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO cash_movements (request_id, shift_id, created_at, kind, amount_cents, reason,employee_id,employee_name) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6,?7,?8)",
                     params![
                         request.request_id,
                         shift_id,
                         created_at,
                         request.kind.as_str(),
                         request.amount_cents,
-                        reason
+                        reason,request.employee_id,super::staff::snapshot(tx,request.employee_id.as_deref())?
                     ],
                 )
                 .map_err(sql("Kassenbewegung konnte nicht gespeichert werden"))?;
@@ -1611,7 +1652,7 @@ impl Store {
                 let updated = tx
                     .execute(
                         "UPDATE shifts SET open_slot = NULL, close_request_id = ?2, closed_at = ?3, \
-                         counted_cents = ?4, expected_cents = ?5, difference_cents = ?6, close_note = ?7 \
+                         counted_cents = ?4, expected_cents = ?5, difference_cents = ?6, close_note = ?7,closed_by_id=?8,closed_by_name=?9 \
                          WHERE id = ?1 AND open_slot = 1",
                         params![
                             request.shift_id,
@@ -1620,7 +1661,7 @@ impl Store {
                             request.counted_cents,
                             current.expected_cents,
                             difference,
-                            note
+                            note,request.employee_id,super::staff::snapshot(tx,request.employee_id.as_deref())?
                         ],
                     )
                     .map_err(sql("Schicht konnte nicht geschlossen werden"))?;

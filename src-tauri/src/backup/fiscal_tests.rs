@@ -100,6 +100,7 @@ pub(crate) fn commission(reg: &Register, dir: &Path) -> String {
 pub(super) fn bosna(id: &str) -> SaleRequest {
     let product = crate::catalog::product("bosna").unwrap();
     SaleRequest {
+        employee_id: None,
         request_id: id.into(),
         lines: vec![SaleLine {
             product_id: "bosna".into(),
@@ -131,6 +132,7 @@ pub(crate) fn sell(reg: &Register, dir: &Path, id: &str, previous: Option<&str>)
         reg.open_shift(
             dir,
             OpenShiftRequest {
+                employee_id: None,
                 request_id: format!("schicht-{id}"),
                 opening_cents: 0,
             },

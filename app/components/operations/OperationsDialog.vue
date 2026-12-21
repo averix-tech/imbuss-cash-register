@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import StaffPanel from '../staff/StaffPanel.vue'
+import { useStaff } from '../staff/staff'
 import RecoveryPanel from '../recovery/RecoveryPanel.vue'
 import FiscalPanel from '../fiscal/FiscalPanel.vue'
 import ReceiptDialog from '../receipts/ReceiptDialog.vue'
@@ -7,7 +9,7 @@ import type { RegisterStorage, SaleRecord } from '../register/types'
 import SpecialReceiptDialog from '../receipts/SpecialReceiptDialog.vue'
 import type { FiscalReceipt } from '../fiscal/types'
 import type { OpenDraft } from '../recovery/types'
-import { Keyboard, CreditCard, Printer, ListChecks, HardDriveDownload, ShieldCheck, ArrowLeftRight, Building2, ClipboardList, Store, Wallet, X } from '@lucide/vue'
+import { Users, Keyboard, CreditCard, Printer, ListChecks, HardDriveDownload, ShieldCheck, ArrowLeftRight, Building2, ClipboardList, Store, Wallet, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import DailyReportPanel from './DailyReportPanel.vue'
 import MovementPanel from './MovementPanel.vue'
@@ -41,7 +43,9 @@ const emit = defineEmits<{
   shiftState: [open: boolean]
 }>()
 
-const ops = useOperations(props.storage, () => emit('changed'))
+const staff = useStaff()
+const manager = computed(() => staff?.manager.value ?? true)
+const ops = useOperations(props.storage, () => emit('changed'), undefined, () => staff?.operator.value?.id)
 const { shift, busy, error, notice, report, shiftLoaded, shiftError, historyError, recovery } = ops
 
 watch([shift, ops.shiftLoaded], ([current, loaded]) => {
@@ -65,6 +69,8 @@ if (props.storage.business && props.storage.saveBusiness) {
 if (props.storage.fiscal) TABS.push({ id: 'fiscal', label: 'RKSV', icon: ShieldCheck })
 if (props.storage.recovery) TABS.push({ id: 'backup', label: 'Datensicherung', icon: HardDriveDownload })
 if (props.storage.settings) TABS.push({ id: 'settings', label: 'Einstellungen', icon: Keyboard })
+
+if (props.storage.staff) TABS.push({ id: 'staff', label: 'Mitarbeiter', icon: Users })
 
 const keyboardModes = { auto: 'Automatisch', always: 'Immer', off: 'Aus' }
 async function saveKeyboard(keyboard: Settings['keyboard']) {
@@ -307,7 +313,9 @@ onUnmounted(() => {
           <button class="secondary-button retry-history" :disabled="busy" @click="ops.init">Abschlüsse erneut laden</button>
         </div>
         <!-- KeepAlive: Eingaben bleiben beim Wechsel der Bereiche erhalten. -->
-        <section v-if="tab === 'settings'" class="card">
+        <StaffPanel v-if="tab === 'staff'" @busy="busy = $event" @changed="emit('changed')" />
+        <p v-if="!manager && (tab === 'settings' || tab === 'business')">Bitte zuerst eine Leitung anmelden.</p>
+        <section v-if="tab === 'settings' && manager" class="card">
           <h3>Bildschirmtastatur</h3>
           <p>Automatisch öffnet die Tastatur bei Eingabe mit Finger oder Stift.</p>
           <div class="keyboard-modes">
@@ -315,7 +323,7 @@ onUnmounted(() => {
               :aria-pressed="(settings?.keyboard ?? 'auto') === key" :disabled="locked" @click="saveKeyboard(key)">{{ label }}</button>
           </div>
         </section>
-        <form v-if="tab === 'business'" class="card profile" @submit.prevent="saveProfile">
+        <form v-if="tab === 'business' && manager" class="card profile" @submit.prevent="saveProfile">
           <h3>Betriebsdaten für neue Belege</h3>
           <p v-if="profileLocked" class="muted">Der Belegkopf ist seit dem RKSV-Startbeleg festgeschrieben.</p>
           <p v-else class="muted">Bereits gebuchte Belege behalten ihren bisherigen Belegkopf.</p>
@@ -336,8 +344,8 @@ onUnmounted(() => {
       </div>
 
       <footer class="ops-actions">
-        <button v-if="hasTerminal" type="button" class="secondary-button open-terminal" :disabled="locked" @click="emit('terminal')"><CreditCard :size="20" /> Kartenterminal</button>
-        <template v-if="hasDevices">
+        <button v-if="hasTerminal && manager" type="button" class="secondary-button open-terminal" :disabled="locked" @click="emit('terminal')"><CreditCard :size="20" /> Kartenterminal</button>
+        <template v-if="hasDevices && manager">
           <button type="button" class="secondary-button open-guide" :disabled="locked" @click="emit('setup')"><ListChecks :size="20" /> Ersteinrichtung</button>
           <button type="button" class="secondary-button open-devices" :disabled="locked" @click="emit('devices')"><Printer :size="20" /> Geräte</button>
         </template>

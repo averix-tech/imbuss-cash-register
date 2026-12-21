@@ -13,6 +13,8 @@ import {
   movementSignedCents,
   ref as reference,
 } from './operations'
+import OperatorSwitch from '../staff/OperatorSwitch.vue'
+import { useStaff } from '../staff/staff'
 import ShiftTable from './ShiftTable.vue'
 import type { Operations } from './useOperations'
 
@@ -23,6 +25,7 @@ const { shift, shiftLoaded, lastClosed, history, historyLoaded, busy } = props.o
 
 const OPENING_PRESETS = [10000, 15000, 20000]
 
+const staff = useStaff()
 const openingText = ref('')
 const countedText = ref('')
 const confirmClose = ref(false)
@@ -52,7 +55,7 @@ watch(() => shift.value?.shiftId, () => {
 })
 
 async function open(): Promise<void> {
-  if (busy.value || openingCents.value === null) return
+  if (staff?.required.value || busy.value || openingCents.value === null) return
   if (await props.ops.openShift(openingCents.value)) openingText.value = ''
 }
 
@@ -69,7 +72,7 @@ function cancelClose(): void {
 }
 
 async function close(): Promise<void> {
-  if (busy.value || countedCents.value === null || !confirmClose.value) return
+  if (staff?.required.value || busy.value || countedCents.value === null || !confirmClose.value) return
   if (await props.ops.closeShift(countedCents.value)) {
     countedText.value = ''
     confirmClose.value = false
@@ -80,6 +83,7 @@ async function close(): Promise<void> {
 
 <template>
   <div class="panel">
+    <OperatorSwitch v-if="staff?.required.value" :disabled="busy" />
     <p v-if="!shiftLoaded" class="muted">Schicht wird geladen …</p>
 
     <!-- Keine offene Schicht: Eröffnung -->
@@ -95,6 +99,8 @@ async function close(): Promise<void> {
           </p>
         </div>
       </div>
+      <OperatorSwitch v-if="lastClosed" handover :disabled="busy"
+        @selected="openingText = centsToEuroInput(lastClosed.countedCents ?? 0)" />
       <h3 id="open-title"><PlayCircle :size="20" aria-hidden="true" /> Schicht eröffnen</h3>
       <p class="muted">Keine Schicht offen. Zählen Sie das Wechselgeld in der Lade und tragen Sie den Anfangsbestand ein.</p>
       <form class="field-row" @submit.prevent="open">
@@ -123,7 +129,7 @@ async function close(): Promise<void> {
             {{ formatEuro(preset) }}
           </button>
         </div>
-        <button type="submit" class="primary-button open-button" :disabled="busy || openingCents === null">
+        <button type="submit" class="primary-button open-button" :disabled="staff?.required.value || busy || openingCents === null">
           <PlayCircle :size="19" aria-hidden="true" /> {{ busy ? 'Wird gespeichert …' : 'Schicht eröffnen' }}
         </button>
       </form>
@@ -205,7 +211,7 @@ async function close(): Promise<void> {
             Die Differenz wird mit dem Abschluss dauerhaft gespeichert. Bitte vorher nachzählen.
           </p>
           <label class="confirm-check">
-            <input v-model="confirmClose" type="checkbox" :disabled="busy || countedCents === null">
+            <input v-model="confirmClose" type="checkbox" :disabled="staff?.required.value || busy || countedCents === null">
             Ich habe den Bargeldbestand gezählt und schließe die Schicht verbindlich ab.
           </label>
           <div class="actions">
@@ -213,7 +219,7 @@ async function close(): Promise<void> {
             <button
               type="submit"
               class="danger-button confirm-close"
-              :disabled="busy || countedCents === null || !confirmClose"
+              :disabled="staff?.required.value || busy || countedCents === null || !confirmClose"
             >
               {{ busy ? 'Wird gespeichert …' : 'Abschluss bestätigen' }}
             </button>

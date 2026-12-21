@@ -36,6 +36,7 @@ export type Payment = {
 }
 
 export type SaleRequest = OrderDraft & {
+  employeeId?: string
   requestId: string
   payments: Payment[]
   parkedOrderId?: string
@@ -811,12 +812,14 @@ export function createSaleRequest(
   requestId: string,
   payments: readonly Payment[],
   parkedOrderId?: string,
+  employeeId?: string,
 ): SaleRequest
 export function createSaleRequest(
   draftOrLines: OrderDraft | readonly SaleLine[],
   requestId: string,
   payments?: readonly Payment[],
   parkedOrderId?: string,
+  employeeId?: string,
 ): SaleRequest {
   assertId(requestId, 'Buchungs-ID fehlt.')
 
@@ -888,6 +891,7 @@ export function createSaleRequest(
     discountCents: draft.discountCents,
     payments: snapshotPayments,
     ...(parkedOrderId === undefined ? {} : { parkedOrderId }),
+    ...(employeeId ? { employeeId } : {}),
   }
   return Object.freeze(request)
 }

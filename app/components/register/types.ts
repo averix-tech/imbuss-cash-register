@@ -16,6 +16,7 @@ export type OrderOptionsValue = {
 }
 
 export type StornoPayload = {
+  employeeId?: string
   saleId: number
   reason: string
 }
@@ -31,6 +32,8 @@ export type SaleReversal = {
 }
 
 export type SaleHistoryEntry = {
+  employeeId?: string | null
+  employeeName?: string | null
   terminal?: TerminalState | null
   fiscal?: FiscalReceipt | null
   saleId: number

@@ -105,3 +105,9 @@ werden beide Vorkommen derselben Uhrzeit durchsucht.
 (Finger oder Stift), Immer oder Aus stellen. **Fertig** blendet sie aus.
 Beim Kassieren bleibt der Ziffernblock sichtbar. Bei **Bar + Karte** das
 gewünschte Feld antippen und die Beschriftung über dem Ziffernblock prüfen.
+
+**Bedienung wechseln** – Oben den eigenen Namen wählen, gegebenenfalls PIN
+eingeben. Nach einem Neustart wiederholen. Die Leitung legt das Team unter
+**Schicht → Mitarbeiter** an. Beim Wechsel die Schicht abschließen,
+**Schicht übergeben** antippen, nächste Person wählen, Wechselgeld prüfen
+und neue Schicht eröffnen. Der Bedienername steht auf dem Kundenbeleg.

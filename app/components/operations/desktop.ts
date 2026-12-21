@@ -44,6 +44,11 @@ function book(command: string, request: object) {
 }
 
 export const operations: OperationsStorage = {
+  staff: {
+    list: () => invoke('list_employees'),
+    save: request => invoke('save_employee', { request }),
+    verify: (id, pin) => invoke('verify_employee_pin', { id, pin }),
+  },
   settings: {
     get: () => invoke('get_settings'),
     save: (requestId, settings) => invoke('save_settings', { requestId, settings }),
@@ -73,10 +78,10 @@ export const operations: OperationsStorage = {
       if (!page.hasMore) return result
     }
   },
-  openShift: (requestId, openingCents) => book('open_shift', { requestId, openingCents }),
-  cashMovement: (requestId, shiftId, kind, amountCents, reason) =>
-    book('cash_movement', { requestId, shiftId, kind, amountCents, reason }),
-  closeShift: (requestId, shiftId, countedCents) => book('close_shift', { requestId, shiftId, countedCents }),
+  openShift: (requestId, openingCents, employeeId) => book('open_shift', { requestId, openingCents, employeeId }),
+  cashMovement: (requestId, shiftId, kind, amountCents, reason, employeeId) =>
+    book('cash_movement', { requestId, shiftId, kind, amountCents, reason, employeeId }),
+  closeShift: (requestId, shiftId, countedCents, employeeId) => book('close_shift', { requestId, shiftId, countedCents, employeeId }),
   async dailyReport(date) {
     const row = await invoke<StoredReport>('daily_report', { date })
     return {

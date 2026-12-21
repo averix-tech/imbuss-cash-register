@@ -30,6 +30,8 @@ import ReceiptDialog from './receipts/ReceiptDialog.vue'
 import { formatReceiptTime, type HistorySearch, type ReceiptBusiness, type ReceiptMode } from './receipts/receipt'
 import { cardPinMissing } from './fiscal/fiscal'
 import type { FiscalOutage } from './fiscal/types'
+import OperatorSwitch from './staff/OperatorSwitch.vue'
+import { provideStaff } from './staff/staff'
 import TouchInputHost from './touch/TouchInputHost.vue'
 import type { Settings, OperationsTab } from './operations/types'
 import SalesHistory from './register/SalesHistory.vue'
@@ -42,6 +44,7 @@ const props = defineProps<{
   saveSale: (request: SaleRequest, previousId: string | null) => Promise<SaleResult>
 }>()
 
+const staff = provideStaff(props.storage?.operations?.staff)
 const setup = useSetup(props.storage?.devices)
 const deviceBusy = ref(false)
 const devicePending = ref(false)
@@ -692,6 +695,8 @@ function refund(id: number) {
 
 const reversals = new Map<number, { id: string, reason: string, uncertain: boolean }>()
 function reverse(payload: StornoPayload) {
+  if (staff.required.value) return
+  if (staff.operator.value) payload = { ...payload, employeeId: staff.operator.value.id }
   void run(async store => {
     const original = sales.value.find(sale => sale.saleId === payload.saleId)
     if (!original || original.reversed) throw new Error('Verkauf nicht verfügbar.')
@@ -841,6 +846,7 @@ async function recover() {
     const current = props.recoverCheckout ? await props.recoverCheckout() : null
     if (props.storage?.getCatalog) catalog.value = normalizeCatalog(await bounded(props.storage.getCatalog()), true)
     if (props.storage?.operations) shiftOpen.value = !!(await props.storage.operations.getShift())
+    if (staff.api) await bounded(staff.load())
     if (props.storage?.operations?.settings) settings.value = await bounded(props.storage.operations.settings.get())
     if (props.storage?.operations?.fiscal) await updateFiscal()
     if (token !== recoverToken) return
@@ -865,7 +871,7 @@ async function recover() {
     if (current?.reserved) {
       if (current.result) throw new Error('Zahlung ist zugleich reserviert und bestätigt. Bitte Speicher prüfen.')
       const raw = current.request
-      const request = createSaleRequest(raw, raw.requestId, raw.payments.map(p => ({ ...p, confirmed: true })), raw.parkedOrderId ?? undefined)
+      const request = createSaleRequest(raw, raw.requestId, raw.payments.map(p => ({ ...p, confirmed: true })), raw.parkedOrderId ?? undefined, raw.employeeId)
       if (active && JSON.stringify(active) !== JSON.stringify(request)) throw new Error('Abweichende Reservierung.')
       const order = await paidParkedOrder(request)
       const terminal = await readTerminal(request)
@@ -903,7 +909,7 @@ async function recover() {
     }
     const raw = current.request
     // Beide Seiten mit gleicher Feldreihenfolge und ohne optionale Nullwerte vergleichen.
-    const request = createSaleRequest(raw, raw.requestId, raw.payments, raw.parkedOrderId ?? undefined)
+    const request = createSaleRequest(raw, raw.requestId, raw.payments, raw.parkedOrderId ?? undefined, raw.employeeId)
     if (active && JSON.stringify(request) !== JSON.stringify(active)) {
       if (!current.result || request.requestId === active.requestId || current.result.requestId !== request.requestId) {
         throw new Error('Abweichender offener Vorgang. Die aktuelle Bestellung bleibt erhalten. Bitte Speicher prüfen.')
@@ -985,7 +991,7 @@ function reserve(payments: Payment[]) {
   if (phase.value !== 'editing' || busy.value || unresolvedPark || modal.value !== 'payment' || preview.value || orderBlocked.value) return
   journal(async store => {
     const request = createSaleRequest(draft.value, active?.requestId ?? createRequestId(),
-      payments.map(p => ({ ...p, confirmed: true })), parked.value?.id)
+      payments.map(p => ({ ...p, confirmed: true })), parked.value?.id, staff.operator.value?.id)
     active = request
     paymentSubmitted = false
     const id = await store.reserve({ ...request, payments }, previousId)
@@ -1043,6 +1049,10 @@ function checkout() {
     void save(active)
   } else if (!locked.value) {
     error.value = ''
+    if (staff.required.value) {
+      error.value = 'Bitte oben einen Bediener wählen.'
+      return
+    }
     if (fiscalBlocked.value) {
       error.value = hint.value
       modal.value = 'operations'
@@ -1088,14 +1098,15 @@ function checkout() {
           @reset="setup.confirmed.value = false" @tested="setup.confirmed.value = true" />
       </div>
     </div>
-    <header class="topbar" :inert="!!modal">
+    <header class="topbar" :class="{ staffed: staff.people.value.length }" :inert="!!modal">
+      <OperatorSwitch :disabled="locked" />
       <img src="/stand.svg" width="40" height="40" alt="">
       <h1>Imbuss</h1>
       <span class="mode-badge" :class="{ active: mode === 'RKSV aktiv', failure: mode === 'Signaturausfall' || mode === 'Karten-PIN fehlt' }" aria-live="polite">{{ mode }}</span>
       <button v-if="storage?.operations" class="nav-button operations" :disabled="locked" @click="error = ''; modal = 'operations'">
         <Store :size="19" /> Schicht<span class="shift-dot" :class="{ opened: shiftOpen }" :aria-label="shiftOpen ? 'offen' : 'geschlossen'" />
       </button>
-      <button class="nav-button catalog" :disabled="locked" @click="error = ''; modal = 'catalog'">
+      <button class="nav-button catalog" :disabled="locked || !staff.manager.value" @click="error = ''; modal = 'catalog'">
         <LayoutGrid :size="19" /> Sortiment
       </button>
       <button class="nav-button park" :disabled="locked" @click="showParked"><PauseCircle :size="19" /> Parken & öffnen</button>
@@ -1291,7 +1302,7 @@ function checkout() {
       @printed="markPrinted" @close="closeReceipt" />
     <SalesHistory v-if="modal === 'history'" :commissioned="commissioned" :closed="closed" :key="cursors.length" :sales="sales" :busy="busy" :error="error"
       :shift-closed="!!storage?.operations && !shiftOpen"
-      :filters="historyQuery" :search-number="historyQuery.number" :search-date="historyQuery.date" @search="showHistory([], $event)" @receipt="showReceipt"
+      :filters="historyQuery" :search-number="historyQuery.number" :operator-required="staff.required.value" :search-date="historyQuery.date" @search="showHistory([], $event)" @receipt="showReceipt"
       :has-more="hasMore" :has-previous="!!cursors.length" @next-page="nextPage"
       @previous-page="showHistory(cursors.slice(0, -1))" @confirm-refund="refund" @check-refund="checkRefund"
       @reverse="reverse" @close="closeDialog" />
@@ -1499,6 +1510,11 @@ time {
 }
 @media (max-width: 1000px) {
   .topbar > img { display: none; }
+}
+@media (max-width: 1240px) {
+  .staffed > img, .staffed > h1, .staffed .nav-button svg { display: none; }
+  .staffed { gap: 6px; }
+  .staffed button.nav-button { padding-inline: 8px; }
 }
 .workspace {
   flex: 1;

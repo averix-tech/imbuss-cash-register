@@ -319,6 +319,7 @@ impl Register {
     }
     pub(super) fn store_config(&self, dir: &Path, settings: &Config) -> Result<(), String> {
         self.with_session(dir, Access::Settled, |s| {
+            self.manager(s)?;
             s.terminal_write(|tx| {
                 tx.execute(
                     "INSERT OR REPLACE INTO main.terminal_config(slot,settings) VALUES(1,?1)",

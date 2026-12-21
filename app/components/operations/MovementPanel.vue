@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import { useStaff } from '../staff/staff'
+import OperatorSwitch from '../staff/OperatorSwitch.vue'
 import { ArrowDownToLine, ArrowUpFromLine, Wallet } from '@lucide/vue'
 import { computed, ref, watch } from 'vue'
 import { formatEuro, MAX_NOTE_LENGTH } from '../../domain/register'
@@ -44,7 +46,9 @@ const exceedsCash = computed(() =>
   kind.value === 'withdrawal' && amountCents.value !== null && !!shift.value
   && amountCents.value > shift.value.totals.expectedCents,
 )
+const staff = useStaff()
 const canSubmit = computed(() =>
+  !staff?.required.value &&
   !busy.value && !!shift.value && amountCents.value !== null && trimmedReason.value !== null
   && trimmedReason.value.length <= MAX_NOTE_LENGTH && !exceedsCash.value,
 )
@@ -141,6 +145,7 @@ async function submit(): Promise<void> {
           </div>
           <p v-if="reasonControl" class="field-error" role="alert">Grund enthält ungültige Steuerzeichen.</p>
 
+          <OperatorSwitch v-if="staff?.required.value" :disabled="busy" />
           <button type="submit" class="primary-button movement-submit" :disabled="!canSubmit">
             {{ busy ? 'Wird gespeichert …' : `${MOVEMENT_LABELS[kind]} buchen` }}
           </button>

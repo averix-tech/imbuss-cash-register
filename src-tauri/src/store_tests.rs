@@ -76,6 +76,7 @@ fn card(amount_cents: i64) -> Payment {
 
 fn request(request_id: &str, lines: Vec<SaleLine>) -> SaleRequest {
     SaleRequest {
+        employee_id: None,
         request_id: request_id.to_string(),
         lines,
         note: String::new(),
@@ -926,6 +927,7 @@ fn reversal_creates_linked_negative_booking_and_preserves_original() {
     let original = &before[0];
 
     let reverse_request = ReverseSaleRequest {
+        employee_id: None,
         request_id: "rev-1".into(),
         sale_id: sale.sale_id,
         reason: "Kunde hat reklamiert".into(),
@@ -986,6 +988,7 @@ fn reversal_creates_linked_negative_booking_and_preserves_original() {
     assert_eq!(store.reverse_sale(&reverse_request).unwrap(), reversal);
     // Andere Buchungs-ID für denselben Verkauf wird abgelehnt.
     let second = ReverseSaleRequest {
+        employee_id: None,
         request_id: "rev-2".into(),
         sale_id: sale.sale_id,
         reason: "nochmal".into(),
@@ -993,6 +996,7 @@ fn reversal_creates_linked_negative_booking_and_preserves_original() {
     assert!(store.reverse_sale(&second).is_err());
     // Ein Storno kann nicht storniert werden.
     let reverse_reversal = ReverseSaleRequest {
+        employee_id: None,
         request_id: "rev-3".into(),
         sale_id: reversal.sale_id,
         reason: "falsch".into(),
@@ -1000,6 +1004,7 @@ fn reversal_creates_linked_negative_booking_and_preserves_original() {
     assert!(store.reverse_sale(&reverse_reversal).is_err());
     // Fremde Buchungs-ID darf nicht als Storno wiederverwendet werden.
     let conflicting = ReverseSaleRequest {
+        employee_id: None,
         request_id: "sale-1".into(),
         sale_id: sale.sale_id,
         reason: "anderer Grund".into(),
@@ -1008,6 +1013,7 @@ fn reversal_creates_linked_negative_booking_and_preserves_original() {
     // Unbekannter Verkauf und leere Begründung werden abgelehnt.
     assert!(store
         .reverse_sale(&ReverseSaleRequest {
+            employee_id: None,
             request_id: "rev-unknown".into(),
             sale_id: 999,
             reason: "test".into(),
@@ -1015,6 +1021,7 @@ fn reversal_creates_linked_negative_booking_and_preserves_original() {
         .is_err());
     assert!(store
         .reverse_sale(&ReverseSaleRequest {
+            employee_id: None,
             request_id: "rev-empty".into(),
             sale_id: sale.sale_id,
             reason: "   ".into(),
@@ -1142,6 +1149,7 @@ fn every_positive_sale_is_flagged_as_tax_cash_sale_independent_of_payment() {
     // Auch die negative Gegenbuchung gehört zum steuerlichen Barumsatz.
     let reversal = store
         .reverse_sale(&ReverseSaleRequest {
+            employee_id: None,
             request_id: "rev-card".into(),
             sale_id: sales[1].sale_id,
             reason: "Fehlbon".into(),
@@ -1248,6 +1256,7 @@ fn recovery_and_reversal_lock_inconsistent_stored_details() {
         );
         let error = store
             .reverse_sale(&ReverseSaleRequest {
+                employee_id: None,
                 request_id: format!("rev-{name}"),
                 sale_id: 1,
                 reason: "Prüfung".into(),
@@ -1307,6 +1316,7 @@ fn historical_sales_are_verified_with_stored_prices_and_rates() {
         assert!(store.list_sales().is_err());
         assert!(store
             .reverse_sale(&ReverseSaleRequest {
+                employee_id: None,
                 request_id: "rev-mismatch".into(),
                 sale_id: 1,
                 reason: "Reklamation".into(),
@@ -1319,6 +1329,7 @@ fn historical_sales_are_verified_with_stored_prices_and_rates() {
     let store = Store::open(&db.path).unwrap();
     let rev = store
         .reverse_sale(&ReverseSaleRequest {
+            employee_id: None,
             request_id: "rev-historic".into(),
             sale_id: 1,
             reason: "Reklamation".into(),
@@ -1344,6 +1355,7 @@ fn card_reversal_records_open_refund_until_confirmed() {
     let cash_part = total / 3;
     let card_part = total - cash_part;
     let reversal_request = ReverseSaleRequest {
+        employee_id: None,
         request_id: "rev-split".into(),
         sale_id: 1,
         reason: "Falsche Bestellung".into(),
@@ -1444,6 +1456,7 @@ fn card_reversal_records_open_refund_until_confirmed() {
     store.save_demo_sale(sample_request("cash-only")).unwrap();
     let cash_rev = store
         .reverse_sale(&ReverseSaleRequest {
+            employee_id: None,
             request_id: "rev-cash".into(),
             sale_id: 3,
             reason: "Irrtum".into(),
@@ -1469,6 +1482,7 @@ fn build_phase_two_database(db: &TempDb) -> (i64, i64) {
         store.save_demo_sale(split_request("p2-split")).unwrap();
         store
             .reverse_sale(&ReverseSaleRequest {
+                employee_id: None,
                 request_id: "p2-rev".into(),
                 sale_id: 3,
                 reason: "Alt-Storno".into(),
@@ -1609,6 +1623,7 @@ fn park_names_and_reversal_reasons_need_visible_text() {
         assert!(
             store
                 .reverse_sale(&ReverseSaleRequest {
+                    employee_id: None,
                     request_id: "rev-invisible".into(),
                     sale_id: 1,
                     reason: value.into(),
@@ -1628,6 +1643,7 @@ fn park_names_and_reversal_reasons_need_visible_text() {
         .unwrap();
     store
         .reverse_sale(&ReverseSaleRequest {
+            employee_id: None,
             request_id: "rev-ok".into(),
             sale_id: 1,
             reason: "  Kunde storniert  ".into(),
@@ -1691,6 +1707,7 @@ fn sales_page_is_bounded_stable_and_resolves_reversals() {
     // Storno des ältesten Verkaufs (Seite 3) und eines neuen (Seite 1).
     let old_rev = store
         .reverse_sale(&ReverseSaleRequest {
+            employee_id: None,
             request_id: "rev-old".into(),
             sale_id: 1,
             reason: "Alt".into(),
@@ -1698,6 +1715,7 @@ fn sales_page_is_bounded_stable_and_resolves_reversals() {
         .unwrap();
     store
         .reverse_sale(&ReverseSaleRequest {
+            employee_id: None,
             request_id: "rev-new".into(),
             sale_id: 65,
             reason: "Neu".into(),
@@ -1850,6 +1868,7 @@ fn interrupted_reversal_preserves_original_and_retries_once() {
     ] {
         let db = TempDb::new(name);
         let request = ReverseSaleRequest {
+            employee_id: None,
             request_id: "rev".into(),
             sale_id: 1,
             reason: "Abbruchtest".into(),
@@ -1911,6 +1930,7 @@ fn takeaway_vat_and_ayran_are_exact_through_discount_and_reversal() {
         let sale = store.save_demo_sale(order.clone()).unwrap();
         store
             .reverse_sale(&ReverseSaleRequest {
+                employee_id: None,
                 request_id: format!("reverse-{discount}"),
                 sale_id: sale.sale_id,
                 reason: "Retour".into(),
@@ -2329,6 +2349,7 @@ fn history_reversal_and_retries_ignore_later_catalog_changes() {
     assert_eq!(store.status(&request).unwrap(), Some(sale.clone()));
     assert_eq!(store.save_demo_sale(request).unwrap(), sale);
     let reversal = ReverseSaleRequest {
+        employee_id: None,
         request_id: "hist-rev".into(),
         sale_id: sale.sale_id,
         reason: "Reklamation".into(),
@@ -2465,6 +2486,7 @@ fn every_durable_change_advances_ledger_generation_once() {
     assert_eq!(generation(&db), 4, "idempotente Wiederholung");
 
     let reversal = ReverseSaleRequest {
+        employee_id: None,
         request_id: "g-rev".into(),
         sale_id: sale.sale_id,
         reason: "Retour".into(),
@@ -3210,4 +3232,21 @@ fn schema_ten_settings_migration_and_replay() {
     assert_eq!(store.get_settings().unwrap(), Settings::default());
     assert!(store.save_settings("a", &Settings::default()).is_err());
     assert_eq!(generation(&db), before + 2);
+}
+
+#[test]
+fn schema_ten_employees_migration_preserves_generation() {
+    let db = TempDb::new("personal");
+    drop(Store::open(&db.path).unwrap());
+    exec(&db,"ALTER TABLE sales DROP COLUMN employee_id; ALTER TABLE sales DROP COLUMN employee_name;
+        ALTER TABLE cash_movements DROP COLUMN employee_id; ALTER TABLE cash_movements DROP COLUMN employee_name;
+        ALTER TABLE shifts DROP COLUMN opened_by_id; ALTER TABLE shifts DROP COLUMN opened_by_name;
+        ALTER TABLE shifts DROP COLUMN closed_by_id; ALTER TABLE shifts DROP COLUMN closed_by_name;
+        DROP TABLE employees; DROP TABLE employee_requests; DROP TABLE settings; DROP TABLE settings_requests;
+        PRAGMA user_version=10;");
+    let before = generation(&db);
+    let store = Store::open(&db.path).unwrap();
+    assert!(store.employees().unwrap().is_empty());
+    assert_eq!(generation(&db), before);
+    assert_eq!(count(&db, "PRAGMA user_version"), SCHEMA_VERSION);
 }

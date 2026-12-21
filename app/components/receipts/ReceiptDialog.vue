@@ -224,6 +224,7 @@ onUnmounted(() => {
 
               <FiscalBlock v-if="fiscal && qrMatrix" :fiscal="fiscal" :matrix="qrMatrix" part="meta" />
 
+              <p v-if="sale.employeeName" class="receipt-small" style="overflow-wrap: anywhere">Bediener: {{ sale.employeeName }}</p>
               <dl class="receipt-block receipt-meta">
                 <div>
                   <dt>{{ fiscal ? 'Vorgang Nr.' : receipt.isReversal ? 'Stornobeleg Nr.' : 'Beleg Nr.' }}</dt>
