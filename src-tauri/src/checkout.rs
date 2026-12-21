@@ -641,6 +641,28 @@ impl Register {
         })
     }
 
+    pub fn start_drawer(
+        &self,
+        dir: &Path,
+        id: &str,
+        sale: Option<i64>,
+        employee: Option<&str>,
+    ) -> Result<bool, String> {
+        self.with_session(dir, Access::Settled, |s| {
+            if s.store.drawer_started(id, sale, employee)? {
+                return Ok(false);
+            }
+            self.operator(s, employee)?;
+            s.ledger_change(|store| store.start_drawer(id, sale, employee))
+        })
+    }
+
+    pub fn finish_drawer(&self, dir: &Path, id: &str, outcome: &str) -> Result<(), String> {
+        self.with_session(dir, Access::Write, |s| {
+            s.ledger_change(|store| store.finish_drawer(id, outcome))
+        })
+    }
+
     pub fn time_entries(
         &self,
         dir: &Path,

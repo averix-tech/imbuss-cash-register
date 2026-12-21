@@ -17,7 +17,7 @@ export type DeviceStorage = {
   testPrinter(): Promise<void>
   getDeviceTested(): Promise<boolean>
   setDeviceTested(config: DeviceConfig, tested: boolean): Promise<void>
-  openDrawer(test?: boolean): Promise<void>
+  openDrawer(test?: boolean, opening?: { requestId: string, saleId?: number, employeeId?: string }): Promise<void>
 }
 
 /** Ergebnis eines vom Personal ausdrücklich bestätigten Gerätetests. */

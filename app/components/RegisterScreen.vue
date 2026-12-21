@@ -87,17 +87,19 @@ function openTool(target: 'setup' | 'devices' | 'terminal') {
 
 // Ein bewusster Impuls nach einer neuen Barbuchung, nie beim Wiederanlauf
 // oder aus dem Belegdruck. Auch bei unklarer Rückmeldung nicht erneut senden.
-async function openDrawer() {
+async function openDrawer(manual = false) {
   const devices = props.storage?.devices
-  if (!devices || !drawerAvailable.value || locked.value || !setup.tested.value || !setup.config.value?.drawerEnabled) return
+  if (!devices || (!manual && !drawerAvailable.value) || staff.required.value || locked.value || !setup.tested.value || !setup.config.value?.drawerEnabled) return
   drawerAvailable.value = false
   busy.value = true
   drawerNotice.value = 'Lade wird geöffnet …'
   try {
-    await withTimeout(devices.openDrawer(), DEVICE_TIMEOUTS.drawer, DEVICE_TIMEOUT_TEXT.drawer)
+    await withTimeout(devices.openDrawer(false, {
+      requestId: createRequestId(), saleId: manual ? undefined : lastReceipt.value?.saleId, employeeId: staff.operator.value?.id,
+    }), DEVICE_TIMEOUTS.drawer, DEVICE_TIMEOUT_TEXT.drawer)
     drawerNotice.value = 'Öffnung der Lade prüfen.'
   } catch (problem) {
-    drawerNotice.value = 'Bereits gebucht. ' + deviceErrorText(problem)
+    drawerNotice.value = (manual ? '' : 'Bereits gebucht. ') + deviceErrorText(problem)
     if (isQueueUnclear(problem)) {
       setup.confirmed.value = false
       setup.mark('queue', 'drawer')
@@ -1098,7 +1100,7 @@ function checkout() {
           @reset="setup.confirmed.value = false" @tested="setup.confirmed.value = true" />
       </div>
     </div>
-    <header class="topbar" :class="{ staffed: staff.people.value.length }" :inert="!!modal">
+    <header class="topbar" :class="{ staffed: staff.people.value.length || (setup.tested.value && setup.config.value?.drawerEnabled) }" :inert="!!modal">
       <OperatorSwitch :disabled="locked" />
       <img src="/stand.svg" width="40" height="40" alt="">
       <h1>Imbuss</h1>
@@ -1110,6 +1112,8 @@ function checkout() {
         <LayoutGrid :size="19" /> Sortiment
       </button>
       <button class="nav-button park" :disabled="locked" @click="showParked"><PauseCircle :size="19" /> Parken & öffnen</button>
+      <button v-if="setup.tested.value && setup.config.value?.drawerEnabled" type="button" class="nav-button manual-drawer"
+        :disabled="locked || staff.required.value" @click="openDrawer(true)">Lade öffnen</button>
       <button class="nav-button history" :disabled="locked" @click="showHistory([], { number: '', date: '' })"><History :size="19" /> Verlauf</button>
       <time :datetime="new Date(currentTime).toISOString()">
         <Clock3 :size="18" /> <span>{{ calendar.format(currentTime) }}</span> <b>·</b> {{ clock.format(currentTime) }}
@@ -1226,11 +1230,11 @@ function checkout() {
               </button>
             </div>
             <button v-if="success && drawerAvailable && setup.tested.value && setup.config.value?.drawerEnabled"
-              type="button" class="options open-drawer" :disabled="locked" @click="openDrawer">Lade öffnen</button>
+              type="button" class="options open-drawer" :disabled="locked" @click="openDrawer()">Lade öffnen</button>
             <p v-if="success && drawerAvailable && setup.config.value?.drawerEnabled && !setup.tested.value" class="notice notice--warning">
               Lade gesperrt. Unter Schicht → Geräte {{ setup.queue.value ? 'Warteschlange und Gerät prüfen.' : 'Testbon und Lade bestätigen.' }}
             </p>
-            <p v-if="success && drawerNotice" class="notice notice--info" role="status">{{ drawerNotice }}</p>
+            <p v-if="drawerNotice" class="notice notice--info" role="status">{{ drawerNotice }}</p>
             <p v-if="error && !modal" class="notice notice--error" role="alert">{{ error }}</p>
             <p v-if="recoveryHelp" class="notice notice--info recovery-help">{{ recoveryHelp }}</p>
             <button v-if="summary.itemCount" class="options" :disabled="locked" @click="error = ''; modal = 'options'">
@@ -1510,6 +1514,10 @@ time {
 }
 @media (max-width: 1000px) {
   .topbar > img { display: none; }
+}
+@media (max-width: 1100px) {
+  .staffed:has(.manual-drawer) .operator { max-width: 130px; }
+  .staffed:has(.manual-drawer) .nav-button { font-size: .9rem; }
 }
 @media (max-width: 1240px) {
   .staffed > img, .staffed > h1, .staffed .nav-button svg { display: none; }

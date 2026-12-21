@@ -258,6 +258,8 @@ function step(days: number): void {
       </section>
 
       <section class="card" aria-labelledby="report-movements">
+        <h4 v-if="report.drawer">Kassenlade</h4>
+        <p v-if="report.drawer">Öffnungen {{ report.drawer.total }} · mit Beleg {{ report.drawer.withSale }} · ohne Beleg {{ report.drawer.manual }}</p>
         <h4 id="report-movements">Kassenbewegungen</h4>
         <p v-if="!openings.length && !report.movements.length" class="muted">Keine Einlagen oder Entnahmen.</p>
         <table v-else class="data-table movements-table">

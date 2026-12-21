@@ -1,3 +1,4 @@
+import { createRequestId } from '../../domain/register'
 import { invoke } from '@tauri-apps/api/core'
 import { DEVICE_TIMEOUT_TEXT as TEXT, DEVICE_TIMEOUTS as MS, withTimeout, type DeviceConfig, type DeviceStorage } from './types'
 
@@ -13,5 +14,6 @@ export const devices: DeviceStorage = {
   testPrinter: () => withTimeout(invoke<void>('test_printer'), MS.print, TEXT.print),
   getDeviceTested: () => withTimeout(invoke<boolean>('get_device_tested'), MS.list, TEXT.list),
   setDeviceTested: (config, tested) => withTimeout(invoke<void>('set_device_tested', { config, tested }), MS.save, TEXT.save),
-  openDrawer: (test = false) => withTimeout(invoke<void>('open_drawer', { test }), MS.drawer, TEXT.drawer),
+  openDrawer: (test = false, opening) => withTimeout(invoke<void>('open_drawer',
+    test ? { test } : { test, ...(opening ?? { requestId: createRequestId() }) }), MS.drawer, TEXT.drawer),
 }

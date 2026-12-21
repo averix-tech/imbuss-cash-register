@@ -23,6 +23,7 @@ defineProps<{ shifts: readonly Shift[] }>()
       <tbody>
         <tr v-for="entry in shifts" :key="entry.shiftId" :data-shift-id="entry.shiftId">
           <th scope="row">{{ reference.shift(entry.shiftId) }}
+            <template v-if="entry.drawer?.total"><br><small>Lade {{ entry.drawer.total }} · mit Beleg {{ entry.drawer.withSale }} · ohne Beleg {{ entry.drawer.manual }}</small></template>
             <template v-if="entry.openCardRefundCount"><br><small class="neg">Karte offen {{ formatEuro(entry.openCardRefundCents) }}</small></template>
             <template v-if="entry.totals.tipCents"><br><small>Trinkgeld {{ formatSignedEuro(entry.totals.tipCents) }}</small></template>
           </th>

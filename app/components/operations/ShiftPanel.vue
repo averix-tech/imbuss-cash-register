@@ -149,6 +149,7 @@ async function close(): Promise<void> {
           <h3 id="balance-title"><Wallet :size="20" aria-hidden="true" /> Kassenstand {{ reference.shift(shift.shiftId) }}</h3>
           <p class="muted">Offen seit {{ formatViennaDateTime(shift.openedAt) }}</p>
         </header>
+        <p v-if="shift.drawer?.total">Ladenöffnungen {{ shift.drawer.total }} · mit Beleg {{ shift.drawer.withSale }} · ohne Beleg {{ shift.drawer.manual }}</p>
         <dl class="balance">
           <div><dt>Anfangsbestand</dt><dd class="bal-opening">{{ formatEuro(shift.totals.openingCents) }}</dd></div>
           <div><dt>+ Einlagen</dt><dd class="bal-deposit">{{ formatEuro(shift.totals.depositCents) }}</dd></div>

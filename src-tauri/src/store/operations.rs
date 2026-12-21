@@ -154,6 +154,7 @@ pub struct CashMovement {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Shift {
+    pub drawer: DrawerCounts,
     pub opened_by_id: Option<String>,
     pub opened_by_name: Option<String>,
     pub closed_by_id: Option<String>,
@@ -301,6 +302,7 @@ pub struct ConfirmedCardRefund {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DailyReport {
+    pub drawer: DrawerCounts,
     pub fiscal: bool,
     pub tip_cents: i64,
     pub shifts: Vec<Shift>,
@@ -808,6 +810,7 @@ fn summarize_shift(conn: &Connection, row: ShiftRow, verify: bool) -> Result<Shi
     let entries = load_journal(conn, "shift_id = ?1", &[&row.id])?;
     let movements = load_movements(conn, "shift_id = ?1", &[&row.id])?;
     let mut shift = Shift {
+        drawer: drawer_counts(conn, "shift_id=?", &[&row.id])?,
         opened_by_id: row.opened_by_id,
         opened_by_name: row.opened_by_name,
         closed_by_id: row.closed_by_id,
@@ -934,6 +937,7 @@ pub(super) fn ensure_request_unused(conn: &Connection, request_id: &str) -> Resu
             "SELECT EXISTS(SELECT 1 FROM sales WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM fiscal_receipts WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM shifts WHERE open_request_id = ?1 OR close_request_id = ?1) \
+             OR EXISTS(SELECT 1 FROM drawer_openings WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM time_entries WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM employee_requests WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM settings_requests WHERE request_id = ?1) \
@@ -1974,6 +1978,7 @@ impl Store {
             })
             .collect::<Result<Vec<_>, String>>()?;
         Ok(DailyReport {
+            drawer: drawer_counts(&conn, "created_at>=? AND created_at<?", &[&from, &to])?,
             fiscal,
             tip_cents,
             shifts,
@@ -2066,5 +2071,124 @@ impl Store {
                 .map_err(sql("Einstellungen konnten nicht gespeichert werden"))?;
             Ok(())
         })
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawerCounts {
+    total: i64,
+    with_sale: i64,
+    manual: i64,
+}
+
+fn drawer_counts(
+    conn: &Connection,
+    filter: &str,
+    args: &[&dyn rusqlite::ToSql],
+) -> Result<DrawerCounts, String> {
+    conn.query_row(
+        &format!("SELECT COUNT(*),COUNT(sale_id) FROM drawer_openings WHERE {filter}"),
+        args,
+        |row| {
+            let total = row.get(0)?;
+            let with_sale = row.get(1)?;
+            Ok(DrawerCounts {
+                total,
+                with_sale,
+                manual: total - with_sale,
+            })
+        },
+    )
+    .map_err(sql("Ladenöffnungen konnten nicht gezählt werden"))
+}
+
+fn drawer_replay(
+    db: &Connection,
+    id: &str,
+    sale: Option<i64>,
+    employee: Option<&str>,
+) -> Result<Option<bool>, String> {
+    let same: Option<bool> = db
+        .query_row(
+            "SELECT sale_id IS ?2 AND employee_id IS ?3 FROM drawer_openings WHERE request_id=?1",
+            params![id, sale, employee],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql("Ladenöffnung konnte nicht geprüft werden"))?;
+    match same {
+        Some(true) => Ok(Some(false)),
+        Some(false) => Err(REUSED_REQUEST.into()),
+        None => Ok(None),
+    }
+}
+
+impl Store {
+    pub fn drawer_started(
+        &self,
+        id: &str,
+        sale: Option<i64>,
+        employee: Option<&str>,
+    ) -> Result<bool, String> {
+        let db = self.lock()?;
+        Ok(drawer_replay(&db, id, sale, employee)?.is_some())
+    }
+    pub fn start_drawer(
+        &self,
+        id: &str,
+        sale: Option<i64>,
+        employee: Option<&str>,
+    ) -> Result<bool, String> {
+        validate_request_id(id)?;
+        self.write_once(
+            |db|drawer_replay(db,id,sale,employee),
+            |db|{
+                ensure_request_unused(db,id)?;
+                let shift=open_shift_id(db)?;
+                let name=super::staff::snapshot(db,employee)?;
+                let reason=if let Some(sale)=sale{
+                    let valid:bool=db.query_row(
+                        "SELECT EXISTS(SELECT 1 FROM journal_entries WHERE sale_id=? AND shift_id IS ? AND kind IN ('sale','reversal') AND cash_cents<>0)",
+                        params![sale,shift],|r|r.get(0)
+                    ).map_err(sql("Barbuchung konnte nicht geprüft werden"))?;
+                    if !valid{return Err("Keine passende Barbuchung.".into());}
+                    "sale"
+                }else{"manual"};
+                db.execute(
+                    &format!("INSERT INTO drawer_openings(request_id,created_at,shift_id,sale_id,employee_id,employee_name,reason)
+                        VALUES (?,{NOW},?,?,?,?,?)"),
+                    params![id,shift,sale,employee,name,reason]
+                ).map_err(sql("Ladenöffnung konnte nicht vorgemerkt werden"))?;
+                Ok(true)
+            },
+        )
+    }
+
+    pub fn finish_drawer(&self, id: &str, outcome: &str) -> Result<(), String> {
+        self.write_once(
+            |db| {
+                let saved: Option<String> = db
+                    .query_row(
+                        "SELECT outcome FROM drawer_openings WHERE request_id=?",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .map_err(sql("Ladenöffnung fehlt"))?;
+                match saved {
+                    Some(value) if value == outcome => Ok(Some(())),
+                    Some(_) => Err(REUSED_REQUEST.into()),
+                    None => Ok(None),
+                }
+            },
+            |db| {
+                db.execute(
+                    "UPDATE drawer_openings SET outcome=? WHERE request_id=? AND outcome IS NULL",
+                    params![outcome, id],
+                )
+                .map_err(sql("Rückmeldung der Lade konnte nicht gespeichert werden"))?;
+                Ok(())
+            },
+        )
     }
 }

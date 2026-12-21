@@ -741,7 +741,6 @@ pub async fn test_printer(app: tauri::AppHandle) -> Result<(), String> {
     .map_err(|_| format!("{QUEUE_UNCLEAR}Testdruck abgebrochen."))?
 }
 
-#[tauri::command]
 pub async fn open_drawer(app: tauri::AppHandle, test: bool) -> Result<(), String> {
     let dir = config_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {

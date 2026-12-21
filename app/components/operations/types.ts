@@ -45,6 +45,7 @@ export type ShiftStatus = 'open' | 'closed'
 
 /** Schicht mit Kassensturzdaten. Bei offener Schicht sind die Abschlussfelder null. */
 export type Shift = {
+  drawer?: DrawerCounts
   openedById?: string | null
   openedByName?: string | null
   closedById?: string | null
@@ -139,6 +140,7 @@ export type JournalEntry = {
 
 /** Tagesbericht für einen Kalendertag in Europe/Vienna. */
 export type DailyReport = {
+  drawer?: DrawerCounts
   fiscal?: boolean
   openCardRefundCents: number
   cardRefundsConfirmedCents: number
@@ -204,3 +206,5 @@ export type OperationsStorage = {
   /** Speichert die CSV-Datei. Liefert den Speicherort oder null bei Abbruch. */
   exportCsv: (filename: string, content: string) => Promise<string | null>
 }
+
+export type DrawerCounts = { total: number, withSale: number, manual: number }

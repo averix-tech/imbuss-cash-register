@@ -1070,3 +1070,43 @@ fn search_by_amount_and_local_minute_across_dst() {
     q.time_from = Some("24:00".into());
     assert!(store.search_sales(&q).is_err());
 }
+
+#[test]
+fn schema_ten_drawer_attempts_are_never_repeated() {
+    let db = TempDb::new("lade");
+    drop(Store::open(&db.path).unwrap());
+    db.exec("DROP TABLE drawer_openings; PRAGMA user_version=10;");
+    let store = Store::open(&db.path).unwrap();
+    assert!(store.start_drawer("manual", None, None).unwrap());
+    assert!(!store.start_drawer("manual", None, None).unwrap());
+    store.finish_drawer("manual", "failed").unwrap();
+    store.finish_drawer("manual", "failed").unwrap();
+    assert!(store.finish_drawer("manual", "sent").is_err());
+    open(&store, "start", 100);
+    let sale = cash_sale(&store, "sale");
+    assert!(store
+        .start_drawer("cash", Some(sale.sale_id), None)
+        .unwrap());
+    assert!(!store
+        .start_drawer("cash", Some(sale.sale_id), None)
+        .unwrap());
+    assert!(store
+        .start_drawer("cash2", Some(sale.sale_id), None)
+        .is_err());
+    store.finish_drawer("cash", "sent").unwrap();
+    assert!(store.start_drawer("free", None, None).unwrap());
+    let shift = store.current_shift().unwrap().unwrap();
+    assert_eq!(
+        shift.drawer,
+        DrawerCounts {
+            total: 2,
+            manual: 1,
+            with_sale: 1
+        }
+    );
+    assert_eq!(shift.expected_cents, 100 + total());
+    let (a, b) = now_bounds(&db);
+    let daily = store.daily_report(&a, &b).unwrap();
+    assert_eq!(daily.drawer.total, 3);
+    assert_eq!(daily.total.gross_cents, total());
+}

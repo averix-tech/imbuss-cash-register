@@ -511,7 +511,7 @@ describe('Tauri-Anbindung', () => {
       ['test_printer'],
       ['get_device_tested'],
       ['set_device_tested', { config, tested: true }],
-      ['open_drawer', { test: false }],
+      ['open_drawer', { test: false, requestId: expect.any(String) }],
       ['open_drawer', { test: true }],
     ])
   })

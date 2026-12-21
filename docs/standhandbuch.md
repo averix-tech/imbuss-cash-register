@@ -389,6 +389,12 @@ Prüfen: Im **Verlauf** steht der Verkauf genau einmal.
 
 ### 15.3 Kassenlade geht nicht auf
 
+Nach bestätigtem Gerätetest ist **Lade öffnen** oben auch ohne Verkauf
+verfügbar. Bei Barbuchungen die Taste bei der Bestätigung verwenden.
+Die Schicht und der Tagesbericht zählen jeden Versuch, auch wenn die Lade
+geschlossen bleibt. Der Gerätetest zählt nicht. Es erfolgt keine automatische
+Wiederholung. Ein Versuch ohne Schicht erscheint nur im Tagesbericht.
+
 1. Bei bestätigter Buchung nicht erneut kassieren. Druckwarteschlange prüfen, ausstehende Ladenaufträge abbrechen.
 2. Lade mit dem Schlüssel oder der Notöffnung unter der Lade öffnen.
 3. Kabel zwischen Lade und Bondrucker sowie Schloss (Stellung „Betrieb“) prüfen.

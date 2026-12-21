@@ -220,6 +220,42 @@ fn verify_employee_pin(
     register.verify_employee_pin(&data_dir(&app)?, &id, &zeroize::Zeroizing::new(pin))
 }
 #[tauri::command(async)]
+async fn open_drawer(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    test: bool,
+    request_id: Option<String>,
+    sale_id: Option<i64>,
+    employee_id: Option<String>,
+) -> Result<(), String> {
+    let dir = data_dir(&app)?;
+    if test {
+        register.require_manager(&dir)?;
+        return devices::open_drawer(app, true).await;
+    }
+    let id = request_id.ok_or("Buchungs-ID fehlt.")?;
+    if !register.start_drawer(&dir, &id, sale_id, employee_id.as_deref())? {
+        return Err(format!(
+            "{}Ladenöffnung bereits angefordert. Bitte prüfen.",
+            devices::QUEUE_UNCLEAR
+        ));
+    }
+    let result = devices::open_drawer(app, false).await;
+    let outcome = match &result {
+        Ok(()) => "sent",
+        Err(message) if message.starts_with(devices::QUEUE_UNCLEAR) => "unclear",
+        Err(_) => "failed",
+    };
+    register.finish_drawer(&dir, &id, outcome).map_err(|_| {
+        format!(
+            "{}Rückmeldung der Lade fehlt. Lade und Warteschlange prüfen.",
+            devices::QUEUE_UNCLEAR
+        )
+    })?;
+    result
+}
+
+#[tauri::command(async)]
 fn save_device_config(
     app: tauri::AppHandle,
     register: State<'_, Register>,
@@ -551,7 +587,7 @@ fn main() {
             devices::set_device_tested,
             save_device_config,
             devices::test_printer,
-            devices::open_drawer,
+            open_drawer,
             recover_checkout,
             save_demo_sale,
             park_order,

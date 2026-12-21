@@ -23,7 +23,7 @@ const MIGRATION_0006: &str = include_str!("../migrations/0006_integrity.sql");
 const MIGRATION_0007: &str = include_str!("../migrations/0007_operations.sql");
 const MIGRATION_0010: &str = include_str!("../migrations/0010_button_art.sql");
 /// Aktuelle Schemaversion (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 13;
+pub const SCHEMA_VERSION: i64 = 14;
 
 mod fiscal;
 pub(crate) use fiscal::CardPinStatus;
@@ -61,6 +61,7 @@ pub(crate) fn ensure_known_schema(conn: &Connection) -> Result<i64, String> {
                 || !table_has_column(conn, "fiscal_receipts", "receipt")?
                 || !table_has_column(conn, "fiscal_events", "event")?
                 || !table_has_column(conn, "payments", "tip_cents")?))
+        || (version >= 14 && !table_has_column(conn, "drawer_openings", "outcome")?)
         || (version >= 13 && !table_has_column(conn, "time_entries", "at")?)
         || (version >= 12 && !table_has_column(conn, "sales", "employee_id")?)
         || (version >= 11 && !table_has_column(conn, "settings", "value")?)
@@ -2173,6 +2174,10 @@ fn migrate_database(conn: &mut Connection) -> Result<(), String> {
         if version < 13 {
             tx.execute_batch(include_str!("../migrations/0013_time.sql"))
                 .map_err(|e| format!("Zeitbuchungen konnten nicht angelegt werden: {e}"))?;
+        }
+        if version < 14 {
+            tx.execute_batch(include_str!("../migrations/0014_drawer.sql"))
+                .map_err(|e| format!("Ladenöffnungen konnten nicht angelegt werden: {e}"))?;
         }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
             .map_err(|e| format!("Schemaversion konnte nicht gespeichert werden: {e}"))?;

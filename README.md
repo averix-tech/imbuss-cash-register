@@ -28,7 +28,7 @@ sowie die [Geräteabnahme](docs/geraeteabnahme.md) am realen Terminal stehen aus
 Die **Ersteinrichtung** startet auf einer neuen Desktop-Kasse automatisch.
 Unter **Schicht → Ersteinrichtung** fortsetzen oder unter **Schicht → Geräte**
 den Testbon und die Kassenlade prüfen. Die Belege laufen über den Druckdialog.
-Nach bestätigtem Gerätetest lässt sich die Lade nach einer Barbuchung mit
+Nach bestätigtem Gerätetest lässt sich die Lade oben ohne Verkauf oder nach einer Barbuchung mit
 **Lade öffnen** einmal auslösen. Im Treiber jede automatische Öffnung deaktivieren.
 
 [Standhandbuch mit Störungs- und Wiederanlaufhilfe](docs/standhandbuch.md) ·

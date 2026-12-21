@@ -115,3 +115,7 @@ und neue Schicht eröffnen. Der Bedienername steht auf dem Kundenbeleg.
 **Arbeitszeit** – Eigenen Namen antippen, **Kommen**, bei Bedarf **Pause**
 und **Pause Ende**, zuletzt **Gehen** wählen. Die Schicht separat schließen.
 Zeiten und CSV unter **Schicht → Mitarbeiter** prüfen. Fehler der Leitung melden.
+
+**Lade öffnen** – Oben ohne Verkauf, bei einer Barbuchung über die
+Bestätigung. Auch ein fehlgeschlagener Versuch zählt. Bei unklarem
+Ergebnis Lade beaufsichtigen und die Warteschlange prüfen.

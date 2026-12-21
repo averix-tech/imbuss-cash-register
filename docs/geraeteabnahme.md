@@ -19,12 +19,15 @@ Hardwareprotokoll vor dem Live-Betrieb. Installation der Kasse:
 | --- | --- | --- |
 | Kundenbeleg, Küchenbon, Kopie | Druckdialog der WebView über den Windows-Druckertreiber | Belegansicht der Kasse. Unverändert, öffnet nie die Lade |
 | Testbon (Geräte → Testbon drucken) | RAW-Auftrag in die Windows-Druckwarteschlange | Fester ESC/POS-Testbon „GERÄTETEST – KEIN BELEG – UNVERKÄUFLICH“ |
-| Kassenlade (Gerätetest oder nach Barbuchung → Lade öffnen) | RAW-Auftrag in die Windows-Druckwarteschlange | Nur der Impuls `ESC p 0 25 250` (Bytes `1B 70 00 19 FA`): Pin 2, 50 ms an, 500 ms Pause |
+| Kassenlade (Gerätetest, direkt oder nach Barbuchung → Lade öffnen) | RAW-Auftrag in die Windows-Druckwarteschlange | Nur der Impuls `ESC p 0 25 250` (Bytes `1B 70 00 19 FA`): Pin 2, 50 ms an, 500 ms Pause |
 
 Grundsätze:
 
-- Testbon und Ladenöffnung buchen nichts. Sie lesen und ändern keine
-  Verkaufsdaten, Belegnummern oder Zähler.
+- Testbon und Ladenöffnung verändern weder Umsatz noch Kassenstand.
+  Außerhalb des Gerätetests erfasst die Kasse vor dem Impuls einen Versuch
+  mit oder ohne Barbeleg. Die Rückmeldung ergänzt nur das Ergebnis.
+  Auch Fehler und unterbrochene Versuche zählen. Einen manuellen Versuch
+  ohne Verkauf prüfen und die Anzahl in Schicht und Bericht vergleichen.
 - Die Lade öffnet nur auf ausdrücklichen Befehl und nur, wenn sie unter
   **Geräte** aktiviert ist. Standard ist **aus**. Der Testbon enthält keinen
   Ladenimpuls. Ein Nachdruck oder eine Kopie öffnet die Lade nie.
@@ -48,7 +51,7 @@ Grundsätze:
   Gerätebestätigung auf und sperrt den Testbon. Nach dem Wiederanschluss und
   „Liste aktualisieren“ sind Testbon und ggf. Ladentest erneut durchzuführen.
 - Jeder neue Testbon hebt die Bestätigung von Testbon **und** Lade auf. Erst
-  wenn beides wieder bestätigt ist, bietet die Kasse nach Barverkäufen
+  wenn beides wieder bestätigt ist, bietet die Kasse direkt und nach Barverkäufen
   „Lade öffnen“ an. Bis dahin meldet die Geräteansicht „Gerätetest nicht
   abgeschlossen“.
 - Vor dem Senden prüft die Kasse den Drucker. Ist er offline, ohne Papier,

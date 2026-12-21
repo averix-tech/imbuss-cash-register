@@ -1986,3 +1986,16 @@ it('verlangt eine Bedienung und behält die Zuordnung nach Neustart der Reservie
   await next.get('.settle').trigger('click')
   expect(saveSale).toHaveBeenCalledWith(expect.objectContaining({ employeeId: 'm' }), null)
 })
+
+it('öffnet die getestete Lade ohne Bestellung mit eigener Buchungs-ID', async () => {
+  const { start, devices, operations, saveSale } = terminal(true)
+  operations.getShift.mockResolvedValue({ shiftId: 1 })
+  const screen = start()
+  await flushPromises()
+  const button = screen.get('.manual-drawer')
+  await Promise.all([button.trigger('click'), button.trigger('click')])
+  await flushPromises()
+  expect(devices.openDrawer).toHaveBeenCalledExactlyOnceWith(false, { requestId: expect.any(String), saleId: undefined, employeeId: undefined })
+  expect(saveSale).not.toHaveBeenCalled()
+  expect(screen.text()).toContain('Öffnung der Lade prüfen.')
+})

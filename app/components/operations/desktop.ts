@@ -30,7 +30,7 @@ function shift(row: StoredShift): Shift {
 
 type Gross = { count: number, grossCents: number }
 type StoredReport = Pick<DailyReport,
-  'fiscal' | 'cardRefundsConfirmedCents' | 'confirmedCardRefunds' | 'tipCents' | 'journal' | 'receipts' | 'vat' | 'openCardRefundCents' | 'depositsCents' | 'withdrawalsCents' | 'cashFlowCents'> & {
+  'drawer' | 'fiscal' | 'cardRefundsConfirmedCents' | 'confirmedCardRefunds' | 'tipCents' | 'journal' | 'receipts' | 'vat' | 'openCardRefundCents' | 'depositsCents' | 'withdrawalsCents' | 'cashFlowCents'> & {
   sales: Gross
   reversals: Gross
   total: Gross
