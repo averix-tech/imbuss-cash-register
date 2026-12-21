@@ -1,8 +1,7 @@
 # Imbuss · Umsetzungsstand zur 22-Punkte-Liste
 
-Ausgangsstand v0.3.0 (`7fd1410`, Schema 10). Die lokalen Zweige bauen
-aufeinander auf. Der Gesamtstand liegt auf `phase-11-currency` mit Schema 18.
-Versionsnummer und veröffentlichter Stand bleiben unverändert.
+Imbuss v0.4.0 enthält die Phasen 1 bis 11 aus [PR #14](https://github.com/averix-tech/imbuss-cash-register/pull/14).
+Das Update von v0.3.0 (`7fd1410`) hebt das Datenbankschema von 10 auf 18 an.
 
 ## Funktionsumfang und Vorgaben
 
@@ -32,7 +31,7 @@ mit bereits aktualisiertem Bestand ist nicht vorgesehen.
 In den Phasen 1 bis 11 wurden ESLint, Nuxt-Typprüfung, Vitest, Rustfmt,
 Clippy mit Warnungen als Fehler und die gesperrte Rust-Testsuite ausgeführt.
 Nach Korrekturen liefen die betroffenen Prüfungen erneut. Im Gesamtstand
-bestanden 597 Frontendtests und 226 reguläre Rust-Tests. Sechs gesonderte
+bestanden 599 Frontendtests und 226 reguläre Rust-Tests. Sechs gesonderte
 Tests sind im regulären Rust-Lauf deaktiviert. Drei davon benötigen einen
 entsperrten Systemschlüsselbund. Die anderen drei betreffen den Jahresbericht,
 den Testdatenbestand und die simulierte RKSV-Oberfläche. Diese drei liefen
