@@ -5,7 +5,6 @@ import {
   CircleCheck,
   Download,
   GraduationCap,
-  KeyRound,
   ReceiptText,
   ScanQrCode,
   ShieldAlert,
@@ -14,14 +13,13 @@ import {
 } from '@lucide/vue'
 import { computed, ref } from 'vue'
 import { viennaDate } from '../operations/operations'
-import CardPinForm from './CardPinForm.vue'
 import {
+  cardPinMissing,
   checkDateError,
   depBackupOverdue,
   formatMonth,
   formatIsoDate,
   formatViennaDateTime,
-  needsCardPin,
   RECEIPT_LABELS,
   SPECIAL_RECEIPTS,
 } from './fiscal'
@@ -44,13 +42,7 @@ function dueText(kind: SpecialReceiptKind): string | null {
   return null
 }
 
-/**
- * PIN erneut eingeben, ohne die registrierte Karte zu ändern: nötig, wenn die
- * PIN nur für die Sitzung gespeichert werden kann oder (noch) keine vorliegt.
- */
-const pinEntry = computed(() => props.status.mode === 'production'
-  && needsCardPin(props.status.signer?.optionId)
-  && (!props.status.cardPin?.configured || !!props.status.cardPin?.sessionOnly))
+const pinMissing = computed(() => cardPinMissing(props.status))
 
 const backupOverdue = computed(() => depBackupOverdue(props.status.lastDepExportAt))
 
@@ -67,7 +59,7 @@ const annualReady = computed(() =>
 /** Nur der Trainingsbeleg ist während eines Signaturausfalls möglich; die übrigen Sonderbelege brauchen eine Signatur. */
 const NEEDS_SIGNATURE: readonly SpecialReceiptKind[] = ['zero', 'monthly', 'annual']
 function unavailable(kind: SpecialReceiptKind): boolean {
-  return !!props.status.outage && NEEDS_SIGNATURE.includes(kind)
+  return props.status.outage ? NEEDS_SIGNATURE.includes(kind) : pinMissing.value
 }
 
 const closeId = ref('')
@@ -97,12 +89,6 @@ async function beginOutage(): Promise<void> {
       </dl>
     </section>
 
-    <section v-if="pinEntry" class="card card-pin-card" aria-labelledby="card-pin-title">
-      <h3 id="card-pin-title"><KeyRound :size="20" aria-hidden="true" /> Karten-PIN</h3>
-      <p class="muted">Die registrierte Signaturkarte bleibt unverändert. Nur die PIN wird geprüft und für die Signatur übernommen.</p>
-      <CardPinForm :fiscal="fiscal" :card-pin="status.cardPin" />
-    </section>
-
     <details v-if="status.annualVerifications?.length" class="card annual-history">
       <summary>Prüfprotokolle der Jahresbelege ({{ status.annualVerifications.length }})</summary>
       <p v-for="(record, i) in status.annualVerifications" :key="i">
@@ -117,7 +103,7 @@ async function beginOutage(): Promise<void> {
       <div v-if="replaceable" class="card">
         <strong>Negative Prüfung · {{ status.annualVerification?.note }}</strong>
         <p>Ursache klären und Signatur wiederherstellen. Bleibt das Original ungültig, einen neuen signierten Nullbeleg als Ersatz erstellen und prüfen. Original und Prüfprotokolle bleiben erhalten.</p>
-        <button type="button" class="secondary-button replace-annual" :disabled="busy || !!status.outage" @click="fiscal.replaceAnnual">Ersatz für Jahresbeleg Nr. {{ status.annualVerificationPending.receiptNumber }} erstellen</button>
+        <button type="button" class="secondary-button replace-annual" :disabled="busy || !!status.outage || pinMissing" @click="fiscal.replaceAnnual">Ersatz für Jahresbeleg Nr. {{ status.annualVerificationPending.receiptNumber }} erstellen</button>
       </div>
       <form class="step-form" @submit.prevent="fiscal.recordVerification('annual')">
         <div class="result-toggle" role="radiogroup" aria-label="Ergebnis Jahresbeleg">
@@ -162,13 +148,13 @@ async function beginOutage(): Promise<void> {
           class="special-button"
           :class="[`special-${entry.kind}`, { 'special-button--due': dueText(entry.kind) }]"
           :disabled="busy || unavailable(entry.kind)"
-          :aria-describedby="unavailable(entry.kind) ? 'special-outage-hint' : undefined"
+          :aria-describedby="unavailable(entry.kind) ? (status.outage ? 'special-outage-hint' : 'pin-missing-hint') : undefined"
           @click="fiscal.createSpecialReceipt(entry.kind)"
         >
           <component :is="ICONS[entry.kind]" :size="22" aria-hidden="true" />
           <strong>{{ action === `special-${entry.kind}` ? 'Wird erstellt …' : entry.title }}</strong>
           <small>{{ entry.hint }}</small>
-          <em v-if="unavailable(entry.kind)" class="due blocked-hint">Erst nach Wiederherstellung</em>
+          <em v-if="unavailable(entry.kind)" class="due blocked-hint">{{ status.outage ? 'Erst nach Wiederherstellung' : 'Zuerst Karten-PIN eingeben' }}</em>
           <em v-else-if="dueText(entry.kind)" class="due">{{ dueText(entry.kind) }}</em>
         </button>
       </div>
@@ -219,7 +205,7 @@ async function beginOutage(): Promise<void> {
       <label class="field">Zum Bestätigen Kassen-ID „{{ status.registerId }}“ eingeben
         <input v-model="closeId" autocomplete="off" class="confirm-close-id" :disabled="busy">
       </label>
-      <button type="button" class="danger-button close-register" :disabled="busy || !closeId || closeId !== status.registerId || !!status.annualVerificationPending" @click="fiscal.closeRegister(closeId)">Schlussbeleg erstellen &amp; Kasse stilllegen</button>
+      <button type="button" class="danger-button close-register" :disabled="busy || pinMissing || !closeId || closeId !== status.registerId || !!status.annualVerificationPending" @click="fiscal.closeRegister(closeId)">Schlussbeleg erstellen &amp; Kasse stilllegen</button>
     </details>
   </div>
 </template>

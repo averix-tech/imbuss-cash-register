@@ -14,13 +14,14 @@ import {
   ScanQrCode,
   TriangleAlert,
 } from '@lucide/vue'
-import { computed, ref, watch } from 'vue'
+import { computed, nextTick, ref, watch } from 'vue'
 import { viennaDate } from '../operations/operations'
 import CardPinForm from './CardPinForm.vue'
 import {
   businessErrors,
   checkDateError,
   currentStep,
+  cardPinMissing,
   formatIsoDate,
   formatViennaDateTime,
   needsCardPin,
@@ -82,6 +83,20 @@ async function saveBusiness(): Promise<void> {
 const selectedSigner = computed(() => props.status.signerOptions.find(option => option.id === forms.signerId))
 /** Nach dem Startbeleg zählt die registrierte Karte, sonst die Auswahl. */
 const pinSigner = computed(() => needsCardPin(locked.value ? props.status.signer?.optionId : forms.signerId))
+/** Registrierte Karte vorhanden, aber nach einem Neustart fehlt die PIN. */
+const pinReentry = computed(() => cardPinMissing(props.status) && (locked.value || props.status.signer?.state === 'ok'))
+
+/**
+ * Nach erfolgreicher PIN-Prüfung die nächste Aktion sichtbar machen. Springt
+ * die Führung zu einem anderen Schritt, übernimmt das der Watcher auf `open`.
+ */
+const checkButton = ref<HTMLButtonElement>()
+async function pinSaved(): Promise<void> {
+  await nextTick()
+  if (selected.value !== 'signer' || !checkButton.value || checkButton.value.disabled) return
+  checkButton.value.scrollIntoView?.({ block: 'nearest', behavior: 'smooth' })
+  checkButton.value.focus({ preventScroll: true })
+}
 const signerExpired = computed(() => {
   const until = props.status.signer?.validUntil
   return !!until && Date.parse(until) < Date.now()
@@ -199,9 +214,15 @@ const allDone = computed(() => steps.value.every(step => step.done))
         <p v-if="selectedSigner && !selectedSigner.offline" class="warning">
           <TriangleAlert :size="17" aria-hidden="true" /> Ohne Netz kann dieses Gerät nicht signieren. Jeder Netzausfall wird dann zum Signaturausfall.
         </p>
-        <CardPinForm v-if="pinSigner" :fiscal="fiscal" :card-pin="status.cardPin" />
+        <p v-if="pinReentry" class="warning pin-reentry" role="status">
+          <TriangleAlert :size="17" aria-hidden="true" />
+          Die Karten-PIN fehlt, zum Beispiel nach einem Neustart. Ohne PIN kann die Kasse nicht signieren.
+          Die registrierte Karte bleibt unverändert, nur die PIN wird erneut eingegeben.
+        </p>
+        <CardPinForm v-if="pinSigner" :fiscal="fiscal" :card-pin="status.cardPin" @saved="pinSaved" />
         <dl v-if="status.signer && status.signer.state !== 'unchecked'" class="facts signer-facts">
-          <div><dt>Zustand</dt><dd :class="status.signer.state === 'ok' ? 'pos' : 'neg'">{{ status.signer.state === 'ok' ? 'Bereit' : 'Fehler' }}</dd></div>
+          <div v-if="pinReentry"><dt>Zustand</dt><dd class="neg">Karten-PIN fehlt</dd></div>
+          <div v-else><dt>Zustand</dt><dd :class="status.signer.state === 'ok' ? 'pos' : 'neg'">{{ status.signer.state === 'ok' ? 'Bereit' : 'Fehler' }}</dd></div>
           <div v-if="status.signer.certificateSerial"><dt>Zertifikat-Seriennummer (hex)</dt><dd class="mono">{{ status.signer.certificateSerial }}</dd></div>
           <div v-if="status.signer.issuer"><dt>Aussteller</dt><dd>{{ status.signer.issuer }}</dd></div>
           <div v-if="status.signer.validUntil"><dt>Gültig bis</dt><dd :class="{ neg: signerExpired }">{{ formatViennaDateTime(status.signer.validUntil) }}</dd></div>
@@ -209,7 +230,7 @@ const allDone = computed(() => steps.value.every(step => step.done))
         </dl>
         <p v-if="signerExpired" class="field-error" role="alert">Das Zertifikat ist abgelaufen. Bitte eine gültige Signaturkarte verwenden.</p>
         <div v-if="!locked" class="actions">
-          <button type="button" class="primary-button check-signer" :disabled="busy || !forms.signerId || (pinSigner && !status.cardPin.configured)" @click="fiscal.checkSigner">
+          <button ref="checkButton" type="button" class="primary-button check-signer" :disabled="busy || !forms.signerId || (pinSigner && !status.cardPin.configured)" @click="fiscal.checkSigner">
             <RefreshCw :size="18" aria-hidden="true" /> {{ action === 'signer' ? 'Wird geprüft …' : 'Signaturgerät prüfen' }}
           </button>
         </div>

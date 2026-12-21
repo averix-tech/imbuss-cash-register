@@ -48,6 +48,15 @@ export function needsCardPin(signerId: string | null | undefined): boolean {
   return !!signerId && PIN_SIGNERS.includes(signerId)
 }
 
+/**
+ * true, wenn die eingerichtete Signaturkarte eine PIN braucht, aber keine
+ * geprüfte PIN verfügbar ist (z. B. nach einem Neustart bei reiner
+ * Sitzungsspeicherung). Ohne PIN kann die Kasse nicht signieren.
+ */
+export function cardPinMissing(status: FiscalStatus): boolean {
+  return needsCardPin(status.signer?.optionId) && !status.cardPin?.configured
+}
+
 /** Karten-PIN: genau vier oder sechs ASCII-Ziffern, führende Nullen erlaubt. */
 export function isCardPin(value: string): boolean {
   return /^(?:[0-9]{4}|[0-9]{6})$/.test(value)
@@ -90,8 +99,9 @@ export function setupSteps(status: FiscalStatus): SetupStep[] {
     {
       id: 'signer',
       title: 'Signaturgerät & Zertifikat',
-      hint: 'Signaturkarte einstecken und Zertifikat prüfen.',
-      done: status.signer?.state === 'ok' && !!status.signer.certificateSerial,
+      hint: 'Signaturkarte einstecken, PIN eingeben und Zertifikat prüfen.',
+      // Ohne geprüfte Karten-PIN kann weder der Startbeleg noch seine Prüfung signiert werden.
+      done: status.signer?.state === 'ok' && !!status.signer.certificateSerial && !cardPinMissing(status),
     },
     {
       id: 'aes',

@@ -1,5 +1,6 @@
 //! Karten-PIN-Einrichtung mit Kartensimulator und austauschbarem Speicher.
-use super::secure_store::{memory::MemoryStore, StoreError};
+use super::secure_store::memory::{FakeKeyring, MemoryStore};
+use super::secure_store::StoreError;
 use super::*;
 use rksv_signer::CardProfile;
 
@@ -17,13 +18,21 @@ fn start(
     store: &MemoryStore,
     env: Option<&str>,
 ) -> (Channel<SimulatedCard>, SimulatorHandle) {
+    start_with(options, Box::new(store.clone()), env)
+}
+
+fn start_with(
+    options: &SimulatorOptions,
+    store: Box<dyn PinStore>,
+    env: Option<&str>,
+) -> (Channel<SimulatedCard>, SimulatorHandle) {
     let (transport, handle) = simulator(options).unwrap();
     let config = SignerConfig {
         issuers: vec![simulator_issuer_mapping()],
         ..Default::default()
     };
     let env = env.map(|p| Zeroizing::new(p.to_string()));
-    let channel = Channel::start(transport, config, Box::new(store.clone()), env);
+    let channel = Channel::start(transport, config, store, env);
     (channel, handle)
 }
 
@@ -248,6 +257,99 @@ fn status_queries_never_verify_and_reveal_no_pin() {
     assert!(!format!("{:?}", pin_status()).contains(SIMULATOR_DEFAULT_PIN));
     let e = save_pin(pin("135790"), None).unwrap_err();
     assert!(!e.contains("135790"), "{e}");
+}
+
+#[test]
+fn only_the_current_default_collection_supplies_the_pin_after_restart() {
+    let keyring = FakeKeyring::default();
+    // Alte Standardsammlung mit veralteter PIN und fremdem Eintrag.
+    keyring.set_default("/collection/alt");
+    keyring.insert("/collection/alt", true, "111111");
+    keyring.insert("/collection/alt", false, "999999");
+    keyring.tick();
+    // Wechsel der Standardsammlung; dort liegt bereits eine ältere Doppelung.
+    keyring.set_default("/collection/login");
+    keyring.insert("/collection/login", true, "222222");
+    keyring.tick();
+
+    let (mut c, _) = start_with(&options(), Box::new(keyring.clone()), Some("333333"));
+    assert_eq!(c.save_pin(pin(PIN), None).unwrap(), status(true, false));
+    assert_eq!(keyring.count("/collection/login"), 1);
+    drop(c);
+
+    // Später entsteht in der alten Sammlung ein noch neuerer Eintrag, der bei
+    // einer Suche über alle Sammlungen gewonnen hätte.
+    keyring.tick();
+    keyring.insert("/collection/alt", true, "444444");
+
+    // Neustart ohne Umgebungsvariable: PIN nur aus der Standardsammlung,
+    // kein Fehlversuch, Signatur sofort möglich.
+    let (mut c, handle) = start_with(&options(), Box::new(keyring.clone()), None);
+    assert_eq!(c.pin_status(), status(true, false));
+    c.signer.sign_es256(INPUT).unwrap();
+    assert_eq!(handle.signature_count(), 1);
+    assert_eq!(verifies(&handle), 1);
+    assert_eq!(handle.pin_retries_left(), Some(3));
+    assert_eq!(
+        keyring.count("/collection/alt"),
+        2,
+        "andere Sammlung unberührt"
+    );
+}
+
+#[test]
+fn ambiguous_locked_or_missing_default_collection_never_supplies_a_stale_pin() {
+    // Zwei gleich alte, widersprüchliche Einträge: keine PIN, kein Fehlversuch.
+    let keyring = FakeKeyring::default();
+    keyring.set_default("/collection/login");
+    keyring.insert("/collection/login", true, "111111");
+    keyring.insert("/collection/login", true, PIN);
+    assert_eq!(keyring.load().unwrap_err(), StoreError::Failed);
+    let (mut c, handle) = start_with(&options(), Box::new(keyring.clone()), None);
+    assert_eq!(c.pin_status(), status(false, false));
+    assert!(c.signer.sign_es256(INPUT).is_err());
+    assert_eq!(verifies(&handle), 0);
+    // Gleich alte Doppelungen mit derselben PIN sind eindeutig.
+    let same = FakeKeyring::default();
+    same.set_default("/collection/login");
+    same.insert("/collection/login", true, PIN);
+    same.insert("/collection/login", true, PIN);
+    assert_eq!(
+        same.load().unwrap().as_deref().map(String::as_str),
+        Some(PIN)
+    );
+    // Speichern bereinigt die Mehrdeutigkeit.
+    keyring.tick();
+    let (mut c, _) = start_with(&options(), Box::new(keyring.clone()), None);
+    assert_eq!(c.save_pin(pin(PIN), None).unwrap(), status(true, false));
+    assert_eq!(keyring.count("/collection/login"), 1);
+    assert_eq!(
+        keyring.load().unwrap().as_deref().map(String::as_str),
+        Some(PIN)
+    );
+
+    // Gesperrte Sammlung: nur Sitzung, nichts geschrieben; Start fällt auf
+    // RKSV_CARD_PIN zurück.
+    let locked = FakeKeyring::default();
+    locked.set_default("/collection/login");
+    locked.insert("/collection/login", true, "111111");
+    locked.set_locked(true);
+    let (mut c, _) = start_with(&options(), Box::new(locked.clone()), Some(PIN));
+    c.signer.sign_es256(INPUT).unwrap();
+    assert_eq!(c.save_pin(pin(PIN), None).unwrap(), status(true, true));
+    locked.set_locked(false);
+    assert_eq!(
+        locked.load().unwrap().as_deref().map(String::as_str),
+        Some("111111")
+    );
+
+    // Keine Standardsammlung: keine PIN geladen, Speichern nur für die Sitzung.
+    let none = FakeKeyring::default();
+    none.insert("/collection/session", true, "111111");
+    assert_eq!(none.load().unwrap(), None);
+    let (mut c, _) = start_with(&options(), Box::new(none.clone()), None);
+    assert_eq!(c.save_pin(pin(PIN), None).unwrap(), status(true, true));
+    assert_eq!(none.count("/collection/session"), 1);
 }
 
 #[cfg(any(windows, target_os = "linux"))]

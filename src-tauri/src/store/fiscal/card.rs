@@ -188,6 +188,24 @@ fn with_device<T>(action: impl FnOnce(&TestCard) -> T) -> T {
 }
 
 #[cfg(test)]
+pub(crate) fn test_card_activity() -> (u64, usize, Option<u8>) {
+    with_device(|(_, h)| (h.connect_count(), h.apdu_log().len(), h.pin_retries_left()))
+}
+
+/// Simuliert eine neue Sitzung ohne verfügbare PIN bei unveränderter Testkarte.
+#[cfg(test)]
+pub(crate) fn test_without_pin() {
+    with_device(|(card, _)| {
+        let mut channel = card.lock().unwrap();
+        let mut config = channel.signer.config().clone();
+        config.pin = None;
+        channel.signer.set_config(config);
+        channel.store = Box::new(secure_store::Unavailable);
+        channel.session_only = false;
+    });
+}
+
+#[cfg(test)]
 pub(crate) fn connected(yes: bool) {
     with_device(|(_, handle)| {
         if yes {

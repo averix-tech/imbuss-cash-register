@@ -1170,6 +1170,97 @@ it('zeigt einen beim Verkauf erkannten Signaturausfall sofort nach saveSale', as
   expect(screen.find('.ops-tab--fiscal[aria-selected="true"]').exists()).toBe(true)
 })
 
+/** Produktivkasse mit A-Trust-Karte nach einem Neustart: PIN nur sitzungsweise speicherbar und daher weg. */
+function restartedWithoutPin() {
+  const memory = fiscalStorage()
+  memory.status.signerOptions = [{ id: 'atrust', label: 'A-Trust a.sign RK CHIP', offline: true }]
+  memory.status.signer = { optionId: 'atrust', state: 'ok', certificateSerial: '3d1c9a7f', issuer: 'A-Trust', validUntil: '2029-01-01T00:00:00.000Z', checkedAt: '2026-12-01T08:00:00.000Z', message: null }
+  memory.status.cardPin = { configured: false, sessionOnly: true }
+  memory.fiscal.saveCardPin = vi.fn(async () => {
+    memory.status.cardPin = { configured: true, sessionOnly: true }
+    return memory.status.cardPin
+  })
+  return memory
+}
+
+it('sperrt nach einem Neustart ohne Karten-PIN das Kassieren und führt zur PIN-Eingabe', async () => {
+  const memory = restartedWithoutPin()
+  const { screen, saveSale } = await fiscalScreen(memory)
+  expect(screen.get('.mode-badge').text()).toBe('Karten-PIN fehlt')
+  expect(screen.get('.mode-badge').classes()).toContain('failure')
+  const alert = screen.get('.pin-alert')
+  expect(alert.attributes('role')).toBe('alert')
+  expect(alert.text()).toContain('Karten-PIN fehlt')
+  expect(alert.text()).toContain('Bestellungen bleiben erhalten')
+
+  await screen.get('[aria-label^="Bosna hinzufügen"]').trigger('click')
+  await screen.get('.checkout-button').trigger('click')
+  await flushPromises()
+  expect(screen.find('#payment-dialog-title').exists()).toBe(false)
+  expect(screen.find('.ops-tab--fiscal[aria-selected="true"]').exists()).toBe(true)
+  expect(screen.get('.fiscal-badge').text()).toBe('Karten-PIN fehlt')
+
+  await screen.get('.card-pin-input').setValue('0042')
+  await screen.get('.card-pin').trigger('submit')
+  await flushPromises()
+  expect(memory.fiscal.saveCardPin).toHaveBeenCalledExactlyOnceWith('0042')
+  expect(screen.get('.fiscal-badge').text()).toBe('Produktivbetrieb')
+  expect(screen.get('.mode-badge').text()).toBe('RKSV aktiv')
+  expect((screen.get('.card-pin-input').element as HTMLInputElement).value).toBe('')
+
+  await screen.get('[aria-label="Dialog schließen"]').trigger('click')
+  await flushPromises()
+  expect(screen.find('.pin-alert').exists()).toBe(false)
+  // Die Bestellung ist erhalten und wird jetzt regulär kassiert.
+  await cash(screen)
+  await flushPromises()
+  expect(saveSale).toHaveBeenCalledTimes(1)
+  expect(memory.fiscal.saveCardPin).toHaveBeenCalledOnce()
+})
+
+it('öffnet die PIN-Eingabe direkt aus dem Hinweis, ohne bei Statusabfragen zu prüfen', async () => {
+  const memory = restartedWithoutPin()
+  const { screen } = await fiscalScreen(memory)
+  await screen.get('.open-card-pin').trigger('click')
+  await flushPromises()
+  expect(screen.find('.ops-tab--fiscal[aria-selected="true"]').exists()).toBe(true)
+  expect(screen.find('.card-pin-input').exists()).toBe(true)
+  await screen.get('.reload-status').trigger('click')
+  await flushPromises()
+  expect(vi.mocked(memory.fiscal.status).mock.calls.length).toBeGreaterThan(2)
+  expect(memory.fiscal.saveCardPin).not.toHaveBeenCalled()
+})
+
+it('setzt eine offene Zahlung auch ohne Karten-PIN mit derselben Vorgangs-ID fort', async () => {
+  const memory = restartedWithoutPin()
+  const { operations } = shiftStorage()
+  await operations.openShift('shift-1', 10000)
+  const saveSale = vi.fn().mockResolvedValue(createSaleResult(bosna, 1))
+  const recoverCheckout = vi.fn().mockResolvedValue({ request: bosna, result: null })
+  const storage = { ...ledger(), operations: { ...operations, fiscal: memory.fiscal } }
+  const screen = mount(RegisterScreen, { props: { storage, saveSale, recoverCheckout }, attachTo: document.body })
+  await flushPromises()
+  expect(screen.get('.mode-badge').text()).toBe('Karten-PIN fehlt')
+  expect(screen.get('.checkout-button').text()).toBe('Verkauf fortsetzen')
+  await screen.get('.checkout-button').trigger('click')
+  await flushPromises()
+  expect(saveSale).toHaveBeenCalledExactlyOnceWith(bosna, null)
+  expect(memory.fiscal.saveCardPin).not.toHaveBeenCalled()
+})
+
+it('lässt den erfassten Signaturausfall auch ohne Karten-PIN unverändert kassieren', async () => {
+  const memory = restartedWithoutPin()
+  memory.status.outage = { since: '2026-12-19T09:00:00.000Z', reason: 'Karte defekt', unsignedReceipts: 1, detected: false }
+  const { screen, saveSale } = await fiscalScreen(memory)
+  expect(screen.get('.mode-badge').text()).toBe('Signaturausfall')
+  expect(screen.find('.pin-alert').exists()).toBe(false)
+  expect(screen.find('.fiscal-alert').exists()).toBe(true)
+  await screen.get('[aria-label^="Bosna hinzufügen"]').trigger('click')
+  await cash(screen)
+  await flushPromises()
+  expect(saveSale).toHaveBeenCalledTimes(1)
+})
+
 it('zeigt keinen grünen Hinweis, solange der Fiskalstatus nach dem Verkauf aussteht', async () => {
   const memory = fiscalStorage()
   let release: (() => void) | undefined

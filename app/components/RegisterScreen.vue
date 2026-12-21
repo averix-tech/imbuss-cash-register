@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
-import { ChefHat, Store, Clock3, History, LayoutGrid, PauseCircle, ReceiptText, ShieldAlert, StickyNote, Trash2, Wallet } from '@lucide/vue'
+import { ChefHat, Store, Clock3, History, KeyRound, LayoutGrid, PauseCircle, ReceiptText, ShieldAlert, StickyNote, Trash2, Wallet } from '@lucide/vue'
 import '@fontsource-variable/dm-sans'
 import { createDefaultCatalog, normalizeCatalog, type Catalog } from '../domain/catalog'
 import SetupGuide, { type SetupTarget } from './setup/SetupGuide.vue'
@@ -26,6 +26,7 @@ import PaymentDialog from './register/PaymentDialog.vue'
 import OperationsDialog from './operations/OperationsDialog.vue'
 import ReceiptDialog from './receipts/ReceiptDialog.vue'
 import { formatReceiptTime, type HistorySearch, type ReceiptBusiness, type ReceiptMode } from './receipts/receipt'
+import { cardPinMissing } from './fiscal/fiscal'
 import type { FiscalOutage } from './fiscal/types'
 import type { OperationsTab } from './operations/types'
 import SalesHistory from './register/SalesHistory.vue'
@@ -118,6 +119,13 @@ const currentTime = ref(Date.now())
 const hint = ref('Nur für Tests · Kein gültiger Kassenbeleg')
 /** Vom Backend bestätigter Signaturausfall; bleibt bei fehlgeschlagener Statusabfrage als letzter Stand stehen. */
 const fiscalOutage = ref<FiscalOutage | null>(null)
+/**
+ * Produktivkasse mit A-Trust-Karte, aber ohne geprüfte PIN (z. B. nach einem
+ * Neustart bei reiner Sitzungsspeicherung). Jeder Verkauf würde unsigniert:
+ * reguläres Kassieren bleibt gesperrt, bis die PIN unter Schicht → RKSV
+ * eingegeben ist. Ein bereits gemeldeter Signaturausfall hat Vorrang.
+ */
+const pinMissing = ref(false)
 /** Ab dieser Dauer muss der Ausfall in FinanzOnline gemeldet werden. */
 const OUTAGE_NOTICE_HOURS = 48
 const outageOverdue = computed(() => !!fiscalOutage.value
@@ -138,17 +146,21 @@ async function updateFiscal(): Promise<void> {
     const status = await fiscal.status()
     if (token !== fiscalToken) return
     demoConfirmed.value = status.mode === 'setup' && !status.startReceipt && !status.outage
-    setup.fiscalReady.value = status.mode === 'production'
+    setup.fiscalReady.value = status.mode === 'production' && !cardPinMissing(status)
     commissioned.value = !!status.startReceipt || status.mode !== 'setup'
     closed.value = status.mode === 'closed'
     fiscalOutage.value = status.outage
-    fiscalBlocked.value = !status.outage && (!!status.due.annual || !!status.due.monthly || (!!status.startReceipt && status.mode !== 'production'))
+    pinMissing.value = status.mode === 'production' && !status.outage && cardPinMissing(status)
+    fiscalBlocked.value = !status.outage && (pinMissing.value || !!status.due.annual || !!status.due.monthly || (!!status.startReceipt && status.mode !== 'production'))
     if (closed.value) {
       mode.value = 'Außer Betrieb'
       hint.value = 'Schlussbeleg und DEP unter Schicht → RKSV'
     } else if (status.outage) {
       mode.value = 'Signaturausfall'
       hint.value = 'Ersatzkasse nutzen · Ausfall unter Schicht → RKSV prüfen'
+    } else if (pinMissing.value) {
+      mode.value = 'Karten-PIN fehlt'
+      hint.value = 'Karten-PIN unter Schicht → RKSV eingeben, dann kassieren'
     } else if (status.mode === 'production') {
       mode.value = 'RKSV aktiv'
       hint.value = status.due.annual || status.due.monthly ? 'Abschluss unter Schicht → RKSV fällig' : 'Kasse ' + status.registerId
@@ -163,6 +175,7 @@ async function updateFiscal(): Promise<void> {
   } catch {
     if (token !== fiscalToken) return
     demoConfirmed.value = false
+    pinMissing.value = false
     setup.fiscalReady.value = false
     fiscalBlocked.value = true
     mode.value = 'RKSV unklar'
@@ -1029,7 +1042,7 @@ function checkout() {
     <header class="topbar" :inert="!!modal">
       <img src="/stand.svg" width="40" height="40" alt="">
       <h1>Imbuss</h1>
-      <span class="mode-badge" :class="{ active: mode === 'RKSV aktiv', failure: mode === 'Signaturausfall' }" aria-live="polite">{{ mode }}</span>
+      <span class="mode-badge" :class="{ active: mode === 'RKSV aktiv', failure: mode === 'Signaturausfall' || mode === 'Karten-PIN fehlt' }" aria-live="polite">{{ mode }}</span>
       <button v-if="storage?.operations" class="nav-button operations" :disabled="locked" @click="error = ''; modal = 'operations'">
         <Store :size="19" /> Schicht<span class="shift-dot" :class="{ opened: shiftOpen }" :aria-label="shiftOpen ? 'offen' : 'geschlossen'" />
       </button>
@@ -1061,6 +1074,16 @@ function checkout() {
         </p>
       </div>
       <button type="button" class="fiscal-alert-open" :disabled="fiscalAlertLocked" @click="openFiscal">Ausfall &amp; Wiederherstellung</button>
+    </section>
+    <section v-else-if="pinMissing" class="fiscal-alert pin-alert" role="alert" aria-labelledby="pin-alert-title" :inert="!!modal">
+      <KeyRound :size="26" aria-hidden="true" />
+      <div>
+        <h2 id="pin-alert-title">Karten-PIN fehlt</h2>
+        <p>
+          Vor der nächsten Zahlung bitte die PIN der Signaturkarte eingeben. Bestellungen bleiben erhalten.
+        </p>
+      </div>
+      <button type="button" class="fiscal-alert-open open-card-pin" :disabled="fiscalAlertLocked" @click="openFiscal">Karten-PIN eingeben</button>
     </section>
     <div v-if="phase === 'checking'" class="storage-screen" role="status">Buchungsstatus wird geprüft …</div>
     <div v-else-if="phase === 'blocked'" class="storage-screen">
@@ -1161,13 +1184,14 @@ function checkout() {
           <button
             type="button"
             class="checkout-button"
-            :disabled="busy || !!modal || phase === 'saving' || (orderBlocked && phase !== 'confirmed' && (!storage?.operations || shiftOpen))"
+            :disabled="busy || !!modal || phase === 'saving' || (orderBlocked && !pinMissing && phase !== 'confirmed' && (!storage?.operations || shiftOpen))"
             @click="checkout"
           >
             <Wallet :size="26" />
             <span v-if="phase === 'confirmed'">Neue Bestellung</span>
             <span v-else-if="phase === 'pending'">Verkauf fortsetzen</span>
             <span v-else-if="closed">RKSV-Archiv öffnen</span>
+            <span v-else-if="pinMissing && phase === 'editing'">Karten-PIN eingeben</span>
             <span v-else-if="phase === 'editing' && storage?.operations && !shiftOpen">Schicht eröffnen</span>
             <span v-else>{{ phase === 'saving' ? 'Wird gespeichert …' : 'Kassieren' }}</span>
           </button>

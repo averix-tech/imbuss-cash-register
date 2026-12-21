@@ -28,7 +28,7 @@ pub const SCHEMA_VERSION: i64 = 10;
 mod fiscal;
 pub(crate) use fiscal::CardPinStatus;
 #[cfg(test)]
-pub(crate) use fiscal::{test_card, test_time};
+pub(crate) use fiscal::{test_card, test_card_activity, test_time, test_without_pin};
 mod operations;
 pub(crate) use operations::check_journal_complete;
 #[cfg(test)]

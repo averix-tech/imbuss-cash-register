@@ -59,7 +59,7 @@ window.addEventListener('load', async () => {
   }
   // Barverkauf über Kasse, Zahlungsdialog und Abschluss; prüft Beleg und Signaturstatus.
   async function sell(product, signed) {
-    await tap('.product-button[aria-label^="' + product + ' hinzufügen"]')
+    if (product) await tap('.product-button[aria-label^="' + product + ' hinzufügen"]')
     await tap('.checkout-button', node => node.textContent.includes('Kassieren'))
     await tap('.dialog-card .quick-button', node => node.textContent.includes('Passend'))
     await tap('.dialog-actions .confirm-button')
@@ -77,6 +77,20 @@ window.addEventListener('load', async () => {
     await tap('.receipt-dialog .receipt-icon-button')
     await gone('.receipt-dialog')
     return id
+  }
+  // Neue PIN-Sitzung, dieselbe simulierte Karte mit unverändertem Zertifikat.
+  async function endPinSession() {
+    document.title = 'PIN-SITZUNGSENDE'
+    await get('title', el => el.textContent === 'PIN-SITZUNG-OK')
+  }
+  async function reenterPin(next) {
+    await get('.card-pin-missing')
+    const input = await get('.card-pin-input')
+    if (input.value) throw new Error('PIN-Feld vorbelegt')
+    await fill('.card-pin-input', '805917')
+    await tap('.save-card-pin')
+    await get(next)
+    if (input.value) throw new Error('PIN-Feld nicht geleert')
   }
   async function connectCard(connected) {
     document.title = connected ? 'KARTE-EIN' : 'KARTE-AUS'
@@ -98,8 +112,22 @@ window.addEventListener('load', async () => {
       await tap('.movement-submit')
       await get('.bal-expected', el => euro(el.textContent) === balance)
     }
+    await endPinSession()
     await closeOperations()
-    const first = await sell('Bosna', true)
+    await get('.mode-badge', el => el.textContent === 'Karten-PIN fehlt')
+    await get('.open-card-pin')
+    await tap('.product-button[aria-label^="Bosna hinzufügen"]')
+    await wait(400)
+    document.title = 'PIN-FEHLT-VORSCHAU'
+    await wait(500)
+    await tap('.checkout-button')
+    await get('.fiscal-badge', el => el.textContent.includes('Karten-PIN fehlt'))
+    if (document.querySelector('#payment-dialog-title')) throw new Error('Zahlung ohne PIN geöffnet')
+    await reenterPin('.card-pin-session')
+    await closeOperations()
+    await get('.mode-badge', el => el.textContent === 'RKSV aktiv')
+    // Bestellung von vor der PIN-Eingabe signiert abschließen.
+    const first = await sell(null, true)
     await connectCard(false)
     const unsigned = await sell('Bosna', false)
     await get('.fiscal-alert-open')
@@ -219,14 +247,21 @@ window.addEventListener('load', async () => {
     if (pinField.value || /805917|781036/.test(JSON.stringify([window.localStorage, window.sessionStorage, document.cookie, document.body.innerText]))) {
       throw new Error('PIN im Browser verblieben')
     }
-    await tap('.reload-status')
-    const card = await get('.card-pin-ok')
-    card.closest('.step-card').scrollIntoView({ block: 'center' })
-    await wait(600)
+    await get('.fiscal-notice', el => el.textContent.includes('Signaturgerät prüfen'))
+    await wait(700)
+    const area = (await get('.ops-body')).getBoundingClientRect()
+    const check = (await get('.check-signer')).getBoundingClientRect()
+    if (check.top < area.top - 1 || check.bottom > area.bottom + 1) throw new Error('Signaturgerät prüfen nicht sichtbar')
     document.title = 'PIN-VORSCHAU'
     await wait(500)
     await tap('.check-signer')
     await tap('.create-aes')
+    await get('.create-start')
+    await endPinSession()
+    await tap('.reload-status')
+    await get('.pin-reentry')
+    if (document.querySelector('.create-start')) throw new Error('Startbeleg ohne PIN angeboten')
+    await reenterPin('.create-start')
     await tap('.create-start')
     await preview('start')
     await tap('.reveal-key')
@@ -239,6 +274,12 @@ window.addEventListener('load', async () => {
     await tap('.confirm-signer')
     await tap('.confirm-register')
     await tap('.confirm-registration')
+    await get('.result-ok')
+    await endPinSession()
+    await tap('.reload-status')
+    await get('.pin-reentry')
+    if (document.querySelector('.result-ok, .check-signer')) throw new Error('Registrierte Karte nicht gesperrt')
+    await reenterPin('.result-ok')
     await tap('.result-ok')
     await fill('.checked-by', 'Test')
     await tap('.record-verification')

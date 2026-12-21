@@ -1280,3 +1280,105 @@ fn prepared_parked_bosna_without_reference_is_blocked_and_legacy_form_resumes() 
         }
     }
 }
+
+#[test]
+fn card_pin_requires_writable_register_before_any_card_contact() {
+    use crate::store::test_card_activity;
+    use rksv_signer::simulator::SIMULATOR_DEFAULT_PIN;
+    let base = Directory::new();
+    let live = base.0.join("live");
+    let reg = Register::default();
+    commission(&reg, &live);
+    let backup = base.0.join("backup");
+    reg.backup(&live, &backup).unwrap();
+    let qr = last_qr(&reg, &live);
+    drop(reg);
+
+    let check = |register: &Register, dir: &Path, expected: &str| {
+        let before = test_card_activity();
+        let identity = register.backup_identity(dir).unwrap();
+        for candidate in ["781036", SIMULATOR_DEFAULT_PIN] {
+            assert_eq!(
+                register
+                    .save_card_pin(dir, candidate.to_string().into())
+                    .unwrap_err(),
+                expected
+            );
+            assert_eq!(test_card_activity(), before);
+            assert_eq!(register.backup_identity(dir).unwrap(), identity);
+        }
+    };
+    let trial = Register::default();
+    trial.recover_trial(&backup).unwrap();
+    check(&trial, &backup, control::TRIAL);
+    drop(trial);
+
+    let target = base.0.join("transfer");
+    copy_pair(&backup, &target);
+    let transfer = Register::default();
+    transfer.recover(&target).unwrap();
+    check(&transfer, &target, control::HOLD_TRANSFER);
+
+    fs::remove_file(live.join(control::FILE)).unwrap();
+    let lost = Register::default();
+    lost.recover(&live).unwrap();
+    check(&lost, &live, control::HOLD_LOST);
+    lost.accept_restore(&live, ContinuityEvidence::LastReceipt { qr_code: qr })
+        .unwrap();
+    let before = test_card_activity();
+    assert!(
+        lost.save_card_pin(&live, SIMULATOR_DEFAULT_PIN.to_string().into())
+            .unwrap()
+            .configured
+    );
+    assert!(test_card_activity().1 > before.1);
+}
+
+#[test]
+fn missing_session_pin_stops_new_payments_until_reentry_or_recorded_outage() {
+    use crate::store::{test_card_activity, test_without_pin};
+    use rksv_signer::simulator::SIMULATOR_DEFAULT_PIN;
+    let dir = Directory::new();
+    let path = &dir.0;
+    let register = Register::default();
+    commission(&register, path);
+    ensure_shift(&register, path);
+    drop(register);
+    test_without_pin();
+    let register = Register::default();
+    register.recover(path).unwrap();
+    let before = test_card_activity();
+    let status = || send(&register, path, json!({"action":"status"}));
+    assert_eq!(status()["cardPin"]["configured"], false);
+    let mut req = bosna("erste");
+    req.payments[0].confirmed = false;
+    assert!(register
+        .reserve(path, req, None)
+        .unwrap_err()
+        .contains("Karten-PIN"));
+    assert!(register.recover(path).unwrap().is_none());
+    assert_eq!(status()["lastReceipt"]["receiptNumber"], "1");
+    assert!(status()["outage"].is_null());
+    assert_eq!(test_card_activity(), before);
+    let enter = || {
+        register
+            .save_card_pin(path, SIMULATOR_DEFAULT_PIN.to_string().into())
+            .unwrap()
+    };
+    assert!(enter().session_only);
+    reserve_cash(&register, path, "erste", None);
+    test_without_pin();
+    // Bei bereits vorgemerkter Zahlung bleibt die erneute Eingabe möglich.
+    assert!(enter().configured);
+    register.save(bosna("erste"), None).unwrap();
+    assert_eq!(status()["lastReceipt"]["signatureFailed"], false);
+    test_without_pin();
+    send(
+        &register,
+        path,
+        json!({"action":"outage","reason":"Kartenleser defekt"}),
+    );
+    reserve_cash(&register, path, "zweite", Some("erste".into()));
+    register.save(bosna("zweite"), None).unwrap();
+    assert_eq!(status()["outage"]["unsignedReceipts"], 1);
+}

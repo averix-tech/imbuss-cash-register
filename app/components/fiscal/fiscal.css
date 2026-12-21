@@ -140,5 +140,9 @@ details.card[open] > * + * { margin-top: 12px; overflow-wrap: anywhere; }
 .card-pin-field { flex: 1 1 180px; min-width: 0; }
 .card-pin-input { min-width: 0; letter-spacing: .3em; font-size: 1.2rem !important; }
 .card-pin-row .save-card-pin { min-height: 54px; display: inline-flex; align-items: center; gap: 6px; }
+.check-signer { scroll-margin-block: 12px; }
 .card-pin-status { margin: 0; align-items: flex-start; }
 .card-pin-card .card-pin { border: 0; padding: 0; background: none; }
+.fiscal-badge--pin { background: #ffebeb; color: #942627; }
+.card-pin-card--missing { border: 2px solid #d92d20; }
+.pin-missing, .pin-reentry { align-items: flex-start; }

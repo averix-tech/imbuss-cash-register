@@ -500,7 +500,8 @@ BMF-Belegcheck-App prüfen und das Ergebnis eintragen.
   PIN bei der Leitung klären. Bei gesperrter Karte mit A-Trust die Entsperrung
   klären und danach die Kasse neu starten.
 - Die Windows-Anmeldeinformationsverwaltung bzw. der Linux Secret Service
-  verwahrt die PIN für das Kassenkonto. Bei **nur für diese Sitzung** vor
+  verwahrt die PIN für das Kassenkonto. Unter Linux den Schlüsselbund vor
+  dem Kassenstart entsperren. Bei **nur für diese Sitzung** vor
   dem ersten Verkauf nach jedem Neustart unter **Schicht → RKSV** erneut
   eingeben. Auf einer Ersatzkasse ebenfalls einrichten. Sicherungen enthalten
   keine Karten-PIN.

@@ -47,16 +47,16 @@ impl PinStore for Unavailable {
 
 #[cfg(target_os = "linux")]
 pub(crate) mod linux {
-    use super::{PinStore, StoreError};
-    use dbus_secret_service::{EncryptionType, Error, SecretService as Service};
+    use super::{load_from, save_to, Keyring, PinStore, StoreError};
+    use dbus_secret_service::{
+        Collection, EncryptionType, Error, Item, Path, SecretService as Service,
+    };
     use std::collections::HashMap;
     use zeroize::Zeroizing;
 
     const APPLICATION: &str = "at.imbuss-bude.kasse";
     #[cfg_attr(test, allow(dead_code))]
     pub(crate) const PURPOSE: &str = "rksv-card-pin";
-    /// Höchstens so lange auf eine Entsperrabfrage des Schlüsselbunds warten.
-    const PROMPT_SECONDS: u64 = 60;
 
     pub(crate) struct SecretService {
         purpose: &'static str,
@@ -67,13 +67,15 @@ pub(crate) mod linux {
             SecretService { purpose }
         }
 
-        fn attributes(&self) -> HashMap<&str, &str> {
+        fn attributes(&self) -> HashMap<&'static str, &'static str> {
             HashMap::from([("application", APPLICATION), ("purpose", self.purpose)])
         }
     }
 
     fn connect() -> Result<Service, StoreError> {
-        Service::connect_with_max_prompt_timeout(EncryptionType::Dh, PROMPT_SECONDS).map_err(map)
+        // Bereits die erste Statusabfrage liest die PIN. Ein gesperrter
+        // Schlüsselbund darf den Offline-Start nicht mit einem Dialog blockieren.
+        Service::connect_with_max_prompt_timeout(EncryptionType::Dh, 0).map_err(map)
     }
 
     fn map(e: Error) -> StoreError {
@@ -97,35 +99,138 @@ pub(crate) mod linux {
         }
     }
 
-    impl PinStore for SecretService {
-        fn load(&self) -> Result<Option<Zeroizing<String>>, StoreError> {
-            let service = connect()?;
-            let found = service.search_items(self.attributes()).map_err(map)?;
-            let Some(item) = found.unlocked.first().or(found.locked.first()) else {
-                return Ok(None);
+    /// Verbindung zum Secret Service mit den Attributen dieses Eintrags.
+    pub(crate) struct Dbus {
+        service: Service,
+        attributes: HashMap<&'static str, &'static str>,
+    }
+
+    fn path(id: &str) -> Result<Path<'static>, StoreError> {
+        Path::new(id.to_owned()).map_err(|_| StoreError::Failed)
+    }
+
+    impl Keyring for Dbus {
+        fn default_collection(&self) -> Result<Option<String>, StoreError> {
+            let collection = match self.service.get_default_collection() {
+                Ok(c) => c,
+                Err(Error::NoResult) => return Ok(None),
+                Err(e) => return Err(map(e)),
             };
-            item.ensure_unlocked().map_err(map)?;
-            let secret = Zeroizing::new(item.get_secret().map_err(map)?);
-            let text = std::str::from_utf8(&secret).map_err(|_| StoreError::Failed)?;
-            Ok(Some(Zeroizing::new(text.to_owned())))
+            if collection.is_locked().map_err(map)? {
+                return Err(StoreError::Unavailable);
+            }
+            Ok(Some(collection.path.to_string()))
         }
 
-        fn save(&self, pin: &str) -> Result<(), StoreError> {
-            let service = connect()?;
-            let collection = service.get_default_collection().map_err(map)?;
-            collection.ensure_unlocked().map_err(map)?;
+        fn items(&self, collection: &str) -> Result<Vec<(String, u64)>, StoreError> {
+            let collection = Collection::new(&self.service, path(collection)?);
             collection
+                .search_items(self.attributes.clone())
+                .map_err(map)?
+                .iter()
+                .map(|item| Ok((item.path.to_string(), item.get_modified().map_err(map)?)))
+                .collect()
+        }
+
+        fn secret(&self, item: &str) -> Result<Zeroizing<Vec<u8>>, StoreError> {
+            let item = Item::new(&self.service, path(item)?);
+            if item.is_locked().map_err(map)? {
+                return Err(StoreError::Unavailable);
+            }
+            Ok(Zeroizing::new(item.get_secret().map_err(map)?))
+        }
+
+        fn create(&self, collection: &str, secret: &[u8]) -> Result<String, StoreError> {
+            let collection = Collection::new(&self.service, path(collection)?);
+            let item = collection
                 .create_item(
                     "Imbuss Kasse – RKSV-Karten-PIN",
-                    self.attributes(),
-                    pin.as_bytes(),
+                    self.attributes.clone(),
+                    secret,
                     true,
                     "text/plain",
                 )
                 .map_err(map)?;
-            Ok(())
+            Ok(item.path.to_string())
+        }
+
+        fn delete(&self, item: &str) -> Result<(), StoreError> {
+            Item::new(&self.service, path(item)?).delete().map_err(map)
         }
     }
+
+    impl SecretService {
+        pub(crate) fn connect(&self) -> Result<Dbus, StoreError> {
+            Ok(Dbus {
+                service: connect()?,
+                attributes: self.attributes(),
+            })
+        }
+    }
+
+    impl PinStore for SecretService {
+        fn load(&self) -> Result<Option<Zeroizing<String>>, StoreError> {
+            load_from(&self.connect()?)
+        }
+
+        fn save(&self, pin: &str) -> Result<(), StoreError> {
+            save_to(&self.connect()?, pin)
+        }
+    }
+}
+
+/// Ablage mit mehreren Sammlungen (Secret Service). Gelesen und geschrieben
+/// wird ausschließlich in der aktuellen Standardsammlung; Einträge in anderen
+/// Sammlungen werden nie verwendet. Nach dem Schreiben bleibt dort genau ein
+/// passender Eintrag übrig.
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) trait Keyring {
+    /// Pfad der aktuellen, entsperrten Standardsammlung; `None` ohne Standardsammlung.
+    fn default_collection(&self) -> Result<Option<String>, StoreError>;
+    /// Passende Einträge der Sammlung mit Änderungszeit (Unix-Sekunden).
+    fn items(&self, collection: &str) -> Result<Vec<(String, u64)>, StoreError>;
+    fn secret(&self, item: &str) -> Result<Zeroizing<Vec<u8>>, StoreError>;
+    /// Legt den Eintrag an bzw. ersetzt den mit gleichen Attributen.
+    fn create(&self, collection: &str, secret: &[u8]) -> Result<String, StoreError>;
+    fn delete(&self, item: &str) -> Result<(), StoreError>;
+}
+
+/// Neuester Eintrag der Standardsammlung. Mehrere gleich neue Einträge mit
+/// unterschiedlicher PIN sind mehrdeutig und werden nicht verwendet.
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn load_from(k: &impl Keyring) -> Result<Option<Zeroizing<String>>, StoreError> {
+    let Some(collection) = k.default_collection()? else {
+        return Ok(None);
+    };
+    let items = k.items(&collection)?;
+    let Some(newest) = items.iter().map(|(_, modified)| *modified).max() else {
+        return Ok(None);
+    };
+    let mut pin: Option<Zeroizing<Vec<u8>>> = None;
+    for (id, _) in items.iter().filter(|(_, modified)| *modified == newest) {
+        let secret = k.secret(id)?;
+        match &pin {
+            Some(p) if *p != secret => return Err(StoreError::Failed),
+            Some(_) => {}
+            None => pin = Some(secret),
+        }
+    }
+    let pin = pin.ok_or(StoreError::Failed)?;
+    let text = std::str::from_utf8(&pin).map_err(|_| StoreError::Failed)?;
+    Ok(Some(Zeroizing::new(text.to_owned())))
+}
+
+/// Schreibt in die Standardsammlung und entfernt dort ältere Doppelungen.
+#[cfg(any(test, target_os = "linux"))]
+pub(crate) fn save_to(k: &impl Keyring, pin: &str) -> Result<(), StoreError> {
+    let collection = k.default_collection()?.ok_or(StoreError::Failed)?;
+    let created = k.create(&collection, pin.as_bytes())?;
+    for (id, _) in k.items(&collection)? {
+        if id != created {
+            k.delete(&id)?;
+        }
+    }
+    Ok(())
 }
 
 #[cfg(windows)]
@@ -219,7 +324,7 @@ pub(crate) mod windows {
 /// Austauschbarer Speicher für Tests: verfügbar, fehlend oder fehlerhaft.
 #[cfg(test)]
 pub(crate) mod memory {
-    use super::{PinStore, StoreError};
+    use super::{load_from, save_to, Keyring, PinStore, StoreError};
     use std::sync::{Arc, Mutex};
     use zeroize::Zeroizing;
 
@@ -250,6 +355,110 @@ pub(crate) mod memory {
         }
         pub(crate) fn saves(&self) -> u32 {
             self.0.lock().unwrap().saves
+        }
+    }
+
+    /// Secret Service mit mehreren Sammlungen, umschaltbarer Standardsammlung
+    /// und Änderungszeiten wie beim echten Dienst (gleiche Sekunde möglich).
+    #[derive(Clone, Default)]
+    pub(crate) struct FakeKeyring(Arc<Mutex<Vault>>);
+
+    /// (Eintrag, Sammlung, passend, Änderungszeit, Geheimnis)
+    type FakeItem = (String, String, bool, u64, Zeroizing<Vec<u8>>);
+
+    #[derive(Default)]
+    struct Vault {
+        default: Option<String>,
+        locked: bool,
+        items: Vec<FakeItem>,
+        clock: u64,
+        next: u32,
+    }
+
+    impl FakeKeyring {
+        pub(crate) fn set_default(&self, collection: &str) {
+            self.0.lock().unwrap().default = Some(collection.into());
+        }
+        pub(crate) fn set_locked(&self, locked: bool) {
+            self.0.lock().unwrap().locked = locked;
+        }
+        /// Uhr in Sekunden weiterstellen; ohne Aufruf entstehen gleich alte Einträge.
+        pub(crate) fn tick(&self) {
+            self.0.lock().unwrap().clock += 1;
+        }
+        /// Eintrag direkt anlegen (fremde oder ältere Programmversion).
+        pub(crate) fn insert(&self, collection: &str, matching: bool, secret: &str) {
+            let mut v = self.0.lock().unwrap();
+            v.next += 1;
+            let (id, clock) = (format!("/item/{}", v.next), v.clock);
+            v.items.push((
+                id,
+                collection.into(),
+                matching,
+                clock,
+                Zeroizing::new(secret.as_bytes().to_vec()),
+            ));
+        }
+        /// Passende Einträge je Sammlung.
+        pub(crate) fn count(&self, collection: &str) -> usize {
+            let v = self.0.lock().unwrap();
+            v.items.iter().filter(|i| i.1 == collection && i.2).count()
+        }
+    }
+
+    impl Keyring for FakeKeyring {
+        fn default_collection(&self) -> Result<Option<String>, StoreError> {
+            let v = self.0.lock().unwrap();
+            if v.locked {
+                return Err(StoreError::Failed);
+            }
+            Ok(v.default.clone())
+        }
+        fn items(&self, collection: &str) -> Result<Vec<(String, u64)>, StoreError> {
+            let v = self.0.lock().unwrap();
+            Ok(v.items
+                .iter()
+                .filter(|i| i.1 == collection && i.2)
+                .map(|i| (i.0.clone(), i.3))
+                .collect())
+        }
+        fn secret(&self, item: &str) -> Result<Zeroizing<Vec<u8>>, StoreError> {
+            let v = self.0.lock().unwrap();
+            let found = v.items.iter().find(|i| i.0 == item);
+            found.map(|i| i.4.clone()).ok_or(StoreError::Failed)
+        }
+        fn create(&self, collection: &str, secret: &[u8]) -> Result<String, StoreError> {
+            let mut v = self.0.lock().unwrap();
+            let clock = v.clock;
+            // Wie gnome-keyring: ersetzt den ersten Eintrag mit gleichen Attributen.
+            if let Some(i) = v.items.iter_mut().find(|i| i.1 == collection && i.2) {
+                i.3 = clock;
+                i.4 = Zeroizing::new(secret.to_vec());
+                return Ok(i.0.clone());
+            }
+            v.next += 1;
+            let id = format!("/item/{}", v.next);
+            v.items.push((
+                id.clone(),
+                collection.into(),
+                true,
+                clock,
+                Zeroizing::new(secret.to_vec()),
+            ));
+            Ok(id)
+        }
+        fn delete(&self, item: &str) -> Result<(), StoreError> {
+            self.0.lock().unwrap().items.retain(|i| i.0 != item);
+            Ok(())
+        }
+    }
+
+    impl PinStore for FakeKeyring {
+        fn load(&self) -> Result<Option<Zeroizing<String>>, StoreError> {
+            load_from(self)
+        }
+        fn save(&self, pin: &str) -> Result<(), StoreError> {
+            save_to(self, pin)
         }
     }
 
@@ -297,6 +506,59 @@ mod platform_tests {
     #[ignore = "benötigt einen laufenden Secret Service (z. B. gnome-keyring)"]
     fn linux_secret_service_round_trip() {
         round_trip(&linux::SecretService::new("rksv-card-pin-test"));
+    }
+
+    /// Ältere Einträge in einer anderen Sammlung (hier „session“) und
+    /// Doppelungen in der Standardsammlung dürfen die gespeicherte PIN nicht
+    /// verdrängen.
+    #[cfg(target_os = "linux")]
+    #[test]
+    #[ignore = "benötigt einen laufenden Secret Service (z. B. gnome-keyring)"]
+    fn linux_secret_service_reads_only_the_default_collection() {
+        use dbus_secret_service::{EncryptionType, SecretService};
+        use std::collections::HashMap;
+        let store = linux::SecretService::new("rksv-card-pin-collections-test");
+        let attributes = HashMap::from([
+            ("application", "at.imbuss-bude.kasse"),
+            ("purpose", "rksv-card-pin-collections-test"),
+        ]);
+        let service = SecretService::connect(EncryptionType::Dh).unwrap();
+        let default = service.get_default_collection().unwrap();
+        let other = service.get_collection_by_alias("session").unwrap();
+        assert_ne!(default.path, other.path);
+        let stale = |collection: &dbus_secret_service::Collection<'_>, pin: &str| {
+            collection
+                .create_item(
+                    "Test",
+                    attributes.clone(),
+                    pin.as_bytes(),
+                    false,
+                    "text/plain",
+                )
+                .unwrap();
+        };
+        stale(&other, "1111");
+        store.save("482916").unwrap();
+        stale(&default, "2222");
+        stale(&other, "3333");
+        // Gleich alte, widersprüchliche Doppelungen sind mehrdeutig.
+        match store.load() {
+            Err(e) => assert_eq!(e, StoreError::Failed),
+            Ok(pin) => assert_eq!(pin.as_deref().map(String::as_str), Some("2222")),
+        }
+        store.save("482916").unwrap();
+        assert_eq!(default.search_items(attributes.clone()).unwrap().len(), 1);
+        assert_eq!(
+            store.load().unwrap().as_deref().map(String::as_str),
+            Some("482916")
+        );
+        for item in other.search_items(attributes.clone()).unwrap() {
+            item.delete().unwrap();
+        }
+        for item in default.search_items(attributes).unwrap() {
+            item.delete().unwrap();
+        }
+        assert_eq!(store.load().unwrap(), None);
     }
 
     #[cfg(windows)]

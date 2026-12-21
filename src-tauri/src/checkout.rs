@@ -697,8 +697,9 @@ impl Register {
         dir: &Path,
         pin: zeroize::Zeroizing<String>,
     ) -> Result<crate::store::CardPinStatus, String> {
-        self.with_session(dir, Access::Read, |session| {
-            session.check_pair()?;
+        // Kartenversuche und Schlüsselbund ändern sich auch ohne Journalbuchung.
+        // Eine bereits vorgemerkte Zahlung darf nach PIN-Eingabe weiterlaufen.
+        self.with_session(dir, Access::Write, |session| {
             session.store.save_card_pin(pin)
         })
     }

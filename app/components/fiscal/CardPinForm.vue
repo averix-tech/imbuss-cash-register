@@ -11,6 +11,7 @@ import type { Fiscal } from './useFiscal'
  * Angezeigt wird ausschließlich der vom Backend gemeldete Einrichtungsstand.
  */
 const props = defineProps<{ fiscal: Fiscal, cardPin: CardPinStatus | null | undefined }>()
+const emit = defineEmits<{ /** Die PIN wurde vom Backend bestätigt. */ saved: [] }>()
 const { busy, action } = props.fiscal
 
 const pin = ref('')
@@ -28,7 +29,7 @@ async function save(): Promise<void> {
   const value = pin.value
   pin.value = ''
   try {
-    await props.fiscal.saveCardPin(value)
+    if (await props.fiscal.saveCardPin(value)) emit('saved')
   } finally {
     sending.value = false
   }

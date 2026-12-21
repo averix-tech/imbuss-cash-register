@@ -46,7 +46,7 @@ afterEach(() => {
  * mit Sperre, fehlende Karte oder fehlender Leser, optional ohne sicheren Speicher.
  * Fehler kommen wie vom Backend als deutsche Strings.
  */
-function cardSimulator(options: { secureStore?: boolean, production?: boolean, correct?: string } = {}) {
+function cardSimulator(options: { secureStore?: boolean, production?: boolean, correct?: string, extra?: (base: { start: FiscalReceipt, okSigner: SignerInfo }) => Partial<FiscalStatus> } = {}) {
   const correct = options.correct ?? CORRECT
   let tries = 3
   let card: 'present' | 'missing' | 'no-reader' = 'present'
@@ -86,6 +86,8 @@ function cardSimulator(options: { secureStore?: boolean, production?: boolean, c
       lastDepExportAt: '2026-12-10T08:00:00.000Z',
     }
   }
+
+  if (options.extra) state = { ...state, ...options.extra({ start, okSigner }) }
 
   const storage: FiscalStorage = {
     status: vi.fn(async () => structuredClone({ ...state, cardPin: pin })),
@@ -325,9 +327,12 @@ describe('Karten-PIN im Produktivbetrieb', () => {
   it('erlaubt bei Sitzungsspeicherung die erneute Eingabe ohne Änderung der Karte', async () => {
     const sim = cardSimulator({ secureStore: false, production: true })
     const wrapper = await mountPanel(sim)
-    expect(text(wrapper)).toContain('Produktivbetrieb')
+    expect(wrapper.get('.fiscal-badge').text()).toBe('Karten-PIN fehlt')
     expect(wrapper.find('.card-pin-card').exists()).toBe(true)
+    expect(wrapper.get('.special-training').attributes('disabled')).toBeDefined()
     await submitPin(wrapper, CORRECT)
+    expect(wrapper.get('.special-training').attributes('disabled')).toBeUndefined()
+    expect(wrapper.get('.fiscal-badge').text()).toBe('Produktivbetrieb')
     expect(sim.storage.saveCardPin).toHaveBeenCalledExactlyOnceWith(CORRECT)
     expect(sim.storage.configure).not.toHaveBeenCalled()
     expect(wrapper.find('.card-pin-session').exists()).toBe(true)
@@ -339,6 +344,80 @@ describe('Karten-PIN im Produktivbetrieb', () => {
     const wrapper = await mountPanel(sim)
     await submitPin(wrapper, CORRECT)
     expect(wrapper.find('.card-pin-card').exists()).toBe(false)
+  })
+})
+
+describe('Fehlende PIN nach einem Neustart', () => {
+  const registered = (stage: 'aes' | 'start' | 'registration') => ({ start, okSigner }: { start: FiscalReceipt, okSigner: SignerInfo }): Partial<FiscalStatus> => ({
+    signer: okSigner,
+    aesChecksum: 'Ab12Cd',
+    startReceipt: stage === 'aes' ? null : start,
+    registration: stage === 'registration' ? { registeredOn: '2026-12-01', reference: '', recordedAt: '2026-12-01T09:00:00.000Z' } : null,
+    lastReceipt: stage === 'aes' ? null : start,
+  })
+
+  function stepLabels(wrapper: VueWrapper) {
+    return wrapper.findAll('.step').map(step => step.text().replace(/\s+/g, ' '))
+  }
+
+  it('öffnet Schritt 2 vor dem Startbeleg und kehrt danach zum offenen Schritt zurück', async () => {
+    const sim = cardSimulator({ secureStore: false, extra: registered('aes') })
+    const wrapper = await mountPanel(sim)
+    expect(wrapper.get('.step[aria-current="step"]').text()).toContain('Signaturgerät & Zertifikat')
+    expect(stepLabels(wrapper)[1]).toContain('Schritt 2 · offen')
+    expect(wrapper.find('.create-start').exists()).toBe(false)
+    expect(wrapper.findAll('.step')[3]!.attributes('disabled')).toBeDefined()
+    expect(wrapper.get('.pin-reentry').text()).toContain('Die registrierte Karte bleibt unverändert')
+    expect(wrapper.get('.signer-facts').text()).not.toContain('Bereit')
+
+    await submitPin(wrapper, CORRECT)
+    expect(sim.storage.saveCardPin).toHaveBeenCalledOnce()
+    expect(sim.storage.configure).not.toHaveBeenCalled()
+    expect(sim.storage.checkSigner).not.toHaveBeenCalled()
+    expect(wrapper.get('.step[aria-current="step"]').text()).toContain('Startbeleg')
+    expect(wrapper.find('.create-start').exists()).toBe(true)
+    expect(text(wrapper)).toContain('Die Einrichtung geht beim offenen Schritt weiter.')
+  })
+
+  it('verlangt die PIN auch nach Startbeleg und vor der abschließenden Startbelegprüfung', async () => {
+    const sim = cardSimulator({ secureStore: false, extra: registered('registration') })
+    const wrapper = await mountPanel(sim)
+    expect(wrapper.get('.step[aria-current="step"]').text()).toContain('Signaturgerät & Zertifikat')
+    expect(wrapper.find('.verification-form').exists()).toBe(false)
+    expect(wrapper.findAll('.step')[5]!.attributes('disabled')).toBeDefined()
+    // Registrierte Karte: Auswahl gesperrt, keine erneute Zertifikatsprüfung angeboten.
+    expect(wrapper.findAll('.signer-option').every(option => option.attributes('disabled') !== undefined)).toBe(true)
+    expect(wrapper.find('.check-signer').exists()).toBe(false)
+
+    await wrapper.get('.reload-status').trigger('click')
+    await flushPromises()
+    expect(sim.storage.saveCardPin).not.toHaveBeenCalled()
+
+    await submitPin(wrapper, CORRECT)
+    expect(wrapper.get('.step[aria-current="step"]').text()).toContain('Startbeleg prüfen')
+    expect(wrapper.find('.verification-form').exists()).toBe(true)
+    expect(sim.storage.configure).not.toHaveBeenCalled()
+    expect(stepLabels(wrapper)[1]).toContain('erledigt')
+  })
+
+  it('nennt nach der PIN die ausstehende Zertifikatsprüfung und macht sie sichtbar', async () => {
+    const sim = cardSimulator()
+    const wrapper = await mountPanel(sim)
+    const scroll = vi.fn()
+    ;(wrapper.get('.check-signer').element as HTMLElement).scrollIntoView = scroll
+    await submitPin(wrapper, CORRECT)
+    expect(wrapper.get('.fiscal-notice').text()).toContain('Als Nächstes unten „Signaturgerät prüfen“ tippen.')
+    expect(scroll).toHaveBeenCalled()
+    expect(document.activeElement).toBe(wrapper.get('.check-signer').element)
+  })
+
+  it('lässt den ausdrücklich erfassten Signaturausfall unverändert', async () => {
+    const outage = { since: '2026-12-19T10:00:00.000Z', reason: 'Karte defekt', unsignedReceipts: 2, detected: false }
+    const sim = cardSimulator({ production: true, extra: () => ({ outage }) })
+    const wrapper = await mountPanel(sim)
+    expect(wrapper.get('.fiscal-badge').text()).toBe('Signaturausfall')
+    expect(wrapper.find('.outage-card').exists()).toBe(true)
+    expect(wrapper.find('.card-pin-card').exists()).toBe(true)
   })
 })
 

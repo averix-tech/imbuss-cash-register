@@ -1,10 +1,11 @@
 <script setup lang="ts">
-import { Printer, RefreshCw, ShieldAlert, ShieldCheck, ShieldQuestion, Wrench } from '@lucide/vue'
+import { KeyRound, Printer, RefreshCw, ShieldAlert, ShieldCheck, ShieldQuestion, TriangleAlert, Wrench } from '@lucide/vue'
 import { computed, nextTick, onMounted, ref, watch } from 'vue'
+import CardPinForm from './CardPinForm.vue'
 import FiscalOperation from './FiscalOperation.vue'
 import FiscalOutage from './FiscalOutage.vue'
 import FiscalSetup from './FiscalSetup.vue'
-import { formatViennaDateTime, RECEIPT_LABELS } from './fiscal'
+import { cardPinMissing, formatViennaDateTime, needsCardPin, RECEIPT_LABELS } from './fiscal'
 import type { FiscalReceipt, FiscalStorage } from './types'
 import { useFiscal } from './useFiscal'
 
@@ -30,15 +31,22 @@ const fiscal = useFiscal(
 )
 const { status, stale, loadError, busy, error, notice, printed, production } = fiscal
 
+const pinMissing = computed(() => production.value && !!status.value && cardPinMissing(status.value))
+const pinEntry = computed(() => production.value && !!status.value
+  && needsCardPin(status.value.signer?.optionId)
+  && (pinMissing.value || status.value.cardPin.sessionOnly))
+
 const badge = computed(() => {
   if (!status.value || stale.value) return { kind: 'unknown', text: busy.value ? 'Status wird geprüft …' : 'Status unbekannt' }
   if (status.value.mode === 'closed') return { kind: 'closed', text: 'Außer Betrieb' }
   if (status.value.outage) return { kind: 'outage', text: 'Signaturausfall' }
+  // Ohne Karten-PIN kann nicht signiert werden: kein uneingeschränkter Produktivbetrieb.
+  if (pinMissing.value) return { kind: 'pin', text: 'Karten-PIN fehlt' }
   if (production.value) return { kind: 'production', text: 'Produktivbetrieb' }
   return { kind: 'setup', text: 'Inbetriebnahme offen' }
 })
 
-const BADGE_ICONS = { closed: ShieldCheck, unknown: ShieldQuestion, outage: ShieldAlert, production: ShieldCheck, setup: Wrench } as const
+const BADGE_ICONS = { pin: KeyRound, closed: ShieldCheck, unknown: ShieldQuestion, outage: ShieldAlert, production: ShieldCheck, setup: Wrench } as const
 
 const searchNumber = ref('')
 async function findSpecial() {
@@ -108,6 +116,14 @@ watch(notice, (value) => { if (value && !error.value) reveal(() => noticeBox.val
     <p v-else-if="!status" class="muted">RKSV-Status wird geladen …</p>
 
     <template v-if="status && !stale">
+      <section v-if="pinEntry" :class="['card card-pin-card', { 'card-pin-card--missing': pinMissing }]" aria-labelledby="card-pin-title">
+        <h3 id="card-pin-title"><KeyRound :size="20" aria-hidden="true" /> Karten-PIN</h3>
+        <p v-if="pinMissing" id="pin-missing-hint" class="warning pin-missing" role="alert">
+          <TriangleAlert :size="17" aria-hidden="true" />
+          {{ status.outage ? 'Zur Wiederherstellung bitte die PIN der registrierten Karte eingeben.' : 'Vor der nächsten Zahlung bitte die PIN der registrierten Karte eingeben.' }}
+        </p>
+        <CardPinForm :fiscal="fiscal" :card-pin="status.cardPin" />
+      </section>
       <FiscalOutage v-if="status.outage" :fiscal="fiscal" :outage="status.outage" />
 
       <div v-if="printed" class="check printed" :class="printed.signatureFailed ? 'check--warn' : 'check--ok'">

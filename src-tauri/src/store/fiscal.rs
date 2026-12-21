@@ -16,9 +16,9 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use std::path::Path;
 mod card;
-#[cfg(test)]
-pub(crate) use card::connected as test_card;
 pub(crate) use card::CardPinStatus;
+#[cfg(test)]
+pub(crate) use card::{connected as test_card, test_card_activity, test_without_pin};
 #[cfg(test)]
 thread_local! { static TIME:std::cell::Cell<Option<Timestamp>>=const{std::cell::Cell::new(None)}; }
 #[cfg(test)]
@@ -656,6 +656,11 @@ impl Store {
         let conn = self.conn.lock().map_err(|_| INVALID)?;
         let config = Config::load(&conn)?;
         config.allow_payment()?;
+        // Nur neue Zahlungen sperren. Bereits reservierte Zahlungen und ein
+        // erfasster Signaturausfall behalten ihren Wiederanlaufpfad.
+        if config.active() && config.outage.is_null() && !card::pin_status().configured {
+            return Err("Vor dem Kassieren die Karten-PIN unter Schicht → RKSV eingeben.".into());
+        }
         check_period(&conn, &config)
     }
     pub fn fiscal(&self, dir: &Path, request: Value) -> Result<Value> {

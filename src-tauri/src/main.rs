@@ -272,6 +272,8 @@ fn fiscal(
                 "Außer Betrieb"
             } else if !result["outage"].is_null() {
                 "Signaturausfall"
+            } else if result["mode"] == "production" && result["cardPin"]["configured"] != true {
+                "Karten-PIN fehlt"
             } else if result["mode"] == "production" {
                 "RKSV aktiv"
             } else if !result["startReceipt"].is_null() {
@@ -420,13 +422,18 @@ fn main() {
                 ))
                 .initialization_script(include_str!("../../tests/desktop/fiscal-flow.js"))
                 .on_document_title_changed(move |window, title| {
+                    if title == "PIN-SITZUNGSENDE" {
+                        store::test_without_pin();
+                        window.eval("document.title='PIN-SITZUNG-OK'").unwrap();
+                    }
                     if matches!(title.as_str(), "KARTE-EIN" | "KARTE-AUS") {
                         store::test_card(title == "KARTE-EIN");
                         window.eval("document.title='KARTENWECHSEL-OK'").unwrap();
                     }
                     if matches!(
                         title.as_str(),
-                        "PIN-VORSCHAU"
+                        "PIN-FEHLT-VORSCHAU"
+                            | "PIN-VORSCHAU"
                             | "RKSV-VORSCHAU"
                             | "SICHERUNG-VORSCHAU"
                             | "BERICHT-VORSCHAU"

@@ -192,6 +192,19 @@ export function useFiscal(storage: FiscalStorage, hooks: FiscalHooks, generateId
     return true
   }
 
+  /** Nennt nach der PIN-Prüfung den nächsten Schritt laut bestätigtem Status. */
+  function nextAfterPin(): string {
+    const current = status.value
+    if (!current || stale.value) return ' Status bitte neu laden.'
+    if (current.outage) return ' Jetzt die Signatur wiederherstellen und den Sammelbeleg erstellen.'
+    if (current.mode !== 'setup') return ' Die Kasse kann wieder signieren.'
+    const signer = current.signer
+    if (!current.startReceipt && (signer?.state !== 'ok' || !signer.certificateSerial)) {
+      return ' Als Nächstes unten „Signaturgerät prüfen“ tippen.'
+    }
+    return ' Die Einrichtung geht beim offenen Schritt weiter.'
+  }
+
   /**
    * Prüft und speichert die Karten-PIN. Die PIN kommt nur als Argument herein
    * und wird weder in `forms` noch sonst im Zustand abgelegt. Meldungen des
@@ -216,9 +229,10 @@ export function useFiscal(storage: FiscalStorage, hooks: FiscalHooks, generateId
       error.value = fallback
       return false
     }
-    notice.value = saved.sessionOnly
+    const stored = saved.sessionOnly
       ? 'Karten-PIN geprüft. Kein sicherer Speicher verfügbar: Die PIN gilt nur bis zum Neustart der Kasse.'
       : 'Karten-PIN geprüft und sicher im Betriebssystem gespeichert.'
+    notice.value = stored + nextAfterPin()
     return true
   }
 
