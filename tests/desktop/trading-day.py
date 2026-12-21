@@ -516,8 +516,83 @@ def trading_day(screenshot_dir):
             assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
             assert conn.execute("SELECT kind FROM journal_entries ORDER BY id").fetchall() == [
                 ("shift_open",), ("sale",), ("sale",), ("sale",), ("sale",), ("reversal",), ("card_refund",), ("shift_close",)]
+    staff_trading_day()
     timed("Ende")
     return pdf
+
+
+
+def staff_trading_day():
+    """Eigener Bestand mit simulierter Leserbestätigung, ohne Gerätezugriff."""
+    home = h.tmp / "personal"
+    home.mkdir()
+    target = home / APP_ID
+    cfg = h.tmp / "config" / APP_ID
+    cfg.mkdir(parents=True, exist_ok=True)
+    config = {"printer": "Testdrucker", "drawerEnabled": True}
+    (cfg / "geraete.json").write_text(json.dumps(config))
+    (cfg / "geraete-test.json").write_text(json.dumps({"testedConfig": config}))
+    subprocess.run(
+        ["cargo", "test", "--locked", "prepare_trading_day_fixture", "--", "--ignored"],
+        cwd=h.ROOT / "src-tauri", env=dict(os.environ, IMBUSS_TRADING_FIXTURE=str(target)), check=True,
+    )
+    assert (target / "checkout.sqlite3").is_file()
+    timed("Bestätigte Terminalzahlung nach Neustart")
+    with h.launch(home) as proc, closing(db(home)) as conn:
+        h.main_window(proc)
+        h.expect_rows(proc, conn, "SELECT employee_name,total_cents FROM sales", [("Berta", 490)])
+        timed("Bediener auswählen und Kassenlade ohne Beleg öffnen")
+        h.tap(92, 32, ready=True)
+        h.tap(399, 370)  # Anton
+        h.tap(758, 32, ready=True)
+        # Die Linux-App hat keinen Windows-Transport. Auch der Fehler zählt genau einmal.
+        h.expect_rows(proc, conn, "SELECT employee_name,reason,outcome FROM drawer_openings",
+                      [("Anton", "manual", "failed")])
+        timed("Manuelle Karte trotz angebundenem Leser")
+        h.tap(690, 160, ready=True)
+        h.tap(312, 684)
+        h.confirm_card(proc, home, 435)
+        h.settle(proc)
+        expect_sales(proc, home, 2)
+        assert conn.execute("SELECT employee_name,total_cents FROM sales ORDER BY id").fetchall() == [
+            ("Berta", 490), ("Anton", 490)]
+        with closing(sqlite3.connect(f"file:{target}/checkout.sqlite3?mode=ro", uri=True)) as journal:
+            assert journal.execute("SELECT request_id,json_extract(attempt,'$.state.status') FROM terminal_attempt").fetchall() == [
+                ("reader", "succeeded")]
+            assert journal.execute("SELECT request_id FROM manual_card_choices").fetchall() == conn.execute(
+                "SELECT request_id FROM sales WHERE id=2").fetchall()
+        timed("Schichtübergabe mit Münzliste")
+        h.tap(420, 32, ready=True)
+        h.tap(754, 276, ready=True)
+        h.tap(914, 245)
+        h.tap(218, 370)  # 100-Euro-Schein
+        h.tap(735, 396)  # 1 Stück
+        h.tap(887, 557)
+        h.tap(561, 432)
+        h.tap(869, 508, ready=True)
+        h.expect_rows(proc, conn, "SELECT counted_cents,closed_by_name,difference_cents FROM shifts",
+                      [(10000, "Anton", 0)])
+        h.expect_rows(proc, conn, "SELECT denomination_cents,quantity FROM shift_cash_counts WHERE phase='close' AND quantity>0",
+                      [(10000, 1)])
+        h.tap(131, 348, ready=True)
+        h.tap(622, 371)  # Berta
+        h.tap(730, 496, ready=True)
+        h.expect_rows(proc, conn, "SELECT opened_by_name,opening_cents FROM shifts WHERE open_slot=1",
+                      [("Berta", 10000)])
+        timed("Wochenbericht mit Bedienern und Ladenversuch")
+        h.tap(350, 108, ready=True)
+        h.tap(116, 275, ready=True)
+        h.tap(895, 201, ready=True)
+        def weekly():
+            files = list((target / "Exporte").glob("kassenbericht-*.csv"))
+            return files and "Geprüfte Belege;2" in files[0].read_text(encoding="utf-8-sig")
+        h.wait_for(proc, weekly, "Wochenbericht fehlt")
+        content = next((target / "Exporte").glob("kassenbericht-*.csv")).read_text(encoding="utf-8-sig")
+        for expected in ["Bediener;2", "Anton;1;4,90", "Berta;1;4,90", "Umsatz;;9,80",
+                         "Kassenlade;Gesamt;1;Mit Beleg;0;Ohne Beleg;1", "Bosna;2;9,80",
+                         "Münzliste;SCH-1;Abschluss", "100,00;1;100,00"]:
+            assert expected in content, expected
+        print("Zusatzlauf bestanden: zwei Kartenwege, Bedienerwechsel, Lade, Münzliste und Woche.")
 
 
 if __name__ == "__main__":

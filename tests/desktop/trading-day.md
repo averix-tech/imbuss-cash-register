@@ -113,3 +113,20 @@ Gemessene Werte stehen im Bericht der jeweiligen Phase.
 - Echter Bondrucker, echte Kassenlade und echtes Kartenterminal.
 - Fiskalbetrieb mit Signatur (siehe `fiscal-flow.sh`); der Handelstag läuft im Demomodus.
 - Windows; der Test läuft unter Linux mit WebKitGTK.
+
+## Zusatzlauf mit Bedienerwechsel
+
+Der zweite, getrennte Datenbestand wird durch den Rust-Test
+`prepare_trading_day_fixture` erzeugt. Dazu werden Cargo und die lokal
+installierten Testabhängigkeiten benötigt. Nur das Testprogramm simuliert
+die Bestätigung des Lesers. Der Release-Build nimmt den Vorgang nach dem
+Neustart für Berta wieder auf. Die zweite Karte erfasst Anton manuell.
+Beide Verkäufe über 4,90 € müssen je einmal vorliegen. Die manuelle
+Zahlung darf keinen Terminalversuch anlegen.
+
+Der Test legt eine simulierte Geräteauswahl im isolierten Linux-Profil ab.
+Der Öffnungsversuch ohne Beleg muss im Protokoll als fehlgeschlagen stehen,
+da kein Windows-Transport vorhanden ist. Die Schicht schließt mit einem
+gezählten 100-Euro-Schein und ohne Differenz. Berta übernimmt 100,00 €.
+Der Wochenexport muss beide Bediener, die Münzliste, einen freien
+Ladenversuch, zwei Bosna und 9,80 € Umsatz enthalten.

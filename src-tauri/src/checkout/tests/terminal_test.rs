@@ -223,3 +223,66 @@ fn explicit_manual_with_integrated_provider_survives_restart_and_refunds_manuall
         .unwrap();
     r.refund(&d.0, reversal.sale_id).unwrap();
 }
+
+/// Ausschließlich für trading-day.sh. Der Zielordner muss neu sein.
+/// Der Testleser wird niemals in den Release-Build eingebunden.
+#[test]
+#[ignore = "Erzeugt einen isolierten Datenbestand für den Desktop-Test"]
+fn prepare_trading_day_fixture() {
+    let dir = PathBuf::from(std::env::var_os("IMBUSS_TRADING_FIXTURE").unwrap());
+    std::fs::create_dir(&dir).unwrap();
+    let register = Register::default();
+    register.recover(&dir).unwrap();
+    register
+        .store_config(
+            &dir,
+            &Config {
+                provider: "stripe".into(),
+                merchant: "acct_test".into(),
+                terminal: "tmr_test".into(),
+                test: false,
+            },
+        )
+        .unwrap();
+    for (name, role) in [("Anton", "leitung"), ("Berta", "mitarbeiter")] {
+        let request = serde_json::from_value(
+            serde_json::json!({"id":name,"name":name,"requestId":name,"role":role,"active":true}),
+        )
+        .unwrap();
+        register.save_employee(&dir, request).unwrap();
+        register.verify_employee_pin(&dir, name, "").unwrap();
+    }
+    let operator = Some("Berta".to_string());
+    register
+        .open_shift(
+            &dir,
+            OpenShiftRequest {
+                opening_cents: 10000,
+                employee_id: operator.clone(),
+                request_id: "open".into(),
+                cash_counts: Default::default(),
+            },
+        )
+        .unwrap();
+    let mut request = card_request("reader");
+    request.employee_id = operator;
+    register
+        .reserve_payment(&dir, request, None, Some(CardMode::Terminal))
+        .unwrap();
+    let result = register
+        .simulate(
+            &dir,
+            Target::Payment("reader"),
+            Action::Start,
+            |op, cents, _| {
+                assert_eq!(cents, 490);
+                response(if op == Action::Start {
+                    Status::Ready
+                } else {
+                    Status::Succeeded
+                })
+            },
+        )
+        .unwrap();
+    assert_eq!(result.status, Status::Succeeded);
+}
