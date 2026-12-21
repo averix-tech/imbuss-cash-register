@@ -1,3 +1,4 @@
+import type { TerminalState } from '../payments/types'
 import type { OperationsStorage } from '../operations/types'
 import type { FiscalReceipt, ReceiptBusiness, HistorySearch } from '../receipts/receipt'
 import type { Catalog } from '../../domain/catalog'
@@ -30,6 +31,7 @@ export type SaleReversal = {
 }
 
 export type SaleHistoryEntry = {
+  terminal?: TerminalState | null
   fiscal?: FiscalReceipt | null
   saleId: number
   requestId?: string
@@ -66,6 +68,7 @@ export type SalePage = {
 }
 
 export type RegisterStorage = {
+  terminal?: import('../payments/desktop').TerminalApi
   devices?: import('../devices/types').DeviceStorage
   operations?: OperationsStorage
   getReceipt?: (saleId: number) => Promise<SaleRecord & { business: ReceiptBusiness }>

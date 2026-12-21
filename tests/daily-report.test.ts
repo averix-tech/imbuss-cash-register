@@ -631,3 +631,15 @@ it('öffnet die gespeicherte Stornokopie mit ursprünglichem Kopf und kehrt zum 
   expect(wrapper.get('.ops-error').text()).toContain('Beleg weicht vom Tagesbericht ab')
   expect(document.querySelector('.receipt-dialog')).toBeNull()
 })
+
+it('weist gemischte und manuelle Kartenumsätze nach Anbieter aus', () => {
+  const report = busyReport()
+  for (const receipt of report.receipts) {
+    if (receipt.saleId === 41 || receipt.reversalOfSaleId === 41) {
+      receipt.terminal = { provider: 'stripe', reference: 'pi_test', message: '', status: 'refunded' }
+    }
+  }
+  const csv = dailyReportCsv(report)
+  expect(csv).toContain('Stripe Terminal;10,00;-10,00;0,00')
+  expect(csv).toContain('Manuell;8,90;0,00;8,90')
+})

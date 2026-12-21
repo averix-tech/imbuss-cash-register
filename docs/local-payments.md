@@ -1,0 +1,21 @@
+# Worldline und hobex über ZVT in Österreich
+
+Die Kasse unterstützt eine EUR-Zahlung über ZVT/TCP mit Belegdruck am Terminal. Die Schnittstelle wurde mit simulierten Nachrichten geprüft. Eine Freigabe durch den Netzbetreiber und Tests mit der konkreten Terminalsoftware stehen aus.
+
+## Kompatibilität vor der Einrichtung prüfen
+
+- **Worldline** – Das [österreichische ep2-Produktblatt bei CASABLANCA](https://docs.casablanca.at/assets/files/Produktinfo_ZVT_SIXep2-0da556731a9e5979a440bc100819b425.pdf) nennt Yomani und Yoximo ab Release 21_021 mit ZVT über Port 20007. Das Blatt stammt aus 2021. Aktuelle Freischaltung, Drucker und Firmware beim Betreiber prüfen. [TIM](https://six-tim.github.io/timapi/doc/js/guide.html) ist eine eigene Schnittstelle, die diese Kasse nicht anspricht.
+- **hobex** – [hobex](https://www.hobex.at/kassenschnittstellen/) bietet Kassenintegration an. Die [Integrationshinweise von bessa](https://docs.bessa.app/en/help/current/payment-terminals/card-payment-terminals/hobex) unterscheiden Netzwerkterminals mit ZVT auf Port 20007 von VIA mit TECS. TECS und POSit werden hier nicht unterstützt. Das [hobex LINK](https://www.hobex.at/terminals/link/) spricht ZVT, hat aber keinen integrierten Drucker. Ohne eigenständigen Belegdruck ist es für dieses Profil ungeeignet.
+- **PAX A920 Pro** – Für dieses Modell ist keine österreichische ZVT-Freigabe beider Anbieter belegt. Das [Worldline-Handbuch für Griechenland](https://worldline.com/content/dam/worldline/global/documents/manuals/WL_A920Pro-manual.pdf#page=65) beschreibt länderspezifische ECR-Einstellungen. Vom österreichischen Betreiber die installierte Zahlungsanwendung, das Protokoll und das unten beschriebene Antwortformat bestätigen lassen. Bis zur Prüfung manuell kassieren.
+
+## Einrichtung und Betrieb
+
+1. Beim Betreiber ZVT im normalen Kassenbetrieb mit EUR und eigenem Terminaldruck aktivieren lassen. Eine feste Adresse im isolierten Kassennetz reservieren. Nur die Kasse sollte das Terminal ansprechen dürfen. ZVT/TCP überträgt Passwort und Terminaldaten im Klartext und authentifiziert die Gegenstelle nicht. Die Terminal-ID wird erst nach der Passwortübermittlung verglichen. Kein Gäste-WLAN oder öffentliches Netz verwenden.
+2. Als Händlerkennung die achtstellige Terminal-ID einschließlich führender Nullen eintragen. Als Terminal die private IPv4-Adresse mit Port 20007 angeben, etwa `192.168.10.45:20007`. Das sechsstellige ZVT-Passwort im Anmeldeinformationsspeicher unter `Imbuss/worldline/<Terminal-ID>` bzw. `Imbuss/hobex/<Terminal-ID>` hinterlegen.
+3. Der Verbindungstest öffnet nur eine TCP-Verbindung. Passwort, ZVT-Protokoll und Identität bleiben ungeprüft. Im Testmodus ist keine Zahlung möglich. Vor Einsatz mit dem Betreiber auf einem freigegebenen Testgerät Anmeldung, Erfolg, Ablehnung, Abbruch, Belegdruck und Verbindungsabbruch prüfen.
+4. Eine Zahlung bleibt während der Bedienung am Terminal offen. Abbruch am Terminal auslösen. Bei Zeitüberschreitung, fehlendem Abschluss oder widersprüchlichen Daten zuerst das Terminaljournal und ggf. den Betreiber prüfen. Keine automatische Wiederholung oder nachträgliche Statusabfrage. Terminal-ID und vierstellige Belegnummer dienen dem Abgleich zusammen mit Zeitpunkt und Betrag. Belegnummern wiederholen sich.
+5. Rückzahlungen und Stornos direkt beim Betreiber oder am Terminal mit Originalbeleg prüfen und ausführen. Die Kasse sendet weder eine ungebundene Gutschrift noch ein Storno anhand einer wiederverwendbaren Belegnummer.
+
+## Protokollprofil
+
+Grundlage ist die [ZVT-Spezifikation des VdTH, Revision 13.12](https://www.terminalhersteller.de/downloads/PA00P015_13.12.pdf), Abschnitte 2.1, 2.2 und 3.1. Die Anmeldung `06 00` verwendet Konfigurationsbyte `00` ohne TLV-Erweiterungen und verlangt Terminal-ID und EUR in der Abschlussmeldung. Die Autorisierung `06 01` übermittelt Cent als sechs Byte BCD und EUR als `09 78`. Die Kasse bestätigt einen Erfolg erst nach passender Statusmeldung `04 0F` mit Ergebniscode 00, Betrag, Terminal-ID, Währung und Belegnummer sowie Abschluss `06 0F`. Unbekannte Datenfelder oder fehlende Pflichtangaben dieses Profils verhindern die automatische Bestätigung. Kassenbelegdruck für das Terminal, Trinkgeldänderungen, Teilzahlungen und Fremdwährungsumrechnung sind in diesem Profil nicht vorgesehen.

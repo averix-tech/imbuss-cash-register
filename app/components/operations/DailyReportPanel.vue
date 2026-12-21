@@ -15,9 +15,11 @@ import {
   PAYMENT_LABELS,
   ref as reference,
   reportChecks,
+  providerTotals,
   shiftDate,
   viennaDate,
 } from './operations'
+import { providerLabels } from '../payments/types'
 import ShiftTable from './ShiftTable.vue'
 import type { ReportReceipt } from './types'
 import type { Operations } from './useOperations'
@@ -37,6 +39,7 @@ onMounted(() => {
 })
 onUnmounted(() => clearInterval(timer))
 const checks = computed(() => report.value ? reportChecks(report.value) : [])
+const providers = computed(() => providerTotals(report.value))
 const failedChecks = computed(() => checks.value.filter(check => !check.ok))
 const empty = computed(() => !!report.value && report.value.journal.length === 0
   && report.value.receipts.length === 0 && report.value.movements.length === 0)
@@ -151,6 +154,12 @@ function step(days: number): void {
                 <td class="num neg">{{ formatEuro(payment.reversalCents) }}</td>
                 <td class="num strong">{{ formatEuro(payment.totalCents) }}</td>
               </tr>
+              <tr v-for="[provider, amounts] in providers" :key="provider" class="sub-row">
+                <th scope="row">{{ providerLabels[provider] }}</th>
+                <td class="num">{{ formatEuro(amounts.sales) }}</td>
+                <td class="num neg">{{ formatEuro(amounts.reversals) }}</td>
+                <td class="num">{{ formatEuro(amounts.sales + amounts.reversals) }}</td>
+              </tr>
             </tbody>
           </table>
           <p v-if="report.cardRefundsConfirmedCents" class="check check--ok confirmed-refunds">
@@ -229,7 +238,9 @@ function step(days: number): void {
                 <td class="num">{{ formatEuro(receipt.cashCents) }}
                   <small v-if="receipt.tipCents"><br>Trinkgeld {{ formatSignedEuro(receipt.tipCents) }}</small>
                 </td>
-                <td class="num">{{ formatEuro(receipt.cardCents) }}</td>
+                <td class="num">{{ formatEuro(receipt.cardCents) }}
+                  <small v-if="receipt.terminal"><br>{{ providerLabels[receipt.terminal.provider] }}</small>
+                </td>
                 <td v-if="canReadReceipts" class="num">
                   <button type="button" class="report-copy" :disabled="locked || failedChecks.length > 0"
                     :aria-label="(receipt.isReversal ? 'Stornobeleg ' : 'Beleg ') + receipt.saleId + ' als Kopie öffnen'"

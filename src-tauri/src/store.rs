@@ -305,6 +305,8 @@ pub struct SalesPage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaleRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<crate::payments::State>,
     pub fiscal: Option<serde_json::Value>,
     pub business: ReceiptBusiness,
     pub sale_id: i64,
@@ -1818,6 +1820,7 @@ fn build_sale_record(
     };
     let reversed_by_sale_id = reversal_header.as_ref().map(|reversal| reversal.id);
     Ok(SaleRecord {
+        terminal: None,
         fiscal: fiscal::sale_receipt(conn, header.id)?,
         business: operations::receipt_business(conn, header.id)?,
         is_reversed: reversed_by_sale_id.is_some(),

@@ -213,7 +213,11 @@ Umsatzsteuer je Satz.
 
 Beispiel: 15,70 €, Gast gibt 20,00 € → Rückgeld **4,30 €**.
 
-### Karte (externes Terminal)
+### Karte mit Anbindung
+
+Unter **Schicht → Kartenterminal** die [Einrichtung und Kompatibilität](kartenterminals.md) prüfen. **Karte → Zahlung vorbereiten** übermittelt den Betrag. Den Gast am Gerät bezahlen lassen. Die Kasse bucht nach Bestätigung automatisch. Bei unklarem Ergebnis **Status prüfen** und den Vorgang abgleichen. Keine zweite Zahlung starten.
+
+### Karte (manuelles externes Terminal)
 
 Die Kasse ist nicht mit dem Kartenterminal verbunden und speichert keine Kartendaten.
 
@@ -229,7 +233,7 @@ Beispiel: Dürüm 6,50 € und Ayran 2,50 € = 9,00 € mit Karte.
 
 1. Reiter **Bar + Karte** → „Kartenanteil in Euro“ eintragen → Bargeld eintragen oder **Passend**.
 2. **Zahlung vorbereiten**.
-3. Kartenanteil am Terminal kassieren, Häkchen setzen.
+3. Kartenanteil am Terminal kassieren. Bei automatischer Anbindung auf Bestätigung warten, sonst nach Erfolg Häkchen setzen.
 4. Bargeld nehmen → **Bargeld erhalten & buchen**. Der Knopf bleibt grau, bis die Karte bestätigt ist.
 
 Beispiel: 8,10 € → 3,10 € Karte und 5,00 € bar (Passend), Rückgeld 0,00 €.
@@ -243,7 +247,7 @@ Umsatz geführt. Die USt rechnet nur mit dem Warenwert.
 Beispiel: 9,50 €, Gast gibt 10,00 € und sagt „Stimmt so“: Umsatz 9,50 €,
 Bartrinkgeld 0,50 €, in der Lade 10,00 €. Kartentrinkgeld ist nicht vorgesehen.
 
-### Zahlung klären (abbrechen)
+### Manuelle Zahlung klären (abbrechen)
 
 Ist noch nichts bezahlt oder bereits alles zurückgegeben: **Zahlung klären** →
 Häkchen „Keine Zahlung erhalten oder vollständig zurückerstattet“ →
@@ -278,11 +282,12 @@ erhalten. Die Schicht muss offen sein.
 
 1. **Verlauf** → **Beleg-Nr.** eingeben → **Suchen**.
 2. Beim Verkauf **Stornieren**. Die Kasse zeigt „Bar zurückgeben“ und
-   „Karte am Terminal erstatten“ mit Beträgen.
+   den Erstattungsweg mit Beträgen.
 3. **Stornogrund (Pflichtfeld)** eintragen, z. B. „Falsches Gericht“ →
    **Stornierung bestätigen**.
 4. Barteil aus der Lade zurückgeben.
-5. Kartenteil **am externen Terminal** erstatten. Die Kasse meldet
+5. Bei **Karte automatisch erstatten** den Status im Verlauf prüfen. Nicht separat erstatten. In diesem Fall entfällt Schritt 6.
+   Bei **Karte am Terminal erstatten** den Kartenteil am externen Terminal erstatten. Die Kasse meldet
    „Kartenerstattung offen. Bitte im Verlauf bestätigen.“
 6. Nach erfolgreicher Erstattung: **Verlauf** → Beleg suchen →
    **Kartenerstattung bestätigen** → Häkchen „Ich habe am Terminal geprüft …“ →
@@ -396,7 +401,7 @@ geprüft und leer** wählen. Dann Testbon und Lade erneut prüfen und bestätige
 
 ### 15.4 Unbekannter Zahlungsstatus
 
-Erscheint **Zahlung abgleichen** oder **Buchungsstatus ungeklärt**:
+Bei angebundenem Kartenterminal den [Ablauf zum Abgleich](kartenterminals.md#bedienung) verwenden. Für manuelle Zahlungen bei **Zahlung abgleichen** oder **Buchungsstatus ungeklärt** gilt
 
 1. **Nicht erneut kassieren und keine neue Kartenzahlung starten.**
 2. Am Kartenterminal die letzte Transaktion prüfen. Erhaltenes Bargeld getrennt bereithalten.

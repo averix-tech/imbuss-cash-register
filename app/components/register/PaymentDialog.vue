@@ -7,11 +7,14 @@ import {
   type Payment,
   type VatBreakdown,
 } from '../../domain/register'
+import type { TerminalApi } from '../payments/desktop'
+import { providerLabels, type Provider } from '../payments/types'
 import { centsToEuroInput, parseEuroToCents } from './euro'
 
 type PaymentMode = 'cash' | 'card' | 'split'
 
 const props = defineProps<{
+  api?: TerminalApi
   totalCents: number
   vatGroups: readonly VatBreakdown[]
   busy?: boolean
@@ -25,6 +28,9 @@ const emit = defineEmits<{
 
 const dialog = ref<HTMLElement>()
 const mode = ref<PaymentMode>('cash')
+const provider = ref<Provider>()
+const configError = ref(false)
+const integrated = computed(() => mode.value !== 'cash' && provider.value && provider.value !== 'manual')
 const cashGivenInput = ref('')
 const cardAmountInput = ref('')
 const submitted = ref(false)
@@ -97,6 +103,7 @@ const tipCents = computed(() => roundUp.value ? previewChangeCents.value ?? 0 : 
 watch([mode, cashGivenInput, cardAmountInput, () => props.totalCents], () => { roundUp.value = false })
 
 const canConfirm = computed(() => {
+  if (props.api && mode.value !== 'cash' && !provider.value) return false
   if (locked.value || !validTotal.value || shownInputError.value !== '') return false
   if (mode.value === 'cash') {
     return cashGivenCents.value !== null
@@ -229,6 +236,10 @@ watch(() => props.error, (error) => {
 onMounted(() => {
   window.addEventListener('keydown', onKeydown)
   nextTick(() => dialog.value?.focus())
+  if (props.api) {
+    props.api.config().then(config => { provider.value = config.provider })
+      .catch(() => { configError.value = true })
+  }
 })
 
 onUnmounted(() => {
@@ -436,7 +447,11 @@ onUnmounted(() => {
             <p v-else class="hint">Keine Umsatzsteuerangaben verfügbar.</p>
           </section>
           <p class="terminal-info">
-            Erst nach dem Speichern Geld annehmen<span v-if="mode !== 'cash'"> oder am externen Terminal kassieren</span>.
+            <template v-if="mode === 'cash'">Erst nach dem Speichern Geld annehmen.</template>
+            <template v-else-if="configError">Terminalstatus unklar. Unter „Schicht“ die Einstellungen prüfen.</template>
+            <template v-else-if="api && !provider">Terminal wird geprüft …</template>
+            <template v-else-if="integrated && provider">{{ providerLabels[provider] }} startet nach dem Speichern automatisch.</template>
+            <template v-else>Erst nach dem Speichern am externen Terminal kassieren.</template>
             <span v-if="mode !== 'cash'"> Die Kasse erfasst keine Kartendaten.</span>
           </p>
         </aside>
@@ -457,7 +472,7 @@ onUnmounted(() => {
           :disabled="!canConfirm"
           @click="confirm"
         >
-          {{ busy ? 'Wird gespeichert …' : 'Zahlung vorbereiten' }}
+          {{ busy ? 'Wird gespeichert …' : integrated ? 'Terminal starten' : 'Zahlung vorbereiten' }}
         </button>
       </footer>
     </section>

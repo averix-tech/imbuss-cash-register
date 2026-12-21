@@ -93,6 +93,7 @@ export type VatTotal = {
 
 /** Ein Beleg des Tages (Verkauf oder Storno) mit gespeicherten Zahlungsanteilen. */
 export type ReportReceipt = {
+  terminal?: import('../payments/types').TerminalState
   tipCents: number
   shiftId: number | null
   cardRefundConfirmedAt: string | null

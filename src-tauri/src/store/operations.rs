@@ -256,6 +256,8 @@ pub struct VatTotal {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReportReceipt {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub terminal: Option<crate::payments::State>,
     pub tip_cents: i64,
     pub sale_id: i64,
     pub created_at: String,
@@ -1761,6 +1763,7 @@ impl Store {
                         None => None,
                     };
                     receipts.push(ReportReceipt {
+                        terminal: None,
                         tip_cents: entry.tip_cents,
                         sale_id: verified.header.id,
                         created_at: entry.created_at.clone(),

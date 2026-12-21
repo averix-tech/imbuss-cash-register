@@ -46,6 +46,8 @@
 //! zurückgelesen wurde. Eine identische Wiederholung liefert dasselbe
 //! Ergebnis ohne Schreibzugriff, auch bei vollem Speicher.
 mod control;
+mod terminal;
+pub use terminal::Target;
 // Schnittstellen für die Einbindung in Befehle und Wiederherstellung.
 #[cfg(test)]
 use crate::catalog;
@@ -285,7 +287,7 @@ fn boundary(point: &'static str) {
 }
 
 #[derive(Default)]
-pub struct Register(Mutex<RegisterState>);
+pub struct Register(Mutex<RegisterState>, Mutex<()>);
 
 pub const NOT_EMPTY: &str = "Diese Kasse enthält bereits Daten. Nur auf einer unbenutzten Ersatzkasse wiederherstellen. Vorhandene Daten bleiben erhalten.";
 
@@ -666,6 +668,7 @@ impl Register {
                 .store
                 .list_sales_page(before)
                 .map_err(financial_error)
+                .and_then(|page| session.page(page))
         })
     }
 
@@ -677,6 +680,7 @@ impl Register {
 
     pub fn refund(&self, dir: &Path, id: i64) -> Result<(), String> {
         self.with_session(dir, Access::Settled, |session| {
+            session.allow_manual_refund(id)?;
             session.ledger_change(|store| store.confirm_card_refund(id).map_err(financial_error))
         })
     }
@@ -848,10 +852,17 @@ impl Register {
     pub fn daily_report(&self, dir: &Path, from: &str, to: &str) -> Result<DailyReport, String> {
         self.with_session(dir, Access::Read, |session| {
             session.check_pair()?;
-            session
+            let mut report = session
                 .store
                 .daily_report(from, to)
-                .map_err(financial_error)
+                .map_err(financial_error)?;
+            for receipt in &mut report.receipts {
+                if receipt.card_cents != 0 {
+                    receipt.terminal = session
+                        .sale_terminal(receipt.reversal_of_sale_id.unwrap_or(receipt.sale_id))?;
+                }
+            }
+            Ok(report)
         })
     }
 
@@ -867,7 +878,11 @@ impl Register {
     pub fn get_receipt(&self, dir: &Path, sale_id: i64) -> Result<SaleRecord, String> {
         self.with_session(dir, Access::Read, |session| {
             session.check_pair()?;
-            session.store.get_receipt(sale_id).map_err(financial_error)
+            session
+                .store
+                .get_receipt(sale_id)
+                .map_err(financial_error)
+                .and_then(|sale| session.decorate(sale))
         })
     }
 
@@ -875,7 +890,11 @@ impl Register {
     pub fn search_sales(&self, dir: &Path, query: SalesQuery) -> Result<SalesPage, String> {
         self.with_session(dir, Access::Read, |session| {
             session.check_pair()?;
-            session.store.search_sales(&query).map_err(financial_error)
+            session
+                .store
+                .search_sales(&query)
+                .map_err(financial_error)
+                .and_then(|page| session.page(page))
         })
     }
 }
@@ -1593,6 +1612,7 @@ impl Session {
             .map_err(|_| UNAVAILABLE)?;
         journal
             .execute_batch(JOURNAL_SCHEMA)
+            .and_then(|_| journal.execute_batch(include_str!("../migrations/terminal_journal.sql")))
             .map_err(|_| UNAVAILABLE)?;
         let journal_token = pair_token(&journal, "main")?;
         let ledger_token = pair_token(&journal, "ledger")?;
@@ -2064,6 +2084,7 @@ impl Session {
             {
                 return Err(UNKNOWN.into());
             }
+            self.check_reservation(&request, card_confirmed)?;
             return Ok(Some(Checkout {
                 request,
                 reserved: true,
@@ -2216,6 +2237,7 @@ impl Session {
         if inserted != 1 {
             return Err(UNKNOWN.into());
         }
+        terminal::reserve(&tx, &request)?;
         // Die zuletzt bestätigte Buchung bleibt in confirmed_sale erhalten.
         tx.execute(
             "INSERT OR REPLACE INTO checkout_anchor(slot,request_id) VALUES(1,?1)",
@@ -2230,6 +2252,7 @@ impl Session {
     }
 
     fn confirm_card(&self, id: &str) -> Result<(), String> {
+        self.guard_terminal(id, false)?;
         let c = self.current()?.ok_or(UNKNOWN)?;
         if !c.reserved || c.request.request_id != id || !has_card(&c.request) {
             return Err(UNKNOWN.into());
@@ -2251,6 +2274,7 @@ impl Session {
     }
 
     fn release(&self, id: &str) -> Result<Option<String>, String> {
+        self.guard_terminal(id, true)?;
         let c = self.current()?.ok_or(UNKNOWN)?;
         if !c.reserved || c.request.request_id != id {
             return Err(UNKNOWN.into());
@@ -2502,6 +2526,7 @@ mod tests {
     mod phase_two_test;
     #[path = "recovery_test.rs"]
     mod recovery_test;
+    mod terminal_test;
     fn bosna(id: &str) -> SaleRequest {
         let product = catalog::product("bosna").unwrap();
         SaleRequest {

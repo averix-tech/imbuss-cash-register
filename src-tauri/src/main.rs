@@ -5,6 +5,7 @@ mod catalog;
 mod checkout;
 mod csv_export;
 mod devices;
+mod payments;
 mod recovery;
 mod store;
 
@@ -437,6 +438,7 @@ fn main() {
                             | "RKSV-VORSCHAU"
                             | "SICHERUNG-VORSCHAU"
                             | "BERICHT-VORSCHAU"
+                            | "TERMINAL-VORSCHAU"
                     ) && std::env::var_os("RKSV_SCREENSHOT").is_some()
                     {
                         let file = std::env::temp_dir().join(format!(
@@ -466,6 +468,13 @@ fn main() {
             Ok(())
         })
         .invoke_handler(tauri::generate_handler![
+            payments::ipc::payment_config,
+            payments::ipc::payment_configure,
+            payments::ipc::payment_test,
+            payments::ipc::payment_pair,
+            payments::ipc::payment_terminal,
+            payments::ipc::payment_refund,
+            payments::ipc::payment_reconcile,
             devices::list_printers,
             devices::get_device_config,
             devices::get_device_tested,

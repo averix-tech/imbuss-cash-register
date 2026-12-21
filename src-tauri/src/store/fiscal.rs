@@ -652,6 +652,14 @@ impl Store {
         card::save_pin(pin, serial)
     }
 
+    pub fn require_live_terminal(&self) -> Result<()> {
+        let conn = self.conn.lock().map_err(|_| INVALID)?;
+        if !Config::load(&conn)?.active() {
+            return Err("Echte Terminalzahlungen sind im Demomodus gesperrt.".into());
+        }
+        Ok(())
+    }
+
     pub fn allow_payment(&self) -> Result<()> {
         let conn = self.conn.lock().map_err(|_| INVALID)?;
         let config = Config::load(&conn)?;

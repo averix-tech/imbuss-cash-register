@@ -3,6 +3,7 @@ import { ref } from 'vue'
 import ContinuityGate from './components/recovery/ContinuityGate.vue'
 import { invoke, isTauri } from '@tauri-apps/api/core'
 import type { Checkout, SaleRequest, SaleResult } from './domain/register'
+import { terminal } from './components/payments/desktop'
 import { devices } from './components/devices/desktop'
 import { operations } from './components/operations/desktop'
 import RegisterScreen from './components/RegisterScreen.vue'
@@ -10,6 +11,7 @@ import type { RegisterStorage } from './components/register/types'
 
 const storage: RegisterStorage | undefined = isTauri() ? {
   operations,
+  terminal,
   devices,
   getReceipt: saleId => invoke('get_receipt', { saleId }),
   searchSales: (query, beforeId) => invoke('search_sales', { query: { ...query, beforeId } }),

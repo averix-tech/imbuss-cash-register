@@ -1,3 +1,4 @@
+import { providerLabels, type Provider } from '../payments/types'
 import { formatEuro } from '../../domain/register'
 import { formatReceiptTime, formatVatRate } from '../receipts/receipt'
 import type {
@@ -340,6 +341,18 @@ export function reportFilename(date: string): string {
   return `tagesbericht-${date}.csv`
 }
 
+export function providerTotals(report: DailyReport | null) {
+  const sums = new Map<Provider, { sales: number, reversals: number }>()
+  for (const receipt of report?.receipts ?? []) {
+    if (!receipt.cardCents) continue
+    const key = receipt.terminal?.provider ?? 'manual'
+    const total = sums.get(key) ?? { sales: 0, reversals: 0 }
+    total[receipt.isReversal ? 'reversals' : 'sales'] += receipt.cardCents
+    sums.set(key, total)
+  }
+  return sums.size === 1 && sums.has('manual') ? [] : [...sums]
+}
+
 /**
  * Serialisiert den gelieferten Tagesbericht unverändert als CSV
  * (UTF-8 mit BOM, Semikolon, Dezimalkomma, CRLF).
@@ -385,6 +398,15 @@ export function dailyReportCsv(report: DailyReport): string {
     amount(sumOf(report.payments.map(payment => payment.totalCents))),
   ]))
   blank()
+
+  const providers = providerTotals(report)
+  if (providers.length) {
+    lines.push(row(['Kartenanbieter', 'Verkäufe', 'Stornos', 'Saldo']))
+    for (const [provider, totals] of providers) {
+      lines.push(row([providerLabels[provider], amount(totals.sales), amount(totals.reversals), amount(totals.sales + totals.reversals)]))
+    }
+    blank()
+  }
 
   lines.push(row([
     'USt-Satz %',

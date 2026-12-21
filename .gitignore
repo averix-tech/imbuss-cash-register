@@ -8,3 +8,5 @@ src-tauri/gen/
 .env
 .env.*
 *.sqlite3*
+
+payment-gateway/target/

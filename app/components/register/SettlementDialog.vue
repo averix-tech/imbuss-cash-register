@@ -1,15 +1,20 @@
 <script setup lang="ts">
+import TerminalCharge from '../payments/TerminalCharge.vue'
+import type { TerminalApi } from '../payments/desktop'
+import type { TerminalState } from '../payments/types'
 import { computed, onMounted, onUnmounted, ref } from 'vue'
 import { Banknote, CreditCard, ShieldCheck } from '@lucide/vue'
 import { calculateOrderSummary, formatEuro, type SaleRequest } from '../../domain/register'
 
 const props = defineProps<{
+  terminal?: TerminalState
+  api?: TerminalApi
   request: SaleRequest
   cardConfirmed: boolean
   recovered: boolean
   busy: boolean
 }>()
-const emit = defineEmits<{ card: [], release: [], settle: [] }>()
+const emit = defineEmits<{ approved: [], card: [], release: [], settle: [] }>()
 const summary = computed(() => calculateOrderSummary(props.request))
 const cash = computed(() => props.request.payments.find(p => p.method === 'cash'))
 const card = computed(() => props.request.payments.find(p => p.method === 'card'))
@@ -17,7 +22,7 @@ const resolving = ref(false)
 const cleared = ref(false)
 const dialog = ref<HTMLElement>()
 function escape(event: KeyboardEvent) {
-  if (event.key === 'Escape' && !props.busy) {
+  if (event.key === 'Escape' && !props.busy && !props.terminal) {
     resolving.value = !resolving.value
     cleared.value = false
   }
@@ -40,20 +45,23 @@ onUnmounted(() => window.removeEventListener('keydown', escape))
         <div class="amount"><strong>Gesamt</strong><strong>{{ formatEuro(summary.totalCents) }}</strong></div>
         <p class="items">{{ request.lines.map(line => line.quantity + ' × ' + line.name).join(' · ') }}</p>
         <p v-if="recovered" class="warning">Unterbrochener Vorgang. Prüfen Sie vor dem Abschluss, was bereits bezahlt wurde. Keine Zahlung doppelt anfordern.</p>
-        <p v-if="recovered && card" class="warning recovered-card">
+        <p v-if="recovered && card && !terminal" class="warning recovered-card">
           {{ cardConfirmed
             ? 'Kartenzahlung wurde bereits bestätigt. Karte nicht erneut belasten.'
             : 'Am Terminal die letzte Transaktion prüfen. Nur bei Erfolg bestätigen, sonst „Zahlung klären“.' }}
         </p>
         <section v-if="card">
           <div class="amount"><span><CreditCard :size="20" /> Karte am Terminal</span><strong>{{ formatEuro(card.amountCents) }}</strong></div>
-          <p v-if="cardConfirmed" class="done">Terminalzahlung bestätigt</p>
+          <TerminalCharge v-if="terminal && api" :api="api" :initial="terminal" :request-id="request.requestId"
+            :recovered="recovered" @approved="emit('approved')" @release="emit('release')" />
+          <p v-else-if="cardConfirmed" class="done">Terminalzahlung bestätigt</p>
           <label v-else-if="!resolving">
             <input id="payment-card-confirmed" type="checkbox" :checked="false" :disabled="busy" @change="emit('card')">
             Zahlung am externen Terminal erfolgreich
           </label>
         </section>
         <section v-if="cash">
+          <p v-if="terminal && !cardConfirmed" class="warning">Bargeld erst nach bestätigter Kartenzahlung annehmen.</p>
           <div class="amount"><span><Banknote :size="20" /> Baranteil</span><strong>{{ formatEuro(cash.amountCents) }}</strong></div>
           <div v-if="cash.tipCents" class="amount"><span>Bartrinkgeld</span>{{ formatEuro(cash.tipCents) }}</div>
           <div class="amount"><span>Bargeld</span>{{ formatEuro(cash.tenderedCents) }}</div>
@@ -68,8 +76,8 @@ onUnmounted(() => window.removeEventListener('keydown', escape))
         <button :disabled="busy" @click="resolving = false; cleared = false">Zurück</button>
         <button class="release" :disabled="busy || !cleared" @click="emit('release')">Vorgang aufheben</button>
       </footer>
-      <footer v-else>
-        <button class="resolve" :disabled="busy" @click="resolving = true">Zahlung klären</button>
+      <footer v-else-if="!terminal || cardConfirmed">
+        <button v-if="!terminal" class="resolve" :disabled="busy" @click="resolving = true">Zahlung klären</button>
         <button class="settle" :disabled="busy || (!!card && !cardConfirmed)" @click="emit('settle')">
           {{ busy ? 'Speichern …' : cash ? 'Bargeld erhalten & buchen' : 'Verkauf buchen' }}
         </button>

@@ -22,6 +22,8 @@ import LineEditor from './register/LineEditor.vue'
 import OrderOptions from './register/OrderOptions.vue'
 import ParkedOrders from './register/ParkedOrders.vue'
 import SettlementDialog from './register/SettlementDialog.vue'
+import { automaticRefund, type TerminalState } from './payments/types'
+import TerminalSettings from './payments/TerminalSettings.vue'
 import PaymentDialog from './register/PaymentDialog.vue'
 import OperationsDialog from './operations/OperationsDialog.vue'
 import ReceiptDialog from './receipts/ReceiptDialog.vue'
@@ -71,7 +73,7 @@ function navigateSetup(target: SetupTarget) {
   guardTransition()
 }
 
-function openTool(target: 'setup' | 'devices') {
+function openTool(target: 'setup' | 'devices' | 'terminal') {
   opsTab.value = undefined
   returnToGuide = false
   modal.value = target
@@ -275,7 +277,7 @@ const sales = ref<SaleHistoryEntry[]>([])
 const phase = ref<'checking' | 'blocked' | 'editing' | 'saving' | 'pending' | 'confirmed'>(
   props.recoverCheckout || props.storage?.getCatalog ? 'checking' : 'editing',
 )
-const modal = ref<'setup' | 'devices' | 'operations' | 'catalog' | 'park' | 'history' | 'options' | 'line' | 'payment' | 'settlement' | null>(null)
+const modal = ref<'setup' | 'devices' | 'terminal' | 'operations' | 'catalog' | 'park' | 'history' | 'options' | 'line' | 'payment' | 'settlement' | null>(null)
 const shiftOpen = ref(false)
 const historyQuery = ref<HistorySearch>({ number: '', date: '' })
 const lastReceipt = ref<{ saleId: number, mode: 'original' | 'copy', kitchen: boolean }>()
@@ -296,6 +298,21 @@ const reservation = shallowRef<SaleRequest>()
 const recovered = ref(false)
 /** Bestätigte Buchung wurde erst beim Wiederanlauf erkannt. */
 const recoveredSale = ref(false)
+const terminalState = shallowRef<TerminalState>()
+async function readTerminal(request: SaleRequest) {
+  const api = props.storage?.terminal
+  if (!api || !request.payments.some(p => p.method === 'card')) return
+  const state = await api.charge(request.requestId, 'status')
+  if (state.provider === 'manual' && state.status === 'manual') return
+  if (!state.provider || !state.status || state.provider === 'manual') throw new Error('Unklarer Terminalstatus.')
+  return state
+}
+function approveTerminal() {
+  const order = reservation.value
+  if (!terminalState.value || !order || phase.value !== 'editing') return
+  cardConfirmed.value = true
+  if (!order.payments.some(p => p.method === 'cash')) settle()
+}
 const cardConfirmed = ref(false)
 const hasMore = ref(false)
 const cursors = ref<number[]>([])
@@ -651,6 +668,16 @@ function nextPage() {
   if (hasMore.value && last) showHistory([...cursors.value, last.saleId])
 }
 
+function checkRefund(id: number) {
+  void run(async store => {
+    if (!store.terminal) return
+    const state = await store.terminal.refund(id, 'status')
+    if (state.status === 'succeeded') await store.terminal.refund(id, 'refund')
+    else if (['refunding', 'refunded', 'unknown'].includes(state.status)) await store.terminal.refund(id, 'pollRefund')
+    await loadPage(store, cursors.value)
+  })
+}
+
 function refund(id: number) {
   void run(async store => {
     await store.confirmRefund(id)
@@ -694,7 +721,18 @@ function reverse(payload: StornoPayload) {
     drawerAvailable.value = original.payments.some(p => p.method === 'cash')
     success.value = 'Verkauf Nr. ' + payload.saleId + ' storniert · Gegenbuchung Nr. ' + result.saleId
     if (original.payments.some(p => p.method === 'card')) {
-      success.value += ' · Kartenerstattung offen. Bitte im Verlauf bestätigen.'
+      if (automaticRefund(original.terminal) && store.terminal) {
+        const booked = success.value
+        success.value = booked + ' · Kartenerstattung wird angefordert …'
+        try {
+          const refund = await store.terminal.refund(result.saleId, 'refund')
+          success.value = booked + (refund.status === 'refunded' ? ' · Karte erstattet.' : ' · Kartenerstattung im Verlauf prüfen.')
+        } catch {
+          success.value = booked + ' · Kartenerstattung unklar. Im Verlauf prüfen. Nicht doppelt erstatten.'
+        }
+      } else {
+        success.value += ' · Kartenerstattung offen. Bitte im Verlauf bestätigen.'
+      }
     }
   })
 }
@@ -824,11 +862,13 @@ async function recover() {
       const request = createSaleRequest(raw, raw.requestId, raw.payments.map(p => ({ ...p, confirmed: true })), raw.parkedOrderId ?? undefined)
       if (active && JSON.stringify(active) !== JSON.stringify(request)) throw new Error('Abweichende Reservierung.')
       const order = await paidParkedOrder(request)
+      const terminal = await readTerminal(request)
       if (token !== recoverToken) return
+      terminalState.value = terminal
       if (order) resume(order)
       active = request
       draft.value = createOrderDraft(request.lines, request.note, request.discountCents)
-      showReservation(request, true, !!current.cardConfirmed)
+      showReservation(request, true, !terminal && !!current.cardConfirmed)
       return
     }
     if (releasing) {
@@ -944,6 +984,7 @@ function reserve(payments: Payment[]) {
     paymentSubmitted = false
     const id = await store.reserve({ ...request, payments }, previousId)
     if (id !== request.requestId) throw new Error('Abweichende Zahlungsreservierung.')
+    terminalState.value = await readTerminal(request)
     showReservation(request, false, false)
     guardTransition()
   })
@@ -1024,6 +1065,7 @@ function checkout() {
     <div v-if="modal === 'setup'" class="setup-layer" @keydown.esc="closeDialog">
       <SetupGuide :demo="demoConfirmed" :completed="setup.completed.value" @navigate="navigateSetup" @dismiss="closeDialog" />
     </div>
+    <TerminalSettings v-if="modal === 'terminal' && storage?.terminal" :api="storage.terminal" @close="closeDialog" />
     <div v-if="modal === 'devices' && storage?.devices" class="setup-layer devices-layer" role="dialog" aria-modal="true"
       aria-labelledby="devices-title">
       <header>
@@ -1224,11 +1266,13 @@ function checkout() {
       :blocked-reason="discountWarning"
       :busy="busy" :error="error" @park="park" @resume="resume" @discard="discard" @close="closeDialog" />
     <PaymentDialog v-if="modal === 'payment' && summary.totalCents !== null" :total-cents="summary.totalCents" :vat-groups="summary.vatGroups"
-      :busy="busy" :error="error" @reserve="reserve" @cancel="closeDialog" />
+      :api="storage?.terminal" :busy="busy" :error="error" @reserve="reserve" @cancel="closeDialog" />
     <SettlementDialog v-if="modal === 'settlement' && reservation" :request="reservation" :recovered="recovered"
       :busy="busy || phase === 'saving'" :card-confirmed="cardConfirmed"
+      :api="storage?.terminal" :terminal="terminalState" @approved="approveTerminal"
       @card="confirmCard" @release="release" @settle="settle" />
     <OperationsDialog v-if="modal === 'operations' && storage?.operations" :storage="storage.operations" :get-receipt="storage.getReceipt" :initial-tab="opsTab ?? (fiscalBlocked ? 'fiscal' : undefined)"
+      :has-terminal="!!storage.terminal" @terminal="openTool('terminal')"
       :has-devices="!!storage.devices" @setup="openTool('setup')" @devices="openTool('devices')" @completed="setup.mark($event)"
       :draft-open="!!draft.lines.length || !!parked" :open-draft="openDraft" @restored="emit('restored')"
       @shift-state="shiftOpen = $event" @changed="checkBackup(); updateFiscal()" @close="opsTab = undefined; closeDialog(); updateFiscal()" />
@@ -1238,7 +1282,7 @@ function checkout() {
       :shift-closed="!!storage?.operations && !shiftOpen"
       :search-number="historyQuery.number" :search-date="historyQuery.date" @search="showHistory([], $event)" @receipt="showReceipt"
       :has-more="hasMore" :has-previous="!!cursors.length" @next-page="nextPage"
-      @previous-page="showHistory(cursors.slice(0, -1))" @confirm-refund="refund"
+      @previous-page="showHistory(cursors.slice(0, -1))" @confirm-refund="refund" @check-refund="checkRefund"
       @reverse="reverse" @close="closeDialog" />
   </div>
 </template>

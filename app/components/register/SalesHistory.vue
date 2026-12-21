@@ -24,6 +24,7 @@ import {
   type Payment,
 } from '../../domain/register'
 import { trimVisibleText } from '../../domain/visibleText'
+import { automaticRefund, providerLabels } from '../payments/types'
 import { formatViennaTime } from './history'
 import { normalizeReceiptReference, type HistorySearch, type ReceiptRequest } from '../receipts/receipt'
 import type { SaleHistoryEntry, StornoPayload } from './types'
@@ -43,6 +44,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   reverse: [payload: StornoPayload]
+  checkRefund: [reversalSaleId: number]
   confirmRefund: [reversalSaleId: number]
   nextPage: []
   previousPage: []
@@ -439,6 +441,7 @@ onUnmounted(() => {
                   <span v-else>
                     Karte: {{ formatEuro(payment.amountCents) }} ·
                     {{ payment.confirmed ? 'am Terminal bestätigt' : 'nicht bestätigt' }}
+                    <template v-if="sale.terminal"> · {{ providerLabels[sale.terminal.provider] }} {{ sale.terminal.reference }}</template>
                   </span>
                 </li>
               </ul>
@@ -457,6 +460,7 @@ onUnmounted(() => {
               <p v-if="sale.reversal && refundOpen(sale)" class="refund-state refund-state--open">
                 <AlertTriangle :size="15" aria-hidden="true" />
                 Kartenerstattung offen: {{ formatEuro(sale.reversal.cardRefundCents) }}
+                <template v-if="automaticRefund(sale.terminal)"> · {{ sale.terminal?.message || 'Nicht separat erstatten.' }}</template>
                 – am Terminal noch nicht bestätigt.
               </p>
               <p v-else-if="sale.reversal && refundDone(sale)" class="refund-state refund-state--done">
@@ -496,7 +500,14 @@ onUnmounted(() => {
               </button>
             </div>
 
-            <footer v-if="sale.reversed && refundOpen(sale)" class="sale-actions">
+            <footer v-if="sale.reversal && refundOpen(sale) && automaticRefund(sale.terminal)" class="sale-actions">
+              <p v-if="sale.terminal?.status === 'refundFailed'" class="notice notice--warning">Erstattung fehlgeschlagen. Beim Anbieter klären.</p>
+              <button v-else type="button" class="refund-button" :disabled="locked" @click="emit('checkRefund', sale.reversal.saleId)">
+                <CreditCard :size="17" aria-hidden="true" />
+                {{ sale.terminal?.status === 'succeeded' ? 'Kartenerstattung anfordern' : 'Erstattung prüfen' }}
+              </button>
+            </footer>
+            <footer v-else-if="sale.reversed && refundOpen(sale)" class="sale-actions">
               <button
                 type="button"
                 class="refund-button"
@@ -572,7 +583,7 @@ onUnmounted(() => {
             <dd>{{ formatEuro(pendingShares.cashCents) }}</dd>
           </div>
           <div class="storno-share storno-share--card">
-            <dt><CreditCard :size="16" aria-hidden="true" /> Karte am Terminal erstatten</dt>
+            <dt><CreditCard :size="16" aria-hidden="true" /> {{ automaticRefund(pendingSale.terminal) ? 'Karte automatisch erstatten' : 'Karte am Terminal erstatten' }}</dt>
             <dd>{{ formatEuro(pendingShares.cardCents) }}</dd>
           </div>
           <div class="storno-share storno-share--total">
@@ -580,7 +591,10 @@ onUnmounted(() => {
             <dd>{{ formatEuro(pendingSale.totalCents) }}</dd>
           </div>
         </dl>
-        <p v-if="pendingShares.cardCents > 0" class="notice notice--warning storno-card-warning">
+        <p v-if="pendingShares.cardCents > 0 && automaticRefund(pendingSale.terminal)" class="notice notice--warning storno-card-warning">
+          Nach dem Storno fordert die Kasse {{ formatEuro(pendingShares.cardCents) }} beim Anbieter zurück. Status im Verlauf prüfen. Nicht separat erstatten.
+        </p>
+        <p v-else-if="pendingShares.cardCents > 0" class="notice notice--warning storno-card-warning">
           Die Gegenbuchung allein bestätigt keine Terminalerstattung. Erstatten Sie
           {{ formatEuro(pendingShares.cardCents) }} separat am Kartenterminal und bestätigen Sie
           dies danach im Verlauf.

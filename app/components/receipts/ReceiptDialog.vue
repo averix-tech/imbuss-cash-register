@@ -3,6 +3,7 @@ import { ChefHat, Printer, ReceiptText, TriangleAlert, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { formatEuro } from '../../domain/register'
 import type { SaleRecord } from '../register/types'
+import { providerLabels } from '../payments/types'
 import FiscalBlock from './FiscalBlock.vue'
 import { checkFiscalReceipt, FISCAL_KIND_LABELS, saleFiscalKinds } from './fiscalCode'
 import { fiscalQrMatrix } from './fiscalQr'
@@ -291,7 +292,7 @@ onUnmounted(() => {
                   <dd>{{ formatEuro(receipt.cashCents + receipt.tipCents) }}</dd>
                 </div>
                 <div v-if="receipt.cardCents !== 0" class="receipt-pay-card">
-                  <dt>{{ receipt.isReversal ? 'Karte (Erstattung am Terminal)' : 'Karte/Bankomat' }}</dt>
+                  <dt>{{ receipt.isReversal ? (sale.terminal && !sale.terminal.manualRefund ? 'Karte (Erstattung)' : 'Karte (Erstattung am Terminal)') : 'Karte/Bankomat' }}</dt>
                   <dd>{{ formatEuro(receipt.cardCents) }}</dd>
                 </div>
                 <template v-if="!receipt.isReversal && receipt.cashCents > 0">
@@ -306,6 +307,10 @@ onUnmounted(() => {
                 </template>
               </dl>
 
+              <p v-if="sale.terminal && receipt.cardCents" class="receipt-small receipt-block">
+                {{ providerLabels[sale.terminal.provider] }}
+                <span v-if="sale.terminal.reference"> · Ref. {{ receiptText(sale.terminal.reference) }}</span>
+              </p>
               <p v-if="receipt.isReversal && receipt.cardCents" class="receipt-small receipt-block">
                 {{ receipt.payments.some(p => p.method === 'card' && !p.confirmed)
                   ? 'Kartenerstattung noch nicht bestätigt.' : 'Kartenerstattung bestätigt.' }}

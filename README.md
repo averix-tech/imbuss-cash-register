@@ -14,6 +14,10 @@ Sortiment, Kassentasten, Parkbestellungen und Verkäufe liegen lokal in SQLite. 
 Entwürfe bleiben bis zum Kassieren im Arbeitsspeicher. Die Steuersätze
 des Demokatalogs sind Beispielwerte.
 
+## Kartenzahlungen
+
+Unter **Schicht → Kartenterminal** stehen Manuell, SumUp, Stripe Terminal, Worldline und hobex zur Wahl. [Einrichtung, Kompatibilität und Wiederanlauf](docs/kartenterminals.md) beschreiben die Voraussetzungen. Der [Zahlungsdienst](docs/gateway.md) für Cloud-Leser wird separat betrieben. Die Abnahme mit realen Zahlungsgeräten steht aus.
+
 ## Windows-Terminal am Stand
 
 Für Windows x64 erzeugt `npm run desktop:build:windows` einen deutschen
@@ -338,7 +342,7 @@ Zuerst eine Schicht eröffnen, beispielsweise mit 100 € Wechselgeld.
    Demomodus die Terminalzahlung simulieren und bestätigen. Bei 5 € Baranteil
    sind 5 € Rückgeld fällig. Mit „Bargeld erhalten & buchen“ abschließen.
 4. Bei der zweiten Bestellung „Bar“ und „Passend“ oder „Karte“ wählen.
-   Kartenumsätze und Erstattungen werden extern abgewickelt. Die App speichert
+   Im manuellen Modus werden Kartenumsätze und Erstattungen extern abgewickelt. Die App speichert
    die bestätigten Beträge und führt keine Terminalaktionen durch.
 5. Über „Verlauf“ einen Verkauf stornieren und den Grund angeben.
    Die Gegenbuchung erhält eine eigene Nummer und verweist auf das Original.

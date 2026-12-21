@@ -101,6 +101,22 @@ window.addEventListener('load', async () => {
   // Sammelbeleg, weiterer Verkauf, Tagesbericht und Abschluss ohne Differenz.
   async function shift() {
     await operations('shift')
+    await tap('.open-terminal')
+    const terminal = '[aria-labelledby="terminal-title"]'
+    const choices = terminal + ' .choices'
+    await get(choices + ' button[aria-pressed=true]', el => el.textContent === 'Manuell')
+    if (document.querySelectorAll(choices + ' button').length !== 5) throw new Error('Zahlungsanbieter fehlen')
+    await tap(choices + ' button:nth-child(3)')
+    await tap(terminal + ' summary')
+    await wait(300)
+    const panel = await get(terminal)
+    if (panel.scrollWidth > panel.clientWidth || panel.querySelector('.body').scrollWidth > panel.querySelector('.body').clientWidth
+      || panel.getBoundingClientRect().bottom > window.innerHeight) throw new Error('Kartenterminal passt nicht ins Fenster')
+    document.title = 'TERMINAL-VORSCHAU'
+    await wait(500)
+    await tap(terminal + ' header button')
+    await gone(terminal)
+    await operations('shift')
     await fill('.opening-input', '100,00')
     await tap('.open-button')
     await get('.start-close')

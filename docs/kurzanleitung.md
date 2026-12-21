@@ -21,13 +21,13 @@ Zum Ausdrucken und Aufhängen neben der Kasse. Ausführlich: [Standhandbuch](sta
 2. Extras (z. B. Extra Käse) über den **Stift** der Position → **Übernehmen**.
 3. Rabatt oder Notiz: **Notiz und Rabatt** → Prozent oder Euro → **Übernehmen**.
 4. **Kassieren** → Zahlart wählen → **Zahlung vorbereiten**.
-5. **Erst danach** Geld nehmen oder das Kartenterminal starten.
+5. **Erst danach** Geld nehmen. Bei [angebundenem Terminal](kartenterminals.md) startet die Kartenzahlung automatisch. Nach Bestätigung bucht die Kasse reine Kartenzahlungen. Bei Mischzahlung jetzt Bargeld nehmen und **Bargeld erhalten & buchen** antippen.
 
 | Zahlart | In der Kasse | Danach |
 | --- | --- | --- |
 | **Bar** | Betrag eingeben oder **Passend / 10 € / 20 € / 50 €** | Geld nehmen → **Bargeld erhalten & buchen** |
-| **Karte** | – | Betrag am externen Terminal kassieren. Nur bei Erfolg Häkchen „Zahlung am externen Terminal erfolgreich“ → **Verkauf buchen** |
-| **Bar + Karte** | Kartenanteil eintragen, Bargeld eingeben | Erst Terminal, Häkchen setzen, dann Bargeld → **Bargeld erhalten & buchen** |
+| **Karte manuell** | – | Betrag am externen Terminal kassieren. Nur bei Erfolg Häkchen „Zahlung am externen Terminal erfolgreich“ → **Verkauf buchen** |
+| **Bar + Karte manuell** | Kartenanteil eintragen, Bargeld eingeben | Erst Terminal, Häkchen setzen, dann Bargeld → **Bargeld erhalten & buchen** |
 
 Bei Baranteil nach Buchung **Lade öffnen**, Rückgeld geben, Lade schließen.
 
@@ -56,7 +56,8 @@ Beleg vergessen? **Verlauf** → Belegnummer suchen → **Kopie**.
 1. Leitung informieren. Schicht muss offen sein.
 2. **Verlauf** → Beleg-Nr. eingeben → **Suchen** → **Stornieren** → Grund eintragen → **Stornierung bestätigen**.
 3. Bar: angezeigten Betrag aus der Lade zurückgeben.
-4. Karte: am Terminal erstatten. Erst nach Erfolg im **Verlauf** → **Kartenerstattung bestätigen** → Häkchen → **Erstattung bestätigen**.
+4. Bei **Karte automatisch erstatten** den Status im Verlauf prüfen. Keine separate Erstattung auslösen.
+5. Bei **Karte am Terminal erstatten** am Gerät erstatten. Erst nach Erfolg im **Verlauf** → **Kartenerstattung bestätigen** → Häkchen → **Erstattung bestätigen**.
 
 ## Störungen
 
@@ -65,7 +66,8 @@ Beleg vergessen? **Verlauf** → Belegnummer suchen → **Kopie**.
 | Papier leer | Warteschlange prüfen, Rolle einlegen, fehlenden Bon erneut drucken. Nie neu kassieren. |
 | Lade geht nicht auf | Warteschlange prüfen, Leitung informieren, ggf. Schlüssel nutzen. Verkauf ist gebucht. |
 | Absturz oder Zahlung unterbrochen | Nach Absturz neu starten. **Nicht erneut kassieren.** Letzte Terminalzahlung und erhaltenes Bargeld abgleichen. Je nach Anzeige unten fortfahren. |
-| **Zahlung abgleichen** | Bei vollständiger Zahlung Karte nur nach Terminalerfolg bestätigen, dann **Verkauf buchen** bzw. **Bargeld erhalten & buchen**. Nichts erhalten oder alles erstattet? **Zahlung klären** → Häkchen → **Vorgang aufheben**. Bei Unklarheit Leitung holen. |
+| **Angebundenes Terminal** | **Status prüfen**, bei Unklarheit Leitung holen. Nicht erneut kassieren. |
+| **Zahlung abgleichen** (manuell) | Bei vollständiger Zahlung Karte nur nach Terminalerfolg bestätigen, dann **Verkauf buchen** bzw. **Bargeld erhalten & buchen**. Nichts erhalten oder alles erstattet? **Zahlung klären** → Häkchen → **Vorgang aufheben**. Bei Unklarheit Leitung holen. |
 | **Buchungsstatus ungeklärt** | Speicherplatz und Desktop-App prüfen → **Erneut prüfen**. Die neue Anzeige abgleichen. |
 | **Verkauf fortsetzen** | Nur bei abgeglichener Zahlung antippen. Die Kasse schließt dieselbe Buchung ab. |
 | Verkauf bereits gebucht | Nummer und Betrag prüfen. Bei fehlendem Beleg **Kopie** drucken, dann **Neue Bestellung**. |

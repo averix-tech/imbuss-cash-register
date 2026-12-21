@@ -7,7 +7,7 @@ import type { RegisterStorage, SaleRecord } from '../register/types'
 import SpecialReceiptDialog from '../receipts/SpecialReceiptDialog.vue'
 import type { FiscalReceipt } from '../fiscal/types'
 import type { OpenDraft } from '../recovery/types'
-import { Printer, ListChecks, HardDriveDownload, ShieldCheck, ArrowLeftRight, Building2, ClipboardList, Store, Wallet, X } from '@lucide/vue'
+import { CreditCard, Printer, ListChecks, HardDriveDownload, ShieldCheck, ArrowLeftRight, Building2, ClipboardList, Store, Wallet, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import DailyReportPanel from './DailyReportPanel.vue'
 import MovementPanel from './MovementPanel.vue'
@@ -20,6 +20,7 @@ import { errorText, useOperations } from './useOperations'
 const props = defineProps<{
   storage: OperationsStorage
   hasDevices?: boolean
+  hasTerminal?: boolean
   initialTab?: OperationsTab
   getReceipt?: RegisterStorage['getReceipt']
   draftOpen?: boolean
@@ -33,6 +34,7 @@ const emit = defineEmits<{
   restored: []
   setup: []
   devices: []
+  terminal: []
   completed: [step: 'business' | 'shift']
   shiftState: [open: boolean]
 }>()
@@ -304,6 +306,7 @@ onUnmounted(() => {
       </div>
 
       <footer class="ops-actions">
+        <button v-if="hasTerminal" type="button" class="secondary-button open-terminal" :disabled="locked" @click="emit('terminal')"><CreditCard :size="20" /> Kartenterminal</button>
         <template v-if="hasDevices">
           <button type="button" class="secondary-button open-guide" :disabled="locked" @click="emit('setup')"><ListChecks :size="20" /> Ersteinrichtung</button>
           <button type="button" class="secondary-button open-devices" :disabled="locked" @click="emit('devices')"><Printer :size="20" /> Geräte</button>
