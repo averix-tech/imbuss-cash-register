@@ -1939,3 +1939,15 @@ it('setzt eine vorbereitete Alt-Kartenzahlung der Bosna ohne neue Reservierung f
   expect(again.get('.recovery-help').text()).toContain('bereits gebucht')
   expect(saveSale).toHaveBeenCalledTimes(1)
 })
+
+it('zeigt den Wiener Kalendertag auch vor Mitternacht UTC', () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-12-20T23:05:00Z'))
+    const time = setup().screen.get('time')
+    expect(time.text()).toMatch(/Mo.*21.12.2026.*00:05/)
+    expect(time.attributes('datetime')).toBe('2026-12-20T23:05:00.000Z')
+  } finally {
+    vi.useRealTimers()
+  }
+})

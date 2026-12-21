@@ -110,7 +110,9 @@ async function openDrawer() {
 const clock = new Intl.DateTimeFormat('de-AT', {
   timeZone: 'Europe/Vienna', hour: '2-digit', minute: '2-digit',
 })
-const time = ref(clock.format())
+const calendar = new Intl.DateTimeFormat('de-AT', {
+  timeZone: 'Europe/Vienna', weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric',
+})
 let timer: ReturnType<typeof setInterval>
 let backupTimer: ReturnType<typeof setInterval>
 const mode = ref('Demomodus')
@@ -243,7 +245,7 @@ async function checkBackup() {
   }
 }
 onMounted(() => {
-  timer = setInterval(() => { time.value = clock.format(); currentTime.value = Date.now() }, 1000)
+  timer = setInterval(() => { currentTime.value = Date.now() }, 1000)
   void setup.loadDevices()
   void recover()
   backupTimer = setInterval(() => { void checkBackup() }, 300000)
@@ -1093,7 +1095,9 @@ function checkout() {
       </button>
       <button class="nav-button park" :disabled="locked" @click="showParked"><PauseCircle :size="19" /> Parken & öffnen</button>
       <button class="nav-button history" :disabled="locked" @click="showHistory([], { number: '', date: '' })"><History :size="19" /> Verlauf</button>
-      <time><Clock3 :size="18" /> {{ time }}</time>
+      <time :datetime="new Date(currentTime).toISOString()">
+        <Clock3 :size="18" /> <span>{{ calendar.format(currentTime) }}</span> <b>·</b> {{ clock.format(currentTime) }}
+      </time>
     </header>
 
     <div v-if="backupWarning" class="backup-warning" role="alert" :inert="!!modal">
@@ -1428,7 +1432,7 @@ h1 { font-size: 1.5rem; letter-spacing: -.04em; font-weight: 800; }
 button.nav-button {
   background: #203d5c;
   border: 1px solid #47617e;
-  min-height: 44px;
+  min-height: 52px;
   padding: 0 14px;
   border-radius: 10px;
   font-weight: 650;
@@ -1481,6 +1485,14 @@ time {
   font-weight: 650;
 }
 
+@media (max-width: 1200px) {
+  .topbar time { flex-direction: column; white-space: nowrap; gap: 0; }
+  time span { font-size: .85rem; }
+  time b, time svg { display: none; }
+}
+@media (max-width: 1000px) {
+  .topbar > img { display: none; }
+}
 .workspace {
   flex: 1;
   min-height: 0;
