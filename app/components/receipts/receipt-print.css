@@ -6,11 +6,13 @@
   .receipt-print-host.receipt-backdrop {
     position: static !important;
     display: block !important;
+    justify-items: start !important;
     padding: 0 !important;
     background: none !important;
   }
   .receipt-print-host .receipt-dialog {
-    width: min(80mm, 100%) !important;
+    /* 80-mm-Rolle: 72 mm Druckbreite, davon je 4 mm als Sicherheitsabstand. */
+    width: min(72mm, 100%) !important;
     max-height: none !important;
     overflow: visible !important;
     border-radius: 0 !important;
@@ -23,12 +25,11 @@
     background: none !important;
   }
   .receipt-print-host .receipt-paper {
-    width: min(80mm, 100%) !important;
+    width: 100% !important;
     margin: 0 !important;
     padding: 3mm 4mm 6mm !important;
     border-radius: 0 !important;
     box-shadow: none !important;
-    max-width: 80mm !important;
     color: black !important;
     font-size: 11pt;
     overflow-wrap: anywhere !important;
