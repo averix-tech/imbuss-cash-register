@@ -1,4 +1,6 @@
 <script setup lang="ts">
+import NumPad from '../touch/NumPad.vue'
+import { writeKey } from '../touch/input'
 import { Banknote, CreditCard, Split, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
@@ -31,6 +33,15 @@ const mode = ref<PaymentMode>('cash')
 const provider = ref<Provider>()
 const configError = ref(false)
 const integrated = computed(() => mode.value !== 'cash' && provider.value && provider.value !== 'manual')
+const cashField = ref<HTMLInputElement>()
+const cardField = ref<HTMLInputElement>()
+const padTarget = ref<'cash' | 'card'>('cash')
+function press(key: string) {
+  const field = mode.value === 'split' && padTarget.value === 'card' ? cardField.value : cashField.value
+  if (!field || locked.value) return
+  field.focus()
+  writeKey(field, key)
+}
 const cashGivenInput = ref('')
 const cardAmountInput = ref('')
 const submitted = ref(false)
@@ -119,11 +130,13 @@ const canConfirm = computed(() => {
 
 function selectMode(nextMode: PaymentMode): void {
   if (locked.value) return
+  padTarget.value = 'cash'
   mode.value = nextMode
 }
 
 function setCashGiven(cents: number): void {
   if (locked.value) return
+  padTarget.value = 'cash'
   cashGivenInput.value = centsToEuroInput(cents)
 }
 
@@ -321,7 +334,7 @@ onUnmounted(() => {
               <label for="payment-card-amount">Kartenanteil in Euro</label>
               <div class="input-row">
                 <input
-                  id="payment-card-amount"
+                  id="payment-card-amount" ref="cardField" data-inline-pad @focus="padTarget = 'card'"
                   v-model="cardAmountInput"
                   type="text"
                   inputmode="decimal"
@@ -345,7 +358,7 @@ onUnmounted(() => {
               <label for="payment-cash-given">Vorgesehenes Bargeld in Euro</label>
               <div class="input-row">
                 <input
-                  id="payment-cash-given"
+                  id="payment-cash-given" ref="cashField" data-inline-pad @focus="padTarget = 'cash'"
                   v-model="cashGivenInput"
                   type="text"
                   inputmode="decimal"
@@ -385,6 +398,10 @@ onUnmounted(() => {
           <p v-if="error" class="notice notice--error" role="alert">{{ error }}</p>
         </div>
 
+        <div v-if="mode !== 'card'" class="cash-pad">
+          <span>{{ padTarget === 'card' ? 'Kartenanteil' : 'Bargeld' }}</span>
+          <NumPad :disabled="locked" @press="press" />
+        </div>
         <aside class="summary-column" aria-label="Zahlungsübersicht">
           <div class="total-panel">
             <span>Zu zahlen</span>
@@ -490,7 +507,7 @@ onUnmounted(() => {
   background: rgb(18 40 64 / .48);
 }
 .dialog-card {
-  width: min(860px, 100%);
+  width: min(1060px, 100%);
   max-height: calc(100dvh - 24px);
   overflow-y: auto;
   display: flex;
@@ -528,6 +545,16 @@ h2 { font-size: 1.3rem; letter-spacing: -.03em; }
   grid-template-columns: minmax(0, 1.15fr) minmax(270px, .85fr);
   gap: 20px;
   align-items: start;
+}
+.dialog-body:has(.cash-pad) {
+  grid-template-columns: minmax(0, 1fr) minmax(223px, .68fr) minmax(265px, .8fr);
+  gap: 14px;
+  padding-inline: 16px;
+}
+.cash-pad { display: grid; align-self: center; gap: 10px; font-weight: 700; }
+@media (max-width: 1030px) {
+  .mode-button { padding-inline: 4px; font-size: .9rem; }
+  .mode-button svg { display: none; }
 }
 .payment-column,
 .summary-column {
@@ -725,7 +752,7 @@ button.icon-button {
 .vat-section { overflow-x: auto; }
 @media (max-width: 720px) {
   .dialog-head, .dialog-body, .dialog-actions { padding-inline: 16px; }
-  .dialog-body { grid-template-columns: 1fr; }
+  .dialog-body, .dialog-body:has(.cash-pad) { grid-template-columns: 1fr; }
   .dialog-actions { flex-direction: column-reverse; }
 }
 </style>

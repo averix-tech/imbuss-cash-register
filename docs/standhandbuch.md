@@ -560,3 +560,21 @@ Im Verlauf nach dem genauen Verkaufsbetrag in Euro und nach Uhrzeit suchen.
 Die Uhrzeit gilt für Verkauf oder Storno am gewählten Wiener Tag (Vorgabe
 heute), einschließlich der Endminute. Bei der Umstellung auf Winterzeit
 werden beide Vorkommen derselben Uhrzeit durchsucht.
+
+## Eingabe am Touchscreen
+
+**Schicht → Einstellungen → Bildschirmtastatur** speichert die Auswahl sofort.
+**Automatisch** reagiert auf Finger und Stift. Wenn der Bildschirm Berührungen
+als Mausklick übermittelt, **Immer** wählen. Mit externer Tastatur ist auch
+**Aus** möglich. Vor der Kassenfreigabe gilt die Automatik. Die Geräteauswahl
+und ein bestätigter Test bleiben erhalten.
+
+Betragsfelder öffnen den Ziffernblock. **C** leert das Feld, **←** entfernt
+das Zeichen vor der Einfügemarke. **Umschalt** gilt für den nächsten Buchstaben.
+**123 ?!** öffnet die Zeichenansicht, **ABC** wechselt zurück. **Enter** fügt in
+einer Notiz eine neue Zeile ein. **Fertig** schließt die Tastatur. Passwörter
+und PINs bei der Eingabe vor fremden Blicken schützen.
+
+Im Zahlungsdialog bleibt der Ziffernblock sichtbar. Bei geteilter Zahlung das
+Feld für den Kartenanteil antippen und eingeben, danach auf Bargeld wechseln.
+Ziel über dem Ziffernblock und beide Beträge vor der Freigabe prüfen.

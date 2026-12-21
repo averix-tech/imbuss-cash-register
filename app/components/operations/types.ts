@@ -6,7 +6,7 @@ import type { PaymentMethod, VatRate } from '../../domain/register'
 export type CashMovementKind = 'deposit' | 'withdrawal'
 
 /** Bereiche des Kassenbetriebsdialogs. */
-export type OperationsTab = 'shift' | 'movement' | 'report' | 'business' | 'fiscal' | 'backup'
+export type OperationsTab = 'settings' | 'shift' | 'movement' | 'report' | 'business' | 'fiscal' | 'backup'
 
 /** Gespeicherte Einlage oder Entnahme. Beträge sind immer positive ganze Cent. */
 export type CashMovement = {
@@ -158,6 +158,8 @@ export type DailyReport = {
   journal: JournalEntry[]
 }
 
+export type Settings = { keyboard: 'auto' | 'always' | 'off' }
+
 /**
  * Adapter für Schichten, Kassenbewegungen und Tagesberichte. Die Oberfläche
  * greift ausschließlich über diese Schnittstelle auf Speicher und Dateien zu.
@@ -165,6 +167,10 @@ export type DailyReport = {
  * doppelt buchen und liefern das bereits gespeicherte Ergebnis.
  */
 export type OperationsStorage = {
+  settings?: {
+    get: () => Promise<Settings>
+    save: (requestId: string, settings: Settings) => Promise<void>
+  }
   recovery?: import('../recovery/types').RecoveryStorage
   fiscal?: import('../fiscal/types').FiscalStorage
   movementJournal?: MovementJournal

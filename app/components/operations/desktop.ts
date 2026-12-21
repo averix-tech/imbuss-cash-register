@@ -44,6 +44,10 @@ function book(command: string, request: object) {
 }
 
 export const operations: OperationsStorage = {
+  settings: {
+    get: () => invoke('get_settings'),
+    save: (requestId, settings) => invoke('save_settings', { requestId, settings }),
+  },
   fiscal,
   recovery: {
     exportProtected: (destination, password) => invoke('export_protected', { destination, password }),

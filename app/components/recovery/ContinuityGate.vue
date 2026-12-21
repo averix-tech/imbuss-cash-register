@@ -3,6 +3,7 @@ import { invoke } from '@tauri-apps/api/core'
 import { ShieldAlert } from '@lucide/vue'
 import { onMounted, ref } from 'vue'
 
+import TouchInputHost from '../touch/TouchInputHost.vue'
 import LegacyCheck from './LegacyCheck.vue'
 import type { LegacyReview } from './types'
 
@@ -53,6 +54,7 @@ onMounted(() => check())
 </script>
 
 <template>
+  <TouchInputHost />
   <main class="gate">
     <LegacyCheck v-if="review" :review="review" :busy="busy" @approve="check('approve_legacy')" @cancel="cancelReview" />
     <section v-else :aria-busy="busy">

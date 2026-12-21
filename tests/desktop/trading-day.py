@@ -200,14 +200,14 @@ def print_receipt_with_retry(proc, home, output):
 
 def history_search(proc, number):
     h.tap(862, 32, ready=True)
-    h.hover_ready(proc, 548, 144)
+    h.hover_ready(proc, 190, 204)
     h.enter(proc, 208, 144, str(number))
-    h.tap(548, 144)
+    h.tap(190, 204)
     # Erst der blaue Text „Gefiltert · Beleg-Nr. …“ unter dem Suchfeld
     # bestätigt den Wechsel von der alten Liste zum Suchergebnis.
     def filtered(rgb):
         return sum(rgb[3*(1024*y+123):3*(1024*y+285)].count(bytes.fromhex("164eb2"))
-                   for y in range(182, 251)) > 80
+                   for y in range(230, 267)) > 80
     h.wait_screen(proc, filtered, "Belegfilter wurde nicht übernommen")
 
 
@@ -425,7 +425,7 @@ def trading_day(screenshot_dir):
         rapid_order(proc, ["kaesekrainer", "pommes", "cola"])
         h.tap(137, 215, ready=True)  # Käsekrainer +1
         open_payment(proc)
-        h.tap(309, 442)  # 20 € gegeben
+        h.tap(265, 442)  # 20 € gegeben
         h.reserve(proc, home, "cash", SALES[0]["cash"])
         assert reserved_lines(home) == SALES[0]["lines"], reserved_lines(home)
         h.settle(proc)
@@ -451,7 +451,7 @@ def trading_day(screenshot_dir):
         timed("Bestellung 3: externe Karte")
         rapid_order(proc, ["duerum", "ayran"])
         open_payment(proc)
-        h.tap(326, 254)
+        h.tap(217, 249)
         h.reserve(proc, home, "card", SALES[1]["card"])
         h.confirm_card(proc, home, 435)
         h.settle(proc)
@@ -464,9 +464,9 @@ def trading_day(screenshot_dir):
         h.tap(622, h.button_y(proc, 622, 400, 520, RESUME), ready=True)
         h.wait_screen(proc, lines_visible(2), "Wiederaufgenommene Bestellung fehlt")
         open_payment(proc)
-        h.tap(484, 249)  # Bar + Karte
-        h.enter(proc, 320, 314, euro(SALES[2]["card"]))
-        h.tap(160, 497)  # Passend
+        h.tap(345, 249)  # Bar + Karte
+        h.enter(proc, 220, 281, euro(SALES[2]["card"]))
+        h.tap(85, 490)  # Passend
         h.reserve(proc, home, "card", SALES[2]["card"])
         assert reserved_lines(home) == SALES[2]["lines"], reserved_lines(home)
         h.confirm_card(proc, home, 376)
@@ -482,7 +482,7 @@ def trading_day(screenshot_dir):
         h.tap(333, 319, ready=True)  # versehentlichen Kornspitz entfernen
         h.wait_screen(proc, lines_visible(1), "Korrektur nicht sichtbar")
         open_payment(proc)
-        h.tap(160, 442)  # Passend
+        h.tap(85, 442)  # Passend
         h.reserve(proc, home, "cash", SALES[3]["cash"])
         assert reserved_lines(home) == SALES[3]["lines"], reserved_lines(home)
         h.settle(proc)

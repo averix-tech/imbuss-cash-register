@@ -545,3 +545,12 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
+
+## Bildschirmtastatur
+
+Unter **Schicht → Einstellungen** gilt anfangs **Automatisch**. Finger und
+Stift öffnen beim Antippen eines Eingabefelds die Tastatur. **Immer** schließt
+Maus und Tastaturfokus ein, **Aus** deaktiviert die eingeblendete Tastatur.
+Die Auswahl liegt im Kassenbestand (Schema 11) und verändert keinen Gerätetest.
+Der Ziffernblock im Zahlungsdialog bleibt verfügbar. Bei **Bar + Karte** zuerst
+das gewünschte Feld antippen. Die Beschriftung über dem Block zeigt das Ziel.

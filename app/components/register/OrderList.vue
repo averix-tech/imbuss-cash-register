@@ -312,9 +312,9 @@ watch(
   overflow-wrap: anywhere;
 }
 .line-note svg { flex: none; margin-top: 1px; }
-.line-bottom { margin-top: 9px; flex-wrap: wrap; }
-button.edit-button { min-width: 52px; min-height: 52px; font-weight: 700; color: #164eb2; background: #edf4ff; }
-.unit-price { font-size: .95rem; color: var(--muted, #53687f); }
+.line-bottom { margin-top: 9px; flex-wrap: wrap; gap: 4px; }
+button.edit-button { min-width: 52px; min-height: 52px; font-weight: 700; font-size: .9rem; padding: 0 4px; }
+.unit-price { font-size: .86rem; color: var(--muted, #53687f); }
 .qty-controls { gap: 0; }
 .qty-controls strong { min-width: 36px; text-align: center; font-size: 1.1rem; }
 .line-actions {

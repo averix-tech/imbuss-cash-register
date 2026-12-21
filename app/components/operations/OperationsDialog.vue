@@ -7,17 +7,18 @@ import type { RegisterStorage, SaleRecord } from '../register/types'
 import SpecialReceiptDialog from '../receipts/SpecialReceiptDialog.vue'
 import type { FiscalReceipt } from '../fiscal/types'
 import type { OpenDraft } from '../recovery/types'
-import { CreditCard, Printer, ListChecks, HardDriveDownload, ShieldCheck, ArrowLeftRight, Building2, ClipboardList, Store, Wallet, X } from '@lucide/vue'
+import { Keyboard, CreditCard, Printer, ListChecks, HardDriveDownload, ShieldCheck, ArrowLeftRight, Building2, ClipboardList, Store, Wallet, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import DailyReportPanel from './DailyReportPanel.vue'
 import MovementPanel from './MovementPanel.vue'
-import { formatEuro } from '../../domain/register'
+import { createRequestId, formatEuro } from '../../domain/register'
 import { MOVEMENT_LABELS, ref as reference } from './operations'
 import ShiftPanel from './ShiftPanel.vue'
-import type { OperationsStorage, OperationsTab, ReportReceipt } from './types'
+import type { Settings, OperationsStorage, OperationsTab, ReportReceipt } from './types'
 import { errorText, useOperations } from './useOperations'
 
 const props = defineProps<{
+  settings?: Settings
   storage: OperationsStorage
   hasDevices?: boolean
   hasTerminal?: boolean
@@ -30,6 +31,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
+  settings: [settings: Settings]
   changed: []
   restored: []
   setup: []
@@ -62,6 +64,26 @@ if (props.storage.business && props.storage.saveBusiness) {
 
 if (props.storage.fiscal) TABS.push({ id: 'fiscal', label: 'RKSV', icon: ShieldCheck })
 if (props.storage.recovery) TABS.push({ id: 'backup', label: 'Datensicherung', icon: HardDriveDownload })
+if (props.storage.settings) TABS.push({ id: 'settings', label: 'Einstellungen', icon: Keyboard })
+
+const keyboardModes = { auto: 'Automatisch', always: 'Immer', off: 'Aus' }
+async function saveKeyboard(keyboard: Settings['keyboard']) {
+  if (!props.storage.settings || locked.value) return
+  const next = { ...props.settings, keyboard }
+  busy.value = true
+  error.value = notice.value = ''
+  try {
+    await props.storage.settings.save(createRequestId(), next)
+    emit('settings', next)
+    emit('changed')
+    notice.value = 'Bildschirmtastatur gespeichert.'
+  } catch (cause) {
+    error.value = errorText(cause, 'Einstellungen konnten nicht gespeichert werden.')
+  } finally {
+    busy.value = false
+  }
+}
+
 const recoveryBusy = ref(false)
 const fiscalBusy = ref(false)
 const printing = ref(false)
@@ -285,6 +307,14 @@ onUnmounted(() => {
           <button class="secondary-button retry-history" :disabled="busy" @click="ops.init">Abschlüsse erneut laden</button>
         </div>
         <!-- KeepAlive: Eingaben bleiben beim Wechsel der Bereiche erhalten. -->
+        <section v-if="tab === 'settings'" class="card">
+          <h3>Bildschirmtastatur</h3>
+          <p>Automatisch öffnet die Tastatur bei Eingabe mit Finger oder Stift.</p>
+          <div class="keyboard-modes">
+            <button v-for="(label, key) in keyboardModes" :key="key" type="button" class="secondary-button"
+              :aria-pressed="(settings?.keyboard ?? 'auto') === key" :disabled="locked" @click="saveKeyboard(key)">{{ label }}</button>
+          </div>
+        </section>
         <form v-if="tab === 'business'" class="card profile" @submit.prevent="saveProfile">
           <h3>Betriebsdaten für neue Belege</h3>
           <p v-if="profileLocked" class="muted">Der Belegkopf ist seit dem RKSV-Startbeleg festgeschrieben.</p>

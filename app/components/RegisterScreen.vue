@@ -30,7 +30,8 @@ import ReceiptDialog from './receipts/ReceiptDialog.vue'
 import { formatReceiptTime, type HistorySearch, type ReceiptBusiness, type ReceiptMode } from './receipts/receipt'
 import { cardPinMissing } from './fiscal/fiscal'
 import type { FiscalOutage } from './fiscal/types'
-import type { OperationsTab } from './operations/types'
+import TouchInputHost from './touch/TouchInputHost.vue'
+import type { Settings, OperationsTab } from './operations/types'
 import SalesHistory from './register/SalesHistory.vue'
 import type { OpenDraft } from './recovery/types'
 
@@ -202,6 +203,7 @@ async function afterBooking(): Promise<void> {
   await updateFiscal()
 }
 
+const settings = ref<Settings>({ keyboard: 'auto' })
 const opsTab = ref<OperationsTab>()
 const fiscalAlertLocked = computed(() => busy.value || !!modal.value || phase.value === 'saving' || phase.value === 'checking')
 function openFiscal(): void {
@@ -839,6 +841,7 @@ async function recover() {
     const current = props.recoverCheckout ? await props.recoverCheckout() : null
     if (props.storage?.getCatalog) catalog.value = normalizeCatalog(await bounded(props.storage.getCatalog()), true)
     if (props.storage?.operations) shiftOpen.value = !!(await props.storage.operations.getShift())
+    if (props.storage?.operations?.settings) settings.value = await bounded(props.storage.operations.settings.get())
     if (props.storage?.operations?.fiscal) await updateFiscal()
     if (token !== recoverToken) return
     void checkBackup()
@@ -1063,6 +1066,7 @@ function checkout() {
 </script>
 
 <template>
+  <TouchInputHost :mode="settings.keyboard" />
   <div class="register-screen" :inert="!!preview" :aria-busy="busy || phase === 'saving' || phase === 'checking'">
     <div v-if="tapGuard" class="tap-shield" aria-hidden="true" />
     <div v-if="modal === 'setup'" class="setup-layer" @keydown.esc="closeDialog">
@@ -1278,6 +1282,7 @@ function checkout() {
       :api="storage?.terminal" :terminal="terminalState" @approved="approveTerminal"
       @card="confirmCard" @release="release" @settle="settle" />
     <OperationsDialog v-if="modal === 'operations' && storage?.operations" :storage="storage.operations" :get-receipt="storage.getReceipt" :initial-tab="opsTab ?? (fiscalBlocked ? 'fiscal' : undefined)"
+      :settings="settings" @settings="settings = $event"
       :has-terminal="!!storage.terminal" @terminal="openTool('terminal')"
       :has-devices="!!storage.devices" @setup="openTool('setup')" @devices="openTool('devices')" @completed="setup.mark($event)"
       :draft-open="!!draft.lines.length || !!parked" :open-draft="openDraft" @restored="emit('restored')"

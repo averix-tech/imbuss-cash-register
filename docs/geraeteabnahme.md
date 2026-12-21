@@ -232,3 +232,13 @@ Bei 940 × 640 und 1024 × 768 Datum und Uhrzeit mit der Wiener Ortszeit
 vergleichen. Extras öffnen, 100 € und 200 € antippen und die Rückgeldanzeige
 prüfen. Im Verlauf nach Betrag und Uhrzeit suchen. Anfangsbestand mit
 Schichtbeginn in beiden Bewegungslisten vergleichen.
+
+### Bildschirmtastatur am Stand
+
+Bei beiden Auflösungen mit Finger und Stift Notiz, Rabatt, Artikelpreis,
+Parkname, Schicht, Einlage, Suche und geteilte Zahlung ohne externe Tastatur
+eingeben. Das aktive Feld muss sichtbar bleiben. Umlaute, Komma, Korrektur,
+Fokuswechsel und **Fertig** prüfen. Passwort und PIN nur mit Testdaten ohne
+Bestätigung erproben. Automatisch, Immer und Aus testen. Nach dem Neustart
+Auswahl und unveränderten Gerätetest kontrollieren. Modell, Auflösung,
+Eingabeart, Ergebnis und Abweichungen protokollieren.

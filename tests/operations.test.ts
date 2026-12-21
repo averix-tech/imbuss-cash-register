@@ -599,3 +599,14 @@ it('zeigt den Anfangsbestand ohne zusätzliche Einlage in beiden Bewegungslisten
   const dialog = await mountDialog(storage, 'report')
   expect(normalize(dialog.get('.movements-table tbody').text())).toContain('Anfangsbestand€ 123,45')
 })
+
+it('speichert den Tastaturmodus über den optionalen Einstellungsadapter', async () => {
+  const { storage } = createMemoryStorage()
+  const settings = { get: vi.fn(), save: vi.fn() }
+  const dialog = await mountDialog({ ...storage, ...{ settings } })
+  await dialog.get('.ops-tab--settings').trigger('click')
+  await dialog.findAll('.keyboard-modes button')[1]!.trigger('click')
+  await flushPromises()
+  expect(settings.save).toHaveBeenCalledWith(expect.any(String), { keyboard: 'always' })
+  expect(dialog.emitted('settings')).toEqual([[{ keyboard: 'always' }]])
+})

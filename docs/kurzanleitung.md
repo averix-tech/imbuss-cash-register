@@ -100,3 +100,8 @@ Im Verlauf nach dem genauen Verkaufsbetrag in Euro und nach Uhrzeit suchen.
 Die Uhrzeit gilt für Verkauf oder Storno am gewählten Wiener Tag (Vorgabe
 heute), einschließlich der Endminute. Bei der Umstellung auf Winterzeit
 werden beide Vorkommen derselben Uhrzeit durchsucht.
+
+**Bildschirmtastatur** unter **Schicht → Einstellungen** auf Automatisch
+(Finger oder Stift), Immer oder Aus stellen. **Fertig** blendet sie aus.
+Beim Kassieren bleibt der Ziffernblock sichtbar. Bei **Bar + Karte** das
+gewünschte Feld antippen und die Beschriftung über dem Ziffernblock prüfen.
