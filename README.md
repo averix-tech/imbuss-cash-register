@@ -564,3 +564,10 @@ lässt sich die Auswahl absichern. Nach dem Start oben einen Namen wählen.
 Die Kasse speichert die Bedienung bei Verkauf, Storno, Kassenbewegung und
 Schichtbeginn bzw. -ende. Eine reservierte Zahlung behält ihre Zuordnung.
 **Schicht übergeben** übernimmt den gezählten Endbestand als Vorschlag.
+
+## Arbeitszeit
+
+Den eigenen Namen oben antippen und **Kommen**, **Pause**, **Pause Ende**
+oder **Gehen** wählen. Zeiterfassung und Kassenschicht sind unabhängig.
+Unter **Schicht → Mitarbeiter** lassen sich Zeiten für einen Zeitraum als
+CSV exportieren. Die Leitung kann Einträge mit Begründung korrigieren.

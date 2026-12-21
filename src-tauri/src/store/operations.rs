@@ -934,6 +934,7 @@ pub(super) fn ensure_request_unused(conn: &Connection, request_id: &str) -> Resu
             "SELECT EXISTS(SELECT 1 FROM sales WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM fiscal_receipts WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM shifts WHERE open_request_id = ?1 OR close_request_id = ?1) \
+             OR EXISTS(SELECT 1 FROM time_entries WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM employee_requests WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM settings_requests WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM cash_movements WHERE request_id = ?1)",
@@ -1245,7 +1246,7 @@ fn vienna_date(instant: &str) -> Result<String, String> {
 
 /// Normalisiert einen UTC-Zeitpunkt `YYYY-MM-DDTHH:MM:SS[.fff]Z` auf das
 /// gespeicherte Format mit Millisekunden.
-fn normalize_instant(value: &str) -> Result<String, String> {
+pub(super) fn normalize_instant(value: &str) -> Result<String, String> {
     static INSTANT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z$")
             .unwrap()

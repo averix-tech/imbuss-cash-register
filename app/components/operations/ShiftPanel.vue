@@ -84,6 +84,12 @@ async function close(): Promise<void> {
 <template>
   <div class="panel">
     <OperatorSwitch v-if="staff?.required.value" :disabled="busy" />
+    <p v-if="staff?.operator.value && staff.clock.value && !shift && !staff.clock.value.present" class="muted">
+      Noch nicht eingestempelt. Unter dem Bedienernamen „Kommen“ wählen.
+    </p>
+    <p v-if="staff?.operator.value && staff.clock.value?.present && (closing || lastClosed)" class="muted">
+      Noch eingestempelt. Bei Dienstende unter dem Bedienernamen „Gehen“ wählen.
+    </p>
     <p v-if="!shiftLoaded" class="muted">Schicht wird geladen …</p>
 
     <!-- Keine offene Schicht: Eröffnung -->

@@ -249,3 +249,9 @@ Mit Testpersonal die Anmeldung mit und ohne PIN, die Sperre nach fünf
 Fehlversuchen und eine Übergabe prüfen. Eine reservierte Zahlung nach
 Neustart fortsetzen. Ursprünglichen Namen im Verlauf und auf 72 mm
 Druckbreite prüfen. Beide Namen im Schichtverlauf vergleichen.
+
+### Arbeitszeit
+
+Am Touchscreen Anmeldung, Kommen, Pause, Pause Ende und Gehen mit Testpersonen
+prüfen. Nach Neustart Status, Zeitstempel und CSV vergleichen. Prüfen, dass
+die Leitung eine Uhrzeit nur mit Begründung korrigieren kann.

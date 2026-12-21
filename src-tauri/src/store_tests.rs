@@ -3250,3 +3250,40 @@ fn schema_ten_employees_migration_preserves_generation() {
     assert_eq!(generation(&db), before);
     assert_eq!(count(&db, "PRAGMA user_version"), SCHEMA_VERSION);
 }
+
+#[test]
+fn schema_ten_time_entries_append_only_and_sequence() {
+    let db = TempDb::new("zeiten");
+    drop(Store::open(&db.path).unwrap());
+    exec(&db,"DROP TABLE time_entries; DROP TABLE settings; DROP TABLE settings_requests; PRAGMA user_version=10;");
+    let store = Store::open(&db.path).unwrap();
+    store.save_employee(&serde_json::from_value(serde_json::json!({"requestId":"admin","id":"a","active":true,"role":"leitung","name":"Anna"})).unwrap()).unwrap();
+    let record = |id: &str, kind: &str| {
+        store.record_time(
+            &serde_json::from_value(
+                serde_json::json!({"requestId":id,"recordedById":"a","employeeId":"a","kind":kind}),
+            )
+            .unwrap(),
+        )
+    };
+    assert!(record("p", "break_start").is_err());
+    record("a1", "in").unwrap();
+    record("a1", "in").unwrap();
+    assert!(record("double", "in").is_err());
+    record("p", "break_start").unwrap();
+    assert!(record("a2", "out").is_err());
+    record("pe", "break_end").unwrap();
+    record("a2", "out").unwrap();
+    let correction = |note: &str| {
+        store.record_time(&serde_json::from_value(serde_json::json!({"requestId":"fix","employeeId":"a","recordedById":"a","kind":"in","replacesId":1,"at":"2025-03-29T22:00:00.000Z","note":note})).unwrap())
+    };
+    assert!(correction("").is_err());
+    correction("Nachtrag").unwrap();
+    assert_eq!(store.time_entries("a").unwrap().len(), 4);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM time_entries"), 5);
+    let conn = Connection::open(&db.path).unwrap();
+    assert!(conn
+        .execute("UPDATE time_entries SET note='x'", [])
+        .is_err());
+    assert!(conn.execute("DELETE FROM time_entries", []).is_err());
+}

@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import TimePanel from '../staff/TimePanel.vue'
 import StaffPanel from '../staff/StaffPanel.vue'
 import { useStaff } from '../staff/staff'
 import RecoveryPanel from '../recovery/RecoveryPanel.vue'
@@ -314,6 +315,8 @@ onUnmounted(() => {
         </div>
         <!-- KeepAlive: Eingaben bleiben beim Wechsel der Bereiche erhalten. -->
         <StaffPanel v-if="tab === 'staff'" @busy="busy = $event" @changed="emit('changed')" />
+        <TimePanel v-if="tab === 'staff' && staff?.api?.time && staff.operator.value" :storage="storage"
+          @busy="busy = $event" @changed="emit('changed')" />
         <p v-if="!manager && (tab === 'settings' || tab === 'business')">Bitte zuerst eine Leitung anmelden.</p>
         <section v-if="tab === 'settings' && manager" class="card">
           <h3>Bildschirmtastatur</h3>

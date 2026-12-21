@@ -641,6 +641,36 @@ impl Register {
         })
     }
 
+    pub fn time_entries(
+        &self,
+        dir: &Path,
+        id: &str,
+    ) -> Result<Vec<crate::store::time::Entry>, String> {
+        self.with_session(dir, Access::Read, |s| {
+            let auth = self.2.lock().map_err(|_| UNAVAILABLE)?;
+            let current = auth.current.as_deref().ok_or("Bitte zuerst anmelden.")?;
+            auth.authorize(&s.store, Some(current), current != id)?;
+            s.store.time_entries(id)
+        })
+    }
+
+    pub fn record_time(
+        &self,
+        dir: &Path,
+        request: crate::store::time::Request,
+    ) -> Result<(), String> {
+        self.with_session(dir, Access::Settled, |s| {
+            self.2.lock().map_err(|_| UNAVAILABLE)?.authorize(
+                &s.store,
+                Some(&request.recorded_by_id),
+                request.replaces_id.is_some(),
+            )?;
+            if s.store.time_saved(&request)? {
+                return Ok(());
+            }
+            s.ledger_change(|store| store.record_time(&request))
+        })
+    }
     pub fn list_employees(&self, dir: &Path) -> Result<Vec<crate::store::staff::Employee>, String> {
         self.with_session(dir, Access::Read, |s| s.store.employees())
     }

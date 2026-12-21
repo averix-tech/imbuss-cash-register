@@ -1,5 +1,7 @@
 <script setup lang="ts">
 import { ref, nextTick } from 'vue'
+import { createRequestId } from '../../domain/register'
+import { labels, type Kind } from './time'
 import { useStaff, type Employee } from './staff'
 import NumPad from '../touch/NumPad.vue'
 import { writeKey } from '../touch/input'
@@ -14,6 +16,20 @@ const pin = ref('')
 const error = ref('')
 const busy = ref(false)
 
+async function record(kind: Kind) {
+  const id = staff?.operator.value?.id
+  if (!id || !staff?.api?.time || busy.value) return
+  busy.value = true
+  error.value = ''
+  try {
+    await staff.api.time.record({ employeeId: id, recordedById: id, requestId: createRequestId(), kind })
+  } catch (problem) {
+    error.value = typeof problem === 'string' ? problem : 'Zeitbuchung prüfen.'
+  } finally {
+    await staff.refresh()
+    busy.value = false
+  }
+}
 function reset() {
   error.value = pin.value = ''
   selected.value = undefined
@@ -47,6 +63,11 @@ async function login() {
     @click="reset(); dialog?.showModal()">{{ handover ? 'Schicht übergeben' : staff.operator.value?.name ?? 'Bediener wählen' }}</button>
   <dialog v-if="staff" ref="dialog" aria-label="Bediener wählen" @close="reset" @cancel="busy && $event.preventDefault()" @keydown.stop>
     <h2>Bediener wählen</h2>
+    <section v-if="staff.operator.value && staff.api?.time && !selected && !handover">
+      <p>{{ staff.operator.value.name }} · {{ staff.clock.value?.text ?? 'Zeitstatus unklar' }}</p>
+      <button v-for="kind in staff.clock.value?.actions" :key="kind" :disabled="busy" @click="record(kind)">{{ labels[kind] }}</button>
+      <button v-if="!staff.clock.value" :disabled="busy" @click="staff.refresh()">Status prüfen</button>
+    </section>
     <div class="tiles">
       <template v-for="person in staff.people.value" :key="person.id">
         <button v-if="person.active" type="button" :disabled="busy" @click="select(person)">{{ person.name }}</button>
@@ -66,9 +87,11 @@ async function login() {
 
 <style scoped>
 .operator, button, input { min-height: 52px; border-radius: 10px; padding: 0 12px; font: 650 1rem system-ui; border: 1px solid #47617e; }
-button { color: white; background: #203d5c; overflow-wrap: anywhere; }
-.operator { max-width: 154px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+dialog .tiles button, dialog > button, dialog form > button, dialog section button, button.operator { color: white; background: #203d5c; overflow-wrap: anywhere; }
+.operator { max-width: 180px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
 dialog { width: min(460px, 85vw); color: #122840; border-radius: 16px; border: none; }
+dialog section { margin-block: 12px; }
+dialog section button { margin: 6px 6px 0 0; }
 dialog::backdrop { background: #12284099; }
 .tiles { display: grid; grid-template-columns: 1fr 1fr; max-height: 18vh; overflow: auto; gap: 8px; margin: 12px 0; }
 form { display: grid; gap: 8px; margin-bottom: 8px; }

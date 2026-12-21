@@ -180,6 +180,22 @@ fn list_shifts(
 }
 
 #[tauri::command(async)]
+fn time_entries(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    employee_id: String,
+) -> Result<Vec<store::time::Entry>, String> {
+    register.time_entries(&data_dir(&app)?, &employee_id)
+}
+#[tauri::command(async)]
+fn record_time(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    request: store::time::Request,
+) -> Result<(), String> {
+    register.record_time(&data_dir(&app)?, request)
+}
+#[tauri::command(async)]
 fn list_employees(
     app: tauri::AppHandle,
     register: State<'_, Register>,
@@ -550,6 +566,8 @@ fn main() {
             reverse_sale,
             get_shift,
             list_shifts,
+            time_entries,
+            record_time,
             list_employees,
             save_employee,
             verify_employee_pin,

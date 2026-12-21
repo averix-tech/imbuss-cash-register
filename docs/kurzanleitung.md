@@ -111,3 +111,7 @@ eingeben. Nach einem Neustart wiederholen. Die Leitung legt das Team unter
 **Schicht → Mitarbeiter** an. Beim Wechsel die Schicht abschließen,
 **Schicht übergeben** antippen, nächste Person wählen, Wechselgeld prüfen
 und neue Schicht eröffnen. Der Bedienername steht auf dem Kundenbeleg.
+
+**Arbeitszeit** – Eigenen Namen antippen, **Kommen**, bei Bedarf **Pause**
+und **Pause Ende**, zuletzt **Gehen** wählen. Die Schicht separat schließen.
+Zeiten und CSV unter **Schicht → Mitarbeiter** prüfen. Fehler der Leitung melden.

@@ -45,6 +45,10 @@ function book(command: string, request: object) {
 
 export const operations: OperationsStorage = {
   staff: {
+    time: {
+      entries: employeeId => invoke('time_entries', { employeeId }),
+      record: request => invoke('record_time', { request }),
+    },
     list: () => invoke('list_employees'),
     save: request => invoke('save_employee', { request }),
     verify: (id, pin) => invoke('verify_employee_pin', { id, pin }),

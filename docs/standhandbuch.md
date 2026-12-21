@@ -600,3 +600,21 @@ Ziel über dem Ziffernblock und beide Beträge vor der Freigabe prüfen.
 Verlauf und Kundenbeleg zeigen den bei Buchung gespeicherten Namen. Frühere
 Abschlüsse nennen die Personen bei Eröffnung und Abschluss. Alte Buchungen
 ohne Mitarbeiterzuordnung bleiben unverändert.
+
+## Arbeitszeit und Pausen
+
+Nach der Anmeldung nochmals auf den Namen tippen. Mit **Kommen** beginnt die
+Arbeitszeit. **Pause** und **Pause Ende** markieren die Unterbrechung. Am
+Dienstende **Gehen** antippen. Beim Schichtwechsel erscheinen Erinnerungen.
+Die Schicht lässt sich auch ohne Zeitbuchung eröffnen und schließen.
+
+Unter **Schicht → Mitarbeiter** stehen die eigenen Zeiten. Die Leitung kann
+andere Personen auswählen. Von und Bis gelten jeweils für den ganzen Wiener
+Kalendertag. Die Anzeige in Stunden und Minuten berücksichtigt laufende
+Dienste bis zum aktuellen Zeitpunkt und grenzt über Mitternacht laufende
+Dienste am Periodenrand ab. **CSV exportieren** speichert Zeiten und Summen.
+
+Für eine falsche Uhrzeit als Leitung **Korrigieren** antippen. Datum und
+Wiener Uhrzeit wählen. Bei der doppelten Herbststunde Sommer- oder Winterzeit
+auswählen. Die ausgelassene Frühlingsstunde ist ungültig. Grund angeben und
+speichern. Das Original bleibt erhalten. Die Auswertung zählt die Korrektur.
