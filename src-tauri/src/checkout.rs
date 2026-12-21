@@ -780,10 +780,26 @@ impl Register {
     }
 
     /// Katalogänderungen sind nur ohne offene oder ungeklärte Zahlung erlaubt.
+    #[cfg(test)]
     pub fn save_catalog(&self, dir: &Path, catalog: Catalog) -> Result<Catalog, String> {
+        self.save_catalog_once(dir, &uuid::Uuid::new_v4().to_string(), catalog)
+    }
+    pub fn save_catalog_once(
+        &self,
+        dir: &Path,
+        id: &str,
+        catalog: Catalog,
+    ) -> Result<Catalog, String> {
         self.with_session(dir, Access::Settled, |session| {
             self.manager(session)?;
-            session.ledger_change(|store| store.save_catalog(catalog).map_err(financial_error))
+            if let Some(saved) = session.store.replayed_catalog(id, &catalog)? {
+                return Ok(saved);
+            }
+            session.ledger_change(|store| {
+                store
+                    .save_catalog_once(id, catalog)
+                    .map_err(financial_error)
+            })
         })
     }
 

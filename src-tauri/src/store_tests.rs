@@ -3394,3 +3394,22 @@ fn schema_ten_offers_preserve_parked_prices_and_reject_partial_bundles() {
     assert_eq!(report.bundles[0].gross_cents, 400);
     assert_eq!(report.open_prices[0].gross_cents, 313);
 }
+
+#[test]
+fn catalog_replay_keeps_newer_revision() {
+    let db = TempDb::new("catalog-replay");
+    let store = Store::open(&db.path).unwrap();
+    let request = store.get_catalog().unwrap();
+    let first = store
+        .save_catalog_once("catalog-1", request.clone())
+        .unwrap();
+    let next = store.save_catalog_once("catalog-2", first.clone()).unwrap();
+    let before = generation(&db);
+    assert_eq!(
+        store.save_catalog_once("catalog-1", request).unwrap(),
+        first
+    );
+    assert!(store.save_catalog_once("catalog-1", next.clone()).is_err());
+    assert_eq!(store.get_catalog().unwrap(), next);
+    assert_eq!(generation(&db), before);
+}

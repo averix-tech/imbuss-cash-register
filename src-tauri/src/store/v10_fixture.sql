@@ -1,4 +1,5 @@
 -- Nur für Tests: leere Zusatzdaten entfernen und das veröffentlichte Schema nachbilden.
+DROP TABLE catalog_requests;
 DROP TABLE catalog_bundle_items;
 DROP TABLE catalog_bundles;
 ALTER TABLE catalog_products DROP COLUMN open_price;

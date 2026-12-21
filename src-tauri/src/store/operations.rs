@@ -970,6 +970,7 @@ pub(super) fn ensure_request_unused(conn: &Connection, request_id: &str) -> Resu
              OR EXISTS(SELECT 1 FROM shifts WHERE open_request_id = ?1 OR close_request_id = ?1) \
              OR EXISTS(SELECT 1 FROM drawer_openings WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM time_entries WHERE request_id = ?1) \
+             OR EXISTS(SELECT 1 FROM catalog_requests WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM employee_requests WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM settings_requests WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM cash_movements WHERE request_id = ?1)",

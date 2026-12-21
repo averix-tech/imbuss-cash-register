@@ -66,8 +66,9 @@ fn save_catalog(
     app: tauri::AppHandle,
     register: State<'_, Register>,
     catalog: Catalog,
+    request_id: String,
 ) -> Result<Catalog, String> {
-    register.save_catalog(&data_dir(&app)?, catalog)
+    register.save_catalog_once(&data_dir(&app)?, &request_id, catalog)
 }
 
 #[tauri::command(async)]

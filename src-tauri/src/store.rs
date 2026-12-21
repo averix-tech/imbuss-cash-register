@@ -583,18 +583,71 @@ impl Store {
 
     /// Speichert den vollständigen Katalog atomar mit Revisionsprüfung.
     /// Verkäufe, Zahlungen und Parkbestellungen bleiben unverändert.
+    #[cfg(test)]
     pub fn save_catalog(&self, catalog: catalog::Catalog) -> Result<catalog::Catalog, String> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| "Datenbanksperre ist beschädigt".to_string())?;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| format!("Transaktion konnte nicht gestartet werden: {e}"))?;
-        // Eine inzwischen neuere Schemaversion darf nicht ersetzt werden.
-        if ensure_known_schema(&tx)? != SCHEMA_VERSION {
-            return Err(NEWER_SCHEMA.into());
+        self.save_catalog_once(&uuid::Uuid::new_v4().to_string(), catalog)
+    }
+
+    fn catalog_replay(
+        db: &Connection,
+        id: &str,
+        payload: &str,
+    ) -> Result<Option<catalog::Catalog>, String> {
+        validate_request_id(id)?;
+        let stored: Option<(String, String)> = db
+            .query_row(
+                "SELECT payload,result FROM catalog_requests WHERE request_id=?",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Sortimentsanfrage konnte nicht geprüft werden: {e}"))?;
+        match stored {
+            None => Ok(None),
+            Some((original, result)) if original == payload => serde_json::from_str(&result)
+                .map(Some)
+                .map_err(|_| "Gespeicherte Sortimentsbestätigung ist ungültig.".into()),
+            Some(_) => Err("Buchungs-ID bereits vergeben.".into()),
         }
+    }
+
+    pub fn replayed_catalog(
+        &self,
+        id: &str,
+        catalog: &catalog::Catalog,
+    ) -> Result<Option<catalog::Catalog>, String> {
+        let db = self.lock()?;
+        Self::catalog_replay(
+            &db,
+            id,
+            &serde_json::to_string(catalog).map_err(|e| e.to_string())?,
+        )
+    }
+
+    pub fn save_catalog_once(
+        &self,
+        id: &str,
+        catalog: catalog::Catalog,
+    ) -> Result<catalog::Catalog, String> {
+        let payload = serde_json::to_string(&catalog).map_err(|e| e.to_string())?;
+        self.write_once(
+            |tx| Self::catalog_replay(tx, id, &payload),
+            |tx| {
+                operations::ensure_request_unused(tx, id)?;
+                Self::check_catalog_columns(tx)?;
+                let saved = catalog::replace(tx, catalog)?;
+                let result = serde_json::to_string(&saved).map_err(|e| e.to_string())?;
+                tx.execute(
+                    "INSERT INTO catalog_requests(request_id,payload,result) VALUES (?,?,?)",
+                    params![id, payload, result],
+                )
+                .map_err(|e| format!("Sortiment konnte nicht bestätigt werden: {e}"))?;
+                Ok(saved)
+            },
+        )
+    }
+
+    fn check_catalog_columns(tx: &Connection) -> Result<(), String> {
         // Der Katalog wird komplett ersetzt. Auch bei einer gleich nummerierten
         // Schema-Erweiterung dürfen keine unbekannten Spalten verloren gehen.
         for (table, count) in [
@@ -613,11 +666,7 @@ impl Store {
                 return Err(NEWER_SCHEMA.into());
             }
         }
-        let saved = catalog::replace(&tx, catalog)?;
-        bump_generation(&tx)?;
-        tx.commit()
-            .map_err(|e| format!("Transaktion konnte nicht abgeschlossen werden: {e}"))?;
-        Ok(saved)
+        Ok(())
     }
 
     fn check_parked_available(conn: &Connection, validated: &ValidatedSale) -> Result<(), String> {

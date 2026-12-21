@@ -20,3 +20,11 @@ ALTER TABLE sale_lines ADD COLUMN open_price INTEGER NOT NULL DEFAULT 0;
 ALTER TABLE parked_order_lines ADD COLUMN bundle_id TEXT;
 ALTER TABLE parked_order_lines ADD COLUMN bundle_instance TEXT;
 ALTER TABLE parked_order_lines ADD COLUMN bundle_name TEXT;
+
+CREATE TABLE IF NOT EXISTS catalog_requests (
+    request_id TEXT PRIMARY KEY, payload TEXT NOT NULL, result TEXT NOT NULL
+);
+CREATE TRIGGER IF NOT EXISTS catalog_requests_no_update BEFORE UPDATE ON catalog_requests
+BEGIN SELECT RAISE(ABORT, 'Sortimentsanfragen sind unveränderlich.'); END;
+CREATE TRIGGER IF NOT EXISTS catalog_requests_no_delete BEFORE DELETE ON catalog_requests
+BEGIN SELECT RAISE(ABORT, 'Sortimentsanfragen sind unveränderlich.'); END;
