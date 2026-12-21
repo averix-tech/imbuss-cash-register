@@ -23,7 +23,7 @@ const MIGRATION_0006: &str = include_str!("../migrations/0006_integrity.sql");
 const MIGRATION_0007: &str = include_str!("../migrations/0007_operations.sql");
 const MIGRATION_0010: &str = include_str!("../migrations/0010_button_art.sql");
 /// Aktuelle Schemaversion (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 17;
+pub const SCHEMA_VERSION: i64 = 18;
 
 mod fiscal;
 pub(crate) use fiscal::CardPinStatus;
@@ -61,6 +61,7 @@ pub(crate) fn ensure_known_schema(conn: &Connection) -> Result<i64, String> {
                 || !table_has_column(conn, "fiscal_receipts", "receipt")?
                 || !table_has_column(conn, "fiscal_events", "event")?
                 || !table_has_column(conn, "payments", "tip_cents")?))
+        || (version >= 18 && !table_has_column(conn, "payments", "currency")?)
         || (version >= 17 && !table_has_column(conn, "sale_lines", "bundle_instance")?)
         || (version >= 16 && !table_has_column(conn, "shift_cash_counts", "quantity")?)
         || (version >= 15 && !table_has_column(conn, "sale_lines", "category_label")?)
@@ -206,6 +207,8 @@ pub struct ParkedOrder {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Payment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreign: Option<operations::ForeignCash>,
     pub method: PaymentMethod,
     pub amount_cents: i64,
     pub tendered_cents: i64,
@@ -294,6 +297,8 @@ pub struct SaleLineRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PaymentRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreign: Option<operations::ForeignCash>,
     pub method: PaymentMethod,
     pub amount_cents: i64,
     pub tendered_cents: i64,
@@ -504,7 +509,8 @@ impl Store {
                 .iter()
                 .zip(&validated.payments)
                 .all(|(stored, current)| {
-                    stored.method == current.method
+                    stored.foreign == current.foreign
+                        && stored.method == current.method
                         && stored.amount_cents == current.amount_cents
                         && stored.tendered_cents == current.tendered_cents
                         && stored.tip_cents == current.tip_cents
@@ -536,6 +542,7 @@ impl Store {
     /// ursprünglichen Konditionen. Bereits gebuchte Verkäufe werden vorher
     /// über [`Store::lookup`] unabhängig vom Katalog erkannt.
     fn check_catalog(conn: &Connection, validated: &ValidatedSale) -> Result<(), String> {
+        operations::check_currency_settings(conn, &validated.payments)?;
         let snapshot = match &validated.parked_order_id {
             Some(id) => load_parked_lines(conn, id)?,
             None => Vec::new(),
@@ -731,8 +738,8 @@ impl Store {
             let mut stmt = tx
                 .prepare(
                     "INSERT INTO payments \
-                     (sale_id, payment_index, method, amount_cents, tendered_cents, confirmed, change_cents, tip_cents) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                     (sale_id, payment_index, method, amount_cents, tendered_cents, confirmed, change_cents, tip_cents,currency,foreign_units,rate_10000) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,?9,?10,?11)",
                 )
                 .map_err(|e| format!("Zahlungen konnten nicht vorbereitet werden: {e}"))?;
 
@@ -752,6 +759,9 @@ impl Store {
                     if payment.confirmed { 1 } else { 0 },
                     change_cents,
                     payment.tip_cents,
+                    payment.foreign.as_ref().map(|f| &f.currency),
+                    payment.foreign.as_ref().map(|f| f.units),
+                    payment.foreign.as_ref().map(|f| f.rate),
                 ])
                 .map_err(|e| format!("Zahlung konnte nicht gespeichert werden: {e}"))?;
             }
@@ -1368,6 +1378,7 @@ struct StoredSaleLine {
 }
 
 struct StoredPayment {
+    foreign: Option<operations::ForeignCash>,
     method: PaymentMethod,
     amount_cents: i64,
     tendered_cents: i64,
@@ -1454,7 +1465,7 @@ fn load_sale_payments(conn: &Connection, sale_id: i64) -> Result<Vec<StoredPayme
     let mut stmt = conn
         .prepare(
             "SELECT method, amount_cents, tendered_cents, confirmed, change_cents, \
-             refund_status, refund_confirmed_at, tip_cents \
+             refund_status, refund_confirmed_at, tip_cents,currency,foreign_units,rate_10000 \
              FROM payments WHERE sale_id = ?1 ORDER BY payment_index ASC",
         )
         .map_err(|e| format!("Zahlungen konnten nicht gelesen werden: {e}"))?;
@@ -1469,6 +1480,9 @@ fn load_sale_payments(conn: &Connection, sale_id: i64) -> Result<Vec<StoredPayme
                 row.get::<_, String>(5)?,
                 row.get::<_, Option<String>>(6)?,
                 row.get::<_, i64>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<i64>>(9)?,
+                row.get::<_, Option<i64>>(10)?,
             ))
         })
         .map_err(|e| format!("Zahlungen konnten nicht gelesen werden: {e}"))?
@@ -1484,9 +1498,22 @@ fn load_sale_payments(conn: &Connection, sale_id: i64) -> Result<Vec<StoredPayme
         refund_status,
         refund_confirmed_at,
         tip_cents,
+        currency,
+        units,
+        rate,
     ) in rows
     {
+        let foreign = match (currency, units, rate) {
+            (None, None, None) => None,
+            (Some(currency), Some(units), Some(rate)) => Some(operations::ForeignCash {
+                currency,
+                units,
+                rate,
+            }),
+            _ => return Err("Unvollständige Fremdwährungsdaten.".into()),
+        };
         payments.push(StoredPayment {
+            foreign,
             method: PaymentMethod::from_db(&method)?,
             amount_cents,
             tendered_cents,
@@ -1608,6 +1635,11 @@ fn verify_original_sale(conn: &Connection, header: &SaleHeader) -> Result<Verifi
     let mut sum: i64 = 0;
     let mut change_sum: i64 = 0;
     for payment in &payments {
+        operations::check_foreign(
+            payment.foreign.as_ref(),
+            payment.method,
+            payment.tendered_cents,
+        )?;
         if payment.amount_cents <= 0
             || payment.amount_cents > MAX_TOTAL_CENTS
             || !payment.confirmed
@@ -1769,7 +1801,8 @@ fn verify_reversal_sale(conn: &Connection, header: &SaleHeader) -> Result<Verifi
         );
     }
     for (reversal, source) in payments.iter().zip(&original.payments) {
-        if reversal.method != source.method
+        if reversal.foreign.is_some()
+            || reversal.method != source.method
             || reversal.amount_cents != neg(source.amount_cents)?
             || reversal.tendered_cents != neg(source.tendered_cents)?
             || reversal.tip_cents != neg(source.tip_cents)?
@@ -1862,6 +1895,7 @@ fn build_sale_record(
         .payments
         .into_iter()
         .map(|payment| PaymentRecord {
+            foreign: payment.foreign,
             method: payment.method,
             amount_cents: payment.amount_cents,
             tendered_cents: payment.tendered_cents,
@@ -2165,6 +2199,7 @@ fn parse_stored_request(
     request.discount_cents = 0;
     request.parked_order_id = None;
     request.payments = vec![Payment {
+        foreign: None,
         method: PaymentMethod::Cash,
         amount_cents: total_cents,
         tendered_cents: total_cents,
@@ -2252,6 +2287,10 @@ pub(crate) fn migrate_database(conn: &mut Connection) -> Result<(), String> {
         if version < 16 {
             tx.execute_batch(include_str!("../migrations/0016_counts.sql"))
                 .map_err(|e| format!("Münzlisten konnten nicht angelegt werden: {e}"))?;
+        }
+        if version < 18 && !table_has_column(&tx, "payments", "currency")? {
+            tx.execute_batch(include_str!("../migrations/0018_currency.sql"))
+                .map_err(|e| format!("Fremdwährungen konnten nicht angelegt werden: {e}"))?;
         }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
             .map_err(|e| format!("Schemaversion konnte nicht gespeichert werden: {e}"))?;
@@ -2757,6 +2796,11 @@ fn validate_payments(
     let mut change: i64 = 0;
     let mut normalized = Vec::with_capacity(payments.len());
     for payment in payments {
+        operations::check_foreign(
+            payment.foreign.as_ref(),
+            payment.method,
+            payment.tendered_cents,
+        )?;
         if payment.amount_cents <= 0 || payment.amount_cents > MAX_TOTAL_CENTS {
             return Err("Zahlungsanteil muss ein positiver Cent-Betrag sein.".into());
         }

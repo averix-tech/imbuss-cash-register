@@ -23,6 +23,7 @@ fn setup(provider: &str, split: bool) -> (Directory, Register, SaleRequest) {
         request.payments[0].amount_cents = 150;
         request.payments[0].tendered_cents = 150;
         request.payments.push(Payment {
+            foreign: None,
             method: PaymentMethod::Cash,
             amount_cents: cash,
             tendered_cents: cash,

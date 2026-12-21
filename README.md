@@ -632,3 +632,20 @@ Für **Diverses** einen Artikel je Steuersatz ohne Extras anlegen und
 **Freier Preis und Text beim Verkauf** aktivieren. An der Kasse den
 passenden Steuersatz wählen, Text und Preis eingeben und übernehmen.
 Im Bericht unter **Freie Artikel** prüfen.
+
+## Fremdwährung
+
+Als Leitung unter **Schicht → Einstellungen** Code, Name und Eurokurs je
+Einheit mit vier Nachkommastellen eintragen und die Währung aktivieren.
+Die Umrechnung erfolgt offline mit dem eingetragenen Kurs. Nur Währungen
+mit zwei Nachkommastellen verwenden. Bei **Bar** und **Bar + Karte** die
+Währung auswählen und den erhaltenen Betrag eingeben. Die Kasse rundet
+den Gegenwert auf ganze Eurocent ab. Rückgeld und Storno immer in Euro
+auszahlen. Beleg, Umsatz und Steuer bleiben in Euro.
+
+Beim Kassensturz Euro und jede Fremdwährung getrennt zählen. Der vollständige
+Gegenwert der angenommenen Fremdwährung ist im Euro-Soll abgezogen.
+Auch nach einem Storno bleibt die Fremdwährung bis zum Abschluss in der
+Lade. Beim Abschluss alle Fremdwährungen entnehmen und nur Euro übergeben.
+Die Berichte und CSV zeigen je Währung die Beträge und den gebuchten
+Euro-Gegenwert.

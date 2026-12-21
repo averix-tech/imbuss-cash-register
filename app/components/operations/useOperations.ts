@@ -234,13 +234,15 @@ export function useOperations(
     }
   }
 
-  async function closeShift(countedCents: number, counts?: CashCounts): Promise<boolean> {
+  async function closeShift(countedCents: number, counts?: CashCounts, foreignCounts?: Record<string, number>): Promise<boolean> {
     const current = shift.value
     if (!current || current.status !== 'open') return false
     const result = await book(
       'close',
-      JSON.stringify([current.shiftId, countedCents, counts, employee()]),
-      id => storage.closeShift(id, current.shiftId, countedCents, ...actorArgs(employee(), counts)),
+      JSON.stringify([current.shiftId, countedCents, counts, foreignCounts, employee()]),
+      id => foreignCounts
+        ? storage.closeShift(id, current.shiftId, countedCents, employee(), counts, foreignCounts)
+        : storage.closeShift(id, current.shiftId, countedCents, ...actorArgs(employee(), counts)),
       async (id) => {
         const fresh = await storage.getShift()
         if (fresh?.shiftId === current.shiftId) {

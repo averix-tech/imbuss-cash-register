@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import TimePanel from '../staff/TimePanel.vue'
+import CurrencySettings from './CurrencySettings.vue'
 import PrintSettings from '../receipts/PrintSettings.vue'
 import StaffPanel from '../staff/StaffPanel.vue'
 import { useStaff } from '../staff/staff'
@@ -332,6 +333,7 @@ onUnmounted(() => {
               :aria-pressed="(settings?.keyboard ?? 'auto') === key" :disabled="locked" @click="saveSettings({ ...settings, keyboard: key })">{{ label }}</button>
           </div>
         </section>
+        <CurrencySettings v-if="tab === 'settings' && manager && settings" :settings="settings" :busy="locked" @save="saveSettings" />
         <PrintSettings v-if="tab === 'settings' && manager && settings" :settings="settings" :busy="locked" @save="saveSettings" />
         <form v-if="tab === 'business' && manager" class="card profile" @submit.prevent="saveProfile">
           <h3>Betriebsdaten für neue Belege</h3>

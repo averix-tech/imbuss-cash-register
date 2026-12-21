@@ -126,6 +126,8 @@ pub struct CashMovementRequest {
 #[serde(rename_all = "camelCase")]
 pub struct CloseShiftRequest {
     #[serde(default)]
+    pub foreign_counts: BTreeMap<String, i64>,
+    #[serde(default)]
     pub cash_counts: BTreeMap<i64, i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub employee_id: Option<String>,
@@ -158,6 +160,7 @@ pub struct CashMovement {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Shift {
+    pub foreign: Holdings,
     pub opening_counts: BTreeMap<i64, i64>,
     pub closing_counts: BTreeMap<i64, i64>,
     pub drawer: DrawerCounts,
@@ -308,6 +311,7 @@ pub struct ConfirmedCardRefund {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DailyReport {
+    pub foreign: Holdings,
     pub detail: bool,
     pub employee_name: Option<String>,
     pub operators: Vec<OperatorTotal>,
@@ -480,6 +484,8 @@ pub(super) fn check_journal_values(conn: &Connection) -> Result<(), String> {
                      AND (s.expected_cents IS NOT s.opening_cents + (SELECT COALESCE(SUM(j.cash_cents), 0)
                              FROM journal_entries j WHERE j.shift_id = s.id
                                AND j.kind NOT IN ('shift_open', 'shift_close'))
+                          - (SELECT COALESCE(SUM(p.tendered_cents),0) FROM payments p JOIN journal_entries j ON j.sale_id=p.sale_id
+                             WHERE j.shift_id=s.id AND j.kind='sale' AND p.currency IS NOT NULL)
                           OR s.difference_cents IS NOT s.counted_cents - s.expected_cents))
                  OR EXISTS(SELECT 1 FROM journal_entries j WHERE j.shift_id IS NOT NULL AND (
                      NOT EXISTS(SELECT 1 FROM shifts s WHERE s.id = j.shift_id)
@@ -829,6 +835,7 @@ fn summarize_shift(conn: &Connection, row: ShiftRow, verify: bool) -> Result<Shi
     check_counts(&opening_counts, row.opening_cents)?;
     check_counts(&closing_counts, row.counted_cents.unwrap_or(-1))?;
     let mut shift = Shift {
+        foreign: shift_holdings(conn, row.id, !row.is_open)?,
         opening_counts,
         closing_counts,
         drawer: drawer_counts(conn, "shift_id=?", &[&row.id])?,
@@ -939,6 +946,9 @@ fn summarize_shift(conn: &Connection, row: ShiftRow, verify: bool) -> Result<Shi
             shift.tip_cents,
         )?,
     )?;
+    for holding in shift.foreign.values() {
+        shift.expected_cents = sub(shift.expected_cents, holding.euro_cents)?;
+    }
     if !shift.is_open {
         let counted = shift.counted_cents.ok_or(INCONSISTENT)?;
         if row.expected_cents != Some(shift.expected_cents)
@@ -1090,6 +1100,14 @@ fn replay_close(
         .optional()
         .map_err(sql("Schicht konnte nicht gelesen werden"))?;
     let Some(row) = row else { return Ok(None) };
+    let stored = shift_holdings(conn, row.id, true)?;
+    if stored.len() != request.foreign_counts.len()
+        || stored
+            .iter()
+            .any(|(code, value)| value.counted_units.as_ref() != request.foreign_counts.get(code))
+    {
+        return Err(REUSED_REQUEST.into());
+    }
     if counts(conn, row.id, "close")? != request.cash_counts
         || row.closed_by_id != request.employee_id
         || row.id != request.shift_id
@@ -1676,6 +1694,7 @@ impl Store {
                     return Err("Diese Schicht ist bereits abgeschlossen.".into());
                 }
                 let current = summarize_shift(tx, row, true)?;
+                save_holdings(tx,request,&current.foreign)?;
                 let difference = sub(request.counted_cents, current.expected_cents)?;
                 let closed_at: String = tx
                     .query_row(&format!("SELECT {NOW}"), [], |r| r.get(0))
@@ -1867,6 +1886,7 @@ impl Store {
         )?;
         check_movements(&journal, &cash_movements)?;
 
+        let mut foreign = Holdings::new();
         let mut sales = ReportAmounts::default();
         let mut reversals = ReportAmounts::default();
         let mut payments: BTreeMap<&'static str, (PaymentMethod, i64, i64)> = BTreeMap::new();
@@ -1908,6 +1928,11 @@ impl Store {
                         target.vat_cents = add(target.vat_cents, row.vat_cents)?;
                     }
                     for payment in &verified.payments {
+                        if let Some(f) = &payment.foreign {
+                            let h = foreign.entry(f.currency.clone()).or_default();
+                            h.units = add(h.units, f.units)?;
+                            h.euro_cents = add(h.euro_cents, payment.tendered_cents)?;
+                        }
                         let slot = payments.entry(payment.method.as_str()).or_insert((
                             payment.method,
                             0,
@@ -2077,6 +2102,7 @@ impl Store {
             }
         }
         Ok(DailyReport {
+            foreign,
             detail,
             employee_name,
             groups,
@@ -2130,6 +2156,7 @@ pub enum Keyboard {
 #[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
+    pub currencies: Vec<Currency>,
     pub keyboard: Keyboard,
     pub receipt_print: PrintPath,
     pub automatic: PrintRule,
@@ -2206,6 +2233,16 @@ impl Store {
     }
 
     pub fn save_settings(&self, id: &str, settings: &Settings) -> Result<(), String> {
+        let mut codes = std::collections::HashSet::new();
+        for c in &settings.currencies {
+            validate_visible_text(c.name.trim(), 60, "Währung")?;
+            if !valid_code(&c.code)
+                || !codes.insert(&c.code)
+                || !(1..=MAX_TOTAL_CENTS).contains(&c.rate)
+            {
+                return Err(INVALID_CURRENCY.into());
+            }
+        }
         check_amount(
             settings.min_cents,
             "Druckgrenze",
@@ -2515,4 +2552,143 @@ fn offer_totals(
         .map_err(sql("Sonderartikel fehlen"))?;
     rows.collect::<Result<_, _>>()
         .map_err(sql("Sonderartikel fehlen"))
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Currency {
+    pub code: String,
+    pub name: String,
+    pub rate: i64,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForeignCash {
+    pub currency: String,
+    pub units: i64,
+    pub rate: i64,
+}
+
+const INVALID_CURRENCY: &str = "Währung, Betrag und Kurs prüfen.";
+
+fn valid_code(code: &str) -> bool {
+    code.len() == 3 && code != "EUR" && code.bytes().all(|c| c.is_ascii_uppercase())
+}
+
+pub(super) fn check_foreign(
+    fx: Option<&ForeignCash>,
+    method: PaymentMethod,
+    tendered: i64,
+) -> Result<(), String> {
+    if let Some(f) = fx {
+        // Kurs in Zehntausendstel Euro, beide Beträge in Hundertsteln.
+        if method != PaymentMethod::Cash
+            || !valid_code(&f.currency)
+            || !(1..=MAX_TOTAL_CENTS).contains(&f.units)
+            || !(1..=MAX_TOTAL_CENTS).contains(&f.rate)
+            || i128::from(f.units) * i128::from(f.rate) / 10000 != i128::from(tendered)
+        {
+            return Err(INVALID_CURRENCY.into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_currency_settings(
+    db: &Connection,
+    payments: &[super::Payment],
+) -> Result<(), String> {
+    for f in payments.iter().filter_map(|p| p.foreign.as_ref()) {
+        let json: String = db
+            .query_row("SELECT value FROM settings WHERE key='register'", [], |r| {
+                r.get(0)
+            })
+            .map_err(|_| INVALID_CURRENCY)?;
+        let settings: Settings = serde_json::from_str(&json).map_err(|_| INVALID_CURRENCY)?;
+        if !settings
+            .currencies
+            .iter()
+            .any(|c| c.code == f.currency && c.active && c.rate == f.rate)
+        {
+            return Err(INVALID_CURRENCY.into());
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForeignTotal {
+    pub units: i64,
+    pub euro_cents: i64,
+    pub counted_units: Option<i64>,
+}
+
+type Holdings = BTreeMap<String, ForeignTotal>;
+
+fn shift_holdings(db: &Connection, shift: i64, closed: bool) -> Result<Holdings, String> {
+    let mut stmt = db
+        .prepare(
+            "SELECT p.currency,SUM(p.foreign_units),SUM(p.tendered_cents)
+         FROM payments p JOIN journal_entries j ON j.sale_id=p.sale_id
+         WHERE j.kind='sale' AND j.shift_id=? AND p.currency IS NOT NULL GROUP BY p.currency",
+        )
+        .map_err(sql("Währungen fehlen"))?;
+    let mut result = stmt
+        .query_map([shift], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                ForeignTotal {
+                    units: r.get(1)?,
+                    euro_cents: r.get(2)?,
+                    counted_units: None,
+                },
+            ))
+        })
+        .map_err(sql("Währungen fehlen"))?
+        .collect::<Result<Holdings, _>>()
+        .map_err(sql("Währungen fehlen"))?;
+    let mut stmt=db.prepare("SELECT currency,expected_units,counted_units FROM shift_foreign_counts WHERE shift_id=?").map_err(sql("Fremdwährung fehlt"))?;
+    let rows = stmt
+        .query_map([shift], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(sql("Fremdwährung fehlt"))?;
+    for row in rows {
+        let (code, expected, counted) = row.map_err(|_| INCONSISTENT)?;
+        let value = result.get_mut(&code).ok_or(INCONSISTENT)?;
+        if !closed || value.units != expected || !(0..=MAX_TOTAL_CENTS).contains(&counted) {
+            return Err(INCONSISTENT.into());
+        }
+        value.counted_units = Some(counted);
+    }
+    if result
+        .values()
+        .any(|v| !(1..=MAX_TOTAL_CENTS).contains(&v.units) || closed != v.counted_units.is_some())
+    {
+        return Err(INCONSISTENT.into());
+    }
+    Ok(result)
+}
+
+fn save_holdings(
+    db: &Connection,
+    req: &CloseShiftRequest,
+    expected: &Holdings,
+) -> Result<(), String> {
+    if expected.len() != req.foreign_counts.len() {
+        return Err(INVALID_CURRENCY.into());
+    }
+    for (code, v) in expected {
+        let counted = req.foreign_counts.get(code).ok_or(INVALID_CURRENCY)?;
+        check_amount(*counted, "Gezählter Fremdbetrag", true)?;
+        db.execute("INSERT INTO shift_foreign_counts(shift_id,currency,expected_units,counted_units) VALUES(?,?,?,?)",params![req.shift_id,code,v.units,counted])
+            .map_err(sql("Fremdwährung konnte nicht gespeichert werden"))?;
+    }
+    Ok(())
 }

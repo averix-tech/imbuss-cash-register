@@ -299,3 +299,10 @@ vergleichen. Auch den Abschluss mit direkt eingegebener Summe prüfen.
 Eine Aktion mit zwei Steuersätzen, einen freien Artikel und einen Rabatt
 erfassen. Gruppierung auf Kundenbeleg und Küchenbon, Teilbeträge, Steuer
 und Gruppenprüfung vor und nach Storno vergleichen.
+
+### Fremdwährung
+
+In der Testschicht einen manuellen Kurs mit vier Nachkommastellen einstellen.
+Bar und geteilt kassieren. Betrag, Kurs, Abrundung und Euro-Rückgeld auf dem
+Beleg prüfen. Storno in Euro, getrennte Zählung und Übernahme nur des
+Eurobestands an der Kasse bestätigen.

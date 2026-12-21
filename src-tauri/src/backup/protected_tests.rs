@@ -480,6 +480,7 @@ fn close_shift(reg: &Register, dir: &Path, request_id: &str) {
     reg.close_shift(
         dir,
         crate::store::CloseShiftRequest {
+            foreign_counts: Default::default(),
             cash_counts: Default::default(),
             employee_id: None,
             request_id: request_id.into(),

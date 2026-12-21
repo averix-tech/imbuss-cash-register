@@ -1,3 +1,4 @@
+import { centsToEuroInput } from '../register/euro'
 import { formatEuro } from '../../domain/register'
 import { PrintDocument } from '../receipts/receipt'
 import { formatIsoDate, formatViennaDateTime, formatVatRate, shiftDate } from './operations'
@@ -36,6 +37,7 @@ export function reportRows(report: DailyReport, part: 'report' | 'groups' | Shif
       doc.pair('Brutto ' + formatVatRate(v.vatRate), formatEuro(v.total.grossCents))
       doc.pair('USt ' + formatVatRate(v.vatRate), formatEuro(v.total.vatCents))
     }
+    for (const [code, h] of Object.entries(report.foreign ?? {})) doc.pair(centsToEuroInput(h.units) + ' ' + code, formatEuro(h.euroCents))
     doc.pair('Einlagen', formatEuro(report.depositsCents))
     doc.pair('Entnahmen', formatEuro(report.withdrawalsCents))
     doc.pair('Trinkgeld', formatEuro(report.tipCents))
@@ -57,6 +59,7 @@ export function reportRows(report: DailyReport, part: 'report' | 'groups' | Shif
     doc.pair('Anfangsbestand', formatEuro(part.openingCents))
     doc.pair('Soll', formatEuro(part.totals.expectedCents))
     doc.pair('Ist', formatEuro(part.countedCents ?? 0))
+    for (const [code, h] of Object.entries(part.foreign ?? {})) doc.pair(code + ' Soll / Ist', centsToEuroInput(h.units) + ' / ' + centsToEuroInput(h.countedUnits ?? 0))
     doc.pair('Differenz', formatEuro(part.differenceCents ?? 0))
     for (const [phase, counts] of [['Eröffnung', part.openingCounts], ['Abschluss', part.closingCounts]] as const) {
       if (!counts || !Object.keys(counts).length) continue

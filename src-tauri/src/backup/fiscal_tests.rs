@@ -118,6 +118,7 @@ pub(super) fn bosna(id: &str) -> SaleRequest {
         note: String::new(),
         discount_cents: 0,
         payments: vec![Payment {
+            foreign: None,
             method: PaymentMethod::Cash,
             amount_cents: product.unit_price_cents,
             tendered_cents: product.unit_price_cents,

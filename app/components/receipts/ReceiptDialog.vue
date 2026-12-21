@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { foreignText } from '../../domain/currency'
 import { ChefHat, Printer, ReceiptText, TriangleAlert, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { formatEuro } from '../../domain/register'
@@ -310,6 +311,9 @@ onUnmounted(() => {
                 </template>
               </dl>
 
+              <template v-for="payment in sale.payments" :key="payment.method">
+                <p v-if="payment.foreign" class="receipt-small">{{ foreignText(payment.foreign) }}</p>
+              </template>
               <p v-if="sale.terminal && receipt.cardCents" class="receipt-small receipt-block">
                 {{ providerLabels[sale.terminal.provider] }}
                 <span v-if="sale.terminal.reference"> · Ref. {{ receiptText(sale.terminal.reference) }}</span>

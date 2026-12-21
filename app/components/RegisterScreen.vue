@@ -1399,7 +1399,7 @@ function checkout(direct?: CardMode) {
       :blocked-reason="discountWarning"
       :busy="busy" :error="error" @park="park" @resume="resume" @discard="discard" @close="closeDialog" />
     <PaymentDialog v-if="modal === 'payment' && summary.totalCents !== null" :total-cents="summary.totalCents" :vat-groups="summary.vatGroups"
-      :api="storage?.terminal" :busy="busy" :error="error" @reserve="reserve" @cancel="closeDialog" />
+      :currencies="settings.currencies" :api="storage?.terminal" :busy="busy" :error="error" @reserve="reserve" @cancel="closeDialog" />
     <SettlementDialog v-if="modal === 'settlement' && reservation" :request="reservation" :recovered="recovered"
       :busy="busy || phase === 'saving'" :card-confirmed="cardConfirmed"
       :api="storage?.terminal" :terminal="terminalState" @approved="approveTerminal"

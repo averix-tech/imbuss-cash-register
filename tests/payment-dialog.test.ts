@@ -189,3 +189,19 @@ it('bedient beide Felder über den festen Ziffernblock', async () => {
   expect(card.element.value).toBe('7,5')
   expect(cash.element.value).toBe('200')
 })
+
+it.each(['cash', 'split'])('rechnet USD in %s abgerundet in Eurocent um', async mode => {
+  const wrapper = mountDialog({ currencies: [{ code: 'USD', name: 'Dollar', active: true, rate: 9123 }] })
+  if (mode === 'split') {
+    await wrapper.get('[data-mode=split]').trigger('click')
+    await wrapper.get('#payment-card-amount').setValue('10')
+  }
+  await wrapper.get('select[aria-label=Währung]').setValue('USD')
+  await wrapper.get('#payment-cash-given').setValue('40,01')
+  await wrapper.get('.confirm-button').trigger('click')
+  const payments = wrapper.emitted('reserve')?.[0]?.[0] as Payment[]
+  expect(payments[0]).toMatchObject({
+    amountCents: mode === 'cash' ? 2770 : 1770, tenderedCents: 3650,
+    foreign: { currency: 'USD', units: 4001, rate: 9123 },
+  })
+})

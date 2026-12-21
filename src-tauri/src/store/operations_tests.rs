@@ -77,6 +77,7 @@ fn sale_request(id: &str, cash: i64, tendered: i64) -> SaleRequest {
     let mut payments = Vec::new();
     if cash > 0 {
         payments.push(Payment {
+            foreign: None,
             method: PaymentMethod::Cash,
             amount_cents: cash,
             tendered_cents: tendered,
@@ -86,6 +87,7 @@ fn sale_request(id: &str, cash: i64, tendered: i64) -> SaleRequest {
     }
     if total > cash {
         payments.push(Payment {
+            foreign: None,
             method: PaymentMethod::Card,
             amount_cents: total - cash,
             tendered_cents: total - cash,
@@ -147,6 +149,7 @@ fn movement(id: &str, kind: CashMovementKind, amount: i64) -> CashMovementReques
 
 fn close(id: &str, shift_id: i64, counted: i64) -> CloseShiftRequest {
     CloseShiftRequest {
+        foreign_counts: Default::default(),
         cash_counts: Default::default(),
         employee_id: None,
         request_id: id.into(),
@@ -1226,6 +1229,7 @@ fn schema_ten_optional_cash_counts_are_atomic() {
     req.cash_counts = BTreeMap::from([(1, 1003)]);
     assert!(store.open_shift(&req).is_err());
     let mut close = CloseShiftRequest {
+        foreign_counts: Default::default(),
         cash_counts: BTreeMap::from([(2, i64::MAX)]),
         employee_id: None,
         request_id: "close".into(),
@@ -1240,4 +1244,73 @@ fn schema_ten_optional_cash_counts_are_atomic() {
         close.cash_counts
     );
     assert_eq!(db.count("SELECT COUNT(*) FROM shift_cash_counts"), 3);
+}
+
+#[test]
+fn schema_ten_foreign_and_mixed_shifts_reconcile_eur_change_and_refunds() {
+    let db = TempDb::new("devisen");
+    drop(Store::open(&db.path).unwrap());
+    db.exec(include_str!("v10_fixture.sql"));
+    let store = Store::open(&db.path).unwrap();
+    let settings = Settings {
+        currencies: vec![Currency {
+            code: "USD".into(),
+            name: "Dollar".into(),
+            rate: 9123,
+            active: true,
+        }],
+        ..Default::default()
+    };
+    store.save_settings("kurs", &settings).unwrap();
+    let eur = open(&store, "start", 2000);
+    cash_sale(&store, "eur");
+    let eur_balance = 2000 + total();
+    let first = store
+        .close_shift(&close("end", eur.shift_id, eur_balance))
+        .unwrap();
+    assert_eq!(first.expected_cents, eur_balance);
+    assert!(first.foreign.is_empty());
+    let mut fx = sale_request("usd", total(), 912);
+    fx.payments[0].foreign = Some(ForeignCash {
+        currency: "USD".into(),
+        units: 1000,
+        rate: 9123,
+    });
+    let shift = open(&store, "start2", eur_balance);
+    let mut invalid = fx.clone();
+    invalid.payments[0].tendered_cents = 913;
+    assert!(store.save_demo_sale(invalid).is_err());
+    let sale = store.save_demo_sale(fx.clone()).unwrap();
+    let mut altered = fx.clone();
+    altered.payments[0].foreign.as_mut().unwrap().rate = 9124;
+    assert!(store.status(&altered).is_err());
+    let expected = eur_balance + total() - 912;
+    assert_eq!(
+        store.current_shift().unwrap().unwrap().expected_cents,
+        expected
+    );
+    let mut req = close("end2", shift.shift_id, expected);
+    assert!(store.close_shift(&req).is_err());
+    req.foreign_counts.insert("USD".into(), 999);
+    let closed = store.close_shift(&req).unwrap();
+    assert_eq!(closed.foreign["USD"].counted_units, Some(999));
+    assert_eq!(closed.foreign["USD"].units, 1000);
+    let third = open(&store, "start3", expected);
+    assert!(third.foreign.is_empty());
+    cash_sale(&store, "eur2");
+    fx.request_id = "usd2".into();
+    store.save_demo_sale(fx).unwrap();
+    let reversal = reverse(&store, "reverse", sale.sale_id).unwrap();
+    assert!(store.get_receipt(reversal.sale_id).unwrap().payments[0]
+        .foreign
+        .is_none());
+    let mut mixed = close("end3", third.shift_id, expected + total() - 912);
+    mixed.foreign_counts.insert("USD".into(), 1000);
+    let closed = store.close_shift(&mixed).unwrap();
+    assert_eq!(closed.difference_cents, Some(0));
+    let (a, b) = now_bounds(&db);
+    let report = store.daily_report(&a, &b).unwrap();
+    assert_eq!(report.foreign["USD"].units, 2000);
+    assert_eq!(report.foreign["USD"].euro_cents, 1824);
+    Store::verify_journal(&Connection::open(&db.path).unwrap()).unwrap();
 }

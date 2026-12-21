@@ -2726,6 +2726,7 @@ mod tests {
             note: String::new(),
             discount_cents: 0,
             payments: vec![Payment {
+                foreign: None,
                 method: PaymentMethod::Cash,
                 amount_cents: product.unit_price_cents,
                 tendered_cents: product.unit_price_cents,
@@ -2882,6 +2883,7 @@ mod tests {
         // Gleiche ID, gleiche Positionen und Summe, aber andere Zahlungsart.
         let mut tampered = bosna("full");
         tampered.payments = vec![Payment {
+            foreign: None,
             method: PaymentMethod::Card,
             amount_cents: first.total_cents,
             tendered_cents: first.total_cents,
@@ -3526,6 +3528,7 @@ mod tests {
                     r.close_shift(
                         d,
                         CloseShiftRequest {
+                            foreign_counts: Default::default(),
                             cash_counts: Default::default(),
                             employee_id: None,
                             request_id: "abschluss".into(),
@@ -4071,6 +4074,7 @@ mod tests {
             .reserve(&dir.0, next, Some("offen".into()))
             .unwrap();
         let closing = CloseShiftRequest {
+            foreign_counts: Default::default(),
             cash_counts: Default::default(),
             employee_id: None,
             request_id: "s1-ende".into(),
@@ -4201,6 +4205,7 @@ mod tests {
                 r.close_shift(
                     d,
                     CloseShiftRequest {
+                        foreign_counts: Default::default(),
                         cash_counts: Default::default(),
                         employee_id: None,
                         request_id: "zu".into(),
@@ -4462,6 +4467,7 @@ mod tests {
             .close_shift(
                 dir,
                 CloseShiftRequest {
+                    foreign_counts: Default::default(),
                     cash_counts: Default::default(),
                     employee_id: None,
                     request_id: "zu".into(),
@@ -4644,6 +4650,7 @@ mod tests {
             .close_shift(
                 d,
                 CloseShiftRequest {
+                    foreign_counts: Default::default(),
                     cash_counts: Default::default(),
                     employee_id: None,
                     shift_id: 1,

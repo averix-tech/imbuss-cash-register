@@ -17,6 +17,7 @@ function shift(row: StoredShift): Shift {
     ...row,
     status: row.isOpen ? 'open' : 'closed',
     totals: {
+      foreignCents: Object.values(row.foreign ?? {}).reduce((sum, h) => sum + h.euroCents, 0),
       tipCents: row.tipCents,
       openingCents: row.openingCents,
       depositCents: row.depositsCents,
@@ -30,7 +31,7 @@ function shift(row: StoredShift): Shift {
 
 type Gross = { count: number, grossCents: number }
 type StoredReport = Pick<DailyReport,
-  'drawer' | 'fiscal' | 'cardRefundsConfirmedCents' | 'confirmedCardRefunds' | 'tipCents' | 'journal' | 'receipts' | 'vat' | 'openCardRefundCents' | 'depositsCents' | 'withdrawalsCents' | 'cashFlowCents'> & {
+  'foreign' | 'drawer' | 'fiscal' | 'cardRefundsConfirmedCents' | 'confirmedCardRefunds' | 'tipCents' | 'journal' | 'receipts' | 'vat' | 'openCardRefundCents' | 'depositsCents' | 'withdrawalsCents' | 'cashFlowCents'> & {
   sales: Gross
   reversals: Gross
   total: Gross
@@ -85,7 +86,7 @@ export const operations: OperationsStorage = {
   openShift: (requestId, openingCents, employeeId, cashCounts) => book('open_shift', { requestId, openingCents, employeeId, cashCounts }),
   cashMovement: (requestId, shiftId, kind, amountCents, reason, employeeId) =>
     book('cash_movement', { requestId, shiftId, kind, amountCents, reason, employeeId }),
-  closeShift: (requestId, shiftId, countedCents, employeeId, cashCounts) => book('close_shift', { requestId, shiftId, countedCents, employeeId, cashCounts }),
+  closeShift: (requestId, shiftId, countedCents, employeeId, cashCounts, foreignCounts) => book('close_shift', { requestId, shiftId, countedCents, employeeId, cashCounts, foreignCounts }),
   dailyReport: date => operations.periodReport!({ from: date, to: date, detail: true }),
   async periodReport({ from: date, to, employeeId, detail }) {
     const row = await invoke<StoredReport>('daily_report', { from: date, to, employeeId, detail })

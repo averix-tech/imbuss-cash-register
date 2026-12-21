@@ -1,3 +1,4 @@
+import { foreignText } from '../../domain/currency'
 import { providerLabels } from '../payments/types'
 import { checkFiscalReceipt, saleFiscalKinds } from './fiscalCode'
 import type { Settings } from '../operations/types'
@@ -294,6 +295,7 @@ export function receiptRows(sale: SaleRecord & { business: ReceiptBusiness }, mo
   }
   document.text((sale.isReversal ? 'STORNO ' : '') + 'GESAMT ' + formatEuro(receipt.totalCents), heading)
   if (receipt.cashCents) document.pair(sale.isReversal ? 'Bar ausgezahlt' : 'Bar', formatEuro(receipt.cashCents))
+  for (const payment of sale.payments) if (payment.foreign) document.text(foreignText(payment.foreign))
   if (receipt.tipCents) {
     document.pair('Bartrinkgeld', formatEuro(receipt.tipCents))
     document.pair('Bar inkl. Trinkgeld', formatEuro(receipt.cashCents + receipt.tipCents))

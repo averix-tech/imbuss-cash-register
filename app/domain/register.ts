@@ -31,6 +31,7 @@ export type ParkedOrder = OrderDraft & {
 export type PaymentMethod = 'cash' | 'card'
 
 export type Payment = {
+  foreign?: import('./currency').ForeignCash
   method: PaymentMethod
   amountCents: number
   tenderedCents: number
@@ -886,6 +887,7 @@ export function createSaleRequest(
       method: payment.method,
       amountCents: payment.amountCents,
       tenderedCents: payment.tenderedCents,
+      ...(payment.foreign && { foreign: Object.freeze({ currency: payment.foreign.currency, units: payment.foreign.units, rate: payment.foreign.rate }) }),
       ...(payment.tipCents ? { tipCents: payment.tipCents } : {}),
       confirmed: payment.confirmed,
     })),

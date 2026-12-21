@@ -88,7 +88,7 @@ export const DIFFERENCE_LABELS: Record<DifferenceKind, string> = {
 /** Sollbestand aus den Teilsalden; dient nur zur Plausibilitätsprüfung der gelieferten Daten. */
 export function expectedFromTotals(totals: ShiftTotals): number {
   return totals.openingCents + totals.depositCents - totals.withdrawalCents
-    + totals.cashSalesCents - totals.cashRefundCents + totals.tipCents
+    + totals.cashSalesCents - totals.cashRefundCents + totals.tipCents - (totals.foreignCents ?? 0)
 }
 
 /** Vorzeichenbehafteter Kassenbetrag einer Bewegung (Entnahme negativ). */
@@ -282,7 +282,7 @@ export function reportChecks(report: DailyReport): ReportCheck[] {
     // Nur vollständige Schichten sind mit einem einzelnen Kalendertag vergleichbar.
     if (started && (ended || (shift.status === 'open' && day(report.generatedAt)))) {
       const byKind = (kind: JournalKind) => rows.filter(e => e.kind === kind)
-      compare(label + ' · Bargeld laut Journal', totals.expectedCents, shift.openingCents + sum(rows.map(e => e.cashCents)))
+      compare(label + ' · Bargeld laut Journal', totals.expectedCents, shift.openingCents + sum(rows.map(e => e.cashCents)) - (totals.foreignCents ?? 0))
       compare(label + ' · Einlagen', totals.depositCents, sum(byKind('deposit').map(e => e.cashCents)))
       compare(label + ' · Entnahmen', totals.withdrawalCents, sum(byKind('withdrawal').map(e => -e.cashCents)))
       compare(label + ' · Barverkauf', totals.cashSalesCents, sum(byKind('sale').map(e => e.cashCents - e.tipCents)))
@@ -379,6 +379,10 @@ export function dailyReportCsv(report: DailyReport): string {
   if (report.endDate && report.date !== report.endDate) lines.push(row(['Kassenbericht', report.date, report.endDate]))
   else lines.push(row(['Tagesbericht', raw(report.date)]))
   if (report.employeeName) lines.push(row(['Auswertung für', report.employeeName]))
+  if (Object.keys(report.foreign ?? {}).length) {
+    lines.push(row(['Fremdwährung', 'Betrag', 'Gebucht in EUR']))
+    for (const [code, h] of Object.entries(report.foreign ?? {})) lines.push(row([code, amount(h.units), amount(h.euroCents)]))
+  }
   if (report.drawer) lines.push(row(['Kassenlade', 'Gesamt', raw(String(report.drawer.total)), 'Mit Beleg', raw(String(report.drawer.withSale)), 'Ohne Beleg', raw(String(report.drawer.manual))]))
   if (report.operators) {
     lines.push(row(['Bediener', raw(String(new Set(report.operators.map(p => p.employeeId)).size))]))
@@ -461,6 +465,9 @@ export function dailyReportCsv(report: DailyReport): string {
   blank()
 
   for (const shift of report.shifts) {
+    for (const [code, h] of Object.entries(shift.foreign ?? {})) {
+      lines.push(row([ref.shift(shift.shiftId), code, 'Soll', amount(h.units), 'Ist', h.countedUnits == null ? '' : amount(h.countedUnits)]))
+    }
     for (const [phase, counts] of [['Eröffnung', shift.openingCounts], ['Abschluss', shift.closingCounts]] as const) {
       if (!counts || !Object.keys(counts).length) continue
       lines.push(row(['Münzliste', ref.shift(shift.shiftId), phase, 'Stück', 'Summe']))

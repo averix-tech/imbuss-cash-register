@@ -665,3 +665,8 @@ it('erkennt falsche Gruppensummen auch ohne Einzelzeilen', () => {
     groups: [{ id: 's', name: 'Speisen', quantity: 1, grossCents: 2 }] }
   expect(reportChecks(report).some(c => !c.ok && c.label.startsWith('Warengruppen'))).toBe(true)
 })
+
+it('weist Fremdwährung im Bericht und CSV getrennt aus', () => {
+  const report: DailyReport = { ...emptyReport(), foreign: { USD: { units: 4001, euroCents: 3650 } } }
+  expect(dailyReportCsv(report)).toContain('USD;40,01;36,50')
+})

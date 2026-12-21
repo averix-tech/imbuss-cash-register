@@ -59,6 +59,7 @@ fn product_line(product_id: &str, line_id: &str, quantity: i64) -> SaleLine {
 
 fn cash(amount_cents: i64, tendered_cents: i64) -> Payment {
     Payment {
+        foreign: None,
         method: PaymentMethod::Cash,
         amount_cents,
         tendered_cents,
@@ -69,6 +70,7 @@ fn cash(amount_cents: i64, tendered_cents: i64) -> Payment {
 
 fn card(amount_cents: i64) -> Payment {
     Payment {
+        foreign: None,
         method: PaymentMethod::Card,
         amount_cents,
         tendered_cents: amount_cents,
@@ -346,6 +348,7 @@ fn validates_discount_and_payments_strictly() {
         (
             "card-unconfirmed",
             vec![Payment {
+                foreign: None,
                 method: PaymentMethod::Card,
                 amount_cents: total,
                 tendered_cents: total,
@@ -356,6 +359,7 @@ fn validates_discount_and_payments_strictly() {
         (
             "card-tendered-too-high",
             vec![Payment {
+                foreign: None,
                 method: PaymentMethod::Card,
                 amount_cents: total,
                 tendered_cents: total + 1,

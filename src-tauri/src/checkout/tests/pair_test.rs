@@ -202,6 +202,7 @@ fn foreign_confirmation_neither_succeeds_nor_displaces_open_payment() {
     let mut split = bosna("offen");
     split.payments = vec![
         Payment {
+            foreign: None,
             method: PaymentMethod::Cash,
             amount_cents: 200,
             tendered_cents: 200,
@@ -209,6 +210,7 @@ fn foreign_confirmation_neither_succeeds_nor_displaces_open_payment() {
             confirmed: false,
         },
         Payment {
+            foreign: None,
             method: PaymentMethod::Card,
             amount_cents: 290,
             tendered_cents: 290,
@@ -226,6 +228,7 @@ fn foreign_confirmation_neither_succeeds_nor_displaces_open_payment() {
     other_parts.payments[1].amount_cents = 200;
     let mut card_only = planned(&split);
     card_only.payments = vec![Payment {
+        foreign: None,
         method: PaymentMethod::Card,
         amount_cents: 490,
         tendered_cents: 490,

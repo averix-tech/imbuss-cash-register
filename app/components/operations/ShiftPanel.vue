@@ -34,6 +34,18 @@ const closingCounts = ref<CashCounts>()
 const countedText = ref('')
 const confirmClose = ref(false)
 const closing = ref(false)
+const foreignText = ref<Record<string, string>>({})
+const foreignCounts = computed(() => {
+  const codes = Object.keys(shift.value?.foreign ?? {})
+  if (!codes.length) return undefined
+  const counts: Record<string, number> = {}
+  for (const code of codes) {
+    const units = parseEuroToCents(foreignText.value[code] ?? '')
+    if (units === null) return null
+    counts[code] = units
+  }
+  return counts
+})
 
 const openingCents = computed(() => {
   const cents = parseEuroToCents(openingText.value)
@@ -51,8 +63,9 @@ const totalsInconsistent = computed(() =>
 )
 
 // Eine neue Eingabe verlangt eine neue Bestätigung.
-watch([countedText, expectedCents], () => { confirmClose.value = false })
+watch([countedText, expectedCents, foreignCounts], () => { confirmClose.value = false })
 watch(() => shift.value?.shiftId, () => {
+  foreignText.value = {}
   openingCounts.value = closingCounts.value = undefined
   confirmClose.value = false
   countedText.value = ''
@@ -77,8 +90,8 @@ function cancelClose(): void {
 }
 
 async function close(): Promise<void> {
-  if (staff?.required.value || busy.value || countedCents.value === null || !confirmClose.value) return
-  if (await props.ops.closeShift(countedCents.value, closingCounts.value)) {
+  if (foreignCounts.value === null || staff?.required.value || busy.value || countedCents.value === null || !confirmClose.value) return
+  if (await props.ops.closeShift(countedCents.value, closingCounts.value, foreignCounts.value)) {
     countedText.value = ''
     confirmClose.value = false
     closing.value = false
@@ -163,6 +176,8 @@ async function close(): Promise<void> {
           <div><dt>+ Barverkäufe</dt><dd class="bal-sales">{{ formatEuro(shift.totals.cashSalesCents) }}</dd></div>
           <div><dt>− Barerstattungen (Storno)</dt><dd class="bal-refunds">{{ formatEuro(shift.totals.cashRefundCents) }}</dd></div>
           <div v-if="shift.totals.tipCents"><dt>Bartrinkgeld</dt><dd>{{ formatSignedEuro(shift.totals.tipCents) }}</dd></div>
+          <div v-if="shift.totals.foreignCents"><dt>− Fremdwährung</dt><dd>{{ formatEuro(shift.totals.foreignCents) }}</dd></div>
+          <div v-for="(h, code) in shift.foreign" :key="code"><dt>Soll {{ code }}</dt><dd>{{ centsToEuroInput(h.units) }}</dd></div>
           <div class="balance-total"><dt>= Sollbestand</dt><dd class="bal-expected">{{ formatEuro(shift.totals.expectedCents) }}</dd></div>
         </dl>
         <p v-if="shift.openCardRefundCents" class="warning">Kartenerstattungen offen · {{ formatEuro(shift.openCardRefundCents) }}</p>
@@ -207,6 +222,10 @@ async function close(): Promise<void> {
           </label>
           <CashCount :counts="closingCounts" :disabled="busy"
             @apply="(rows, total) => { closingCounts = rows; countedText = centsToEuroInput(total); confirmClose = false }" />
+          <label v-for="(h, code) in shift.foreign" :key="code" class="field">
+            Gezählte {{ code }} (Soll {{ centsToEuroInput(h.units) }}) · vollständig entnehmen
+            <input v-model="foreignText[code]" inputmode="decimal" :disabled="busy">
+          </label>
           <p v-if="countedInvalid" class="field-error" role="alert">Bitte einen gültigen Betrag eingeben.</p>
           <dl class="balance compare">
             <div><dt>Sollbestand</dt><dd>{{ formatEuro(expectedCents) }}</dd></div>
@@ -234,7 +253,7 @@ async function close(): Promise<void> {
             <button
               type="submit"
               class="danger-button confirm-close"
-              :disabled="staff?.required.value || busy || countedCents === null || !confirmClose"
+              :disabled="staff?.required.value || busy || foreignCounts === null || countedCents === null || !confirmClose"
             >
               {{ busy ? 'Wird gespeichert …' : 'Abschluss bestätigen' }}
             </button>

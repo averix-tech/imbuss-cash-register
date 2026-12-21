@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { convertedCents, rateText, type Currency } from '../../domain/currency'
 import type { CardMode } from './types'
 import NumPad from '../touch/NumPad.vue'
 import { writeKey } from '../touch/input'
@@ -17,6 +18,7 @@ import { centsToEuroInput, parseEuroToCents } from './euro'
 type PaymentMode = 'cash' | 'card' | 'split'
 
 const props = defineProps<{
+  currencies?: Currency[]
   api?: TerminalApi
   totalCents: number
   vatGroups: readonly VatBreakdown[]
@@ -72,6 +74,14 @@ const splitCardCents = computed<number | null>(() => {
   return parseEuroToCents(cardAmountInput.value)
 })
 
+const code = ref('')
+const currencies = computed(() => props.currencies?.filter(c => c.active) ?? [])
+const currency = computed(() => currencies.value.find(c => c.code === code.value))
+watch(code, () => { cashGivenInput.value = ''; padTarget.value = 'cash' })
+const foreign = computed(() => currency.value ? { foreign: {
+  currency: currency.value.code, rate: currency.value.rate, units: parseEuroToCents(cashGivenInput.value) ?? 0,
+} } : {})
+
 const cashInputError = computed(() => {
   if (mode.value === 'card') return ''
   const raw = cashGivenInput.value.trim()
@@ -92,7 +102,8 @@ const cashDueCents = computed<number | null>(() => {
 
 const cashGivenCents = computed<number | null>(() => {
   if (mode.value === 'card' || cashGivenInput.value.trim() === '') return null
-  return parseEuroToCents(cashGivenInput.value)
+  const units = parseEuroToCents(cashGivenInput.value)
+  return units !== null && currency.value ? convertedCents(units, currency.value.rate) : units
 })
 
 const previewOpenCents = computed<number | null>(() => {
@@ -155,6 +166,7 @@ function buildPayments(): Payment[] | null {
       method: 'cash',
       amountCents: props.totalCents,
       tenderedCents: cashGivenCents.value,
+      ...foreign.value,
       ...(tipCents.value ? { tipCents: tipCents.value } : {}),
       confirmed: true,
     }]
@@ -175,6 +187,7 @@ function buildPayments(): Payment[] | null {
       method: 'cash',
       amountCents: cashDueCents.value,
       tenderedCents: cashGivenCents.value,
+      ...foreign.value,
       ...(tipCents.value ? { tipCents: tipCents.value } : {}),
       confirmed: true,
     },
@@ -365,7 +378,11 @@ onUnmounted(() => {
               <strong>{{ cashDueCents === null ? '—' : formatEuro(cashDueCents) }}</strong>
             </p>
             <div class="field">
-              <label for="payment-cash-given">Vorgesehenes Bargeld in Euro</label>
+              <select v-if="currencies.length" v-model="code" aria-label="Währung" :disabled="locked">
+                <option value="">EUR · Euro</option>
+                <option v-for="c in currencies" :key="c.code" :value="c.code">{{ c.code }} · {{ c.name }}</option>
+              </select>
+              <label for="payment-cash-given">Vorgesehenes Bargeld in {{ currency?.code ?? 'Euro' }}</label>
               <div class="input-row">
                 <input
                   id="payment-cash-given" ref="cashField" data-inline-pad @focus="padTarget = 'cash'"
@@ -375,10 +392,11 @@ onUnmounted(() => {
                   placeholder="z. B. 20,00"
                   :disabled="locked"
                 >
-                <span class="suffix">€</span>
+                <span class="suffix">{{ currency?.code ?? '€' }}</span>
               </div>
             </div>
-            <div class="quick-row" role="group" aria-label="Bargeld-Voreinstellungen">
+            <p v-if="currency">Kurs {{ rateText(currency.rate) }} · {{ cashGivenCents === null ? '–' : formatEuro(cashGivenCents) }} · Rückgeld in EUR</p>
+            <div v-else class="quick-row" role="group" aria-label="Bargeld-Voreinstellungen">
               <button
                 type="button"
                 class="quick-button"
@@ -668,6 +686,7 @@ button.icon-button {
 }
 .due-line { font-size: .92rem; color: var(--muted, #53687f); }
 .due-line strong { color: var(--ink, #122840); font-size: 1rem; }
+select { min-height: 52px; font: inherit; border-radius: 9px; border: 1px solid #cfdbea; }
 .quick-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .quick-button {
   min-height: 52px;

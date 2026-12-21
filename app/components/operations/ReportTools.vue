@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import { computed, nextTick, ref, watch } from 'vue'
+import { centsToEuroInput } from '../register/euro'
 import { formatEuro } from '../../domain/register'
 import { useStaff } from '../staff/staff'
 import { interval, presets, reportRows, type Preset } from './reports'
@@ -93,6 +94,10 @@ async function print(part: 'report' | 'groups' | Shift) {
         <td>{{ p.name }}</td><td>{{ p.sales }}</td><td>{{ formatEuro(p.revenue) }}</td><td>{{ p.reversals }}</td><td>{{ formatEuro(p.reversalCents) }}</td>
       </tr></tbody>
     </table>
+  </section>
+  <section v-if="report && Object.keys(report.foreign ?? {}).length" class="card">
+    <h4>Fremdwährung</h4>
+    <p v-for="(h, code) in report.foreign" :key="code">{{ centsToEuroInput(h.units) }} {{ code }} · {{ formatEuro(h.euroCents) }}</p>
   </section>
   <div v-if="report" class="report-grid">
     <section v-for="(rows, title) in { Warengruppen: report.groups, Artikel: report.articles, Aktionen: report.bundles, 'Freie Artikel': report.openPrices }" :key="title" class="card">

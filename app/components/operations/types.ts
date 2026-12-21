@@ -30,6 +30,7 @@ export type CashMovement = {
  *                 + cashSalesCents − cashRefundCents + tipCents
  */
 export type ShiftTotals = {
+  foreignCents?: number
   tipCents: number
   openingCents: number
   depositCents: number
@@ -46,6 +47,7 @@ export type ShiftStatus = 'open' | 'closed'
 /** Schicht mit Kassensturzdaten. Bei offener Schicht sind die Abschlussfelder null. */
 export type CashCounts = Record<number, number>
 export type Shift = {
+  foreign?: import('../../domain/currency').Holdings
   openingCounts?: CashCounts
   closingCounts?: CashCounts
   drawer?: DrawerCounts
@@ -145,6 +147,7 @@ export type JournalEntry = {
 export type ReportPeriod = { from: string, to: string, employeeId?: string, detail: boolean }
 export type ItemTotal = { id: string | null, name: string, quantity: number, grossCents: number }
 export type DailyReport = {
+  foreign?: import('../../domain/currency').Holdings
   endDate?: string
   employeeName?: string | null
   detail?: boolean
@@ -182,6 +185,7 @@ export type DailyReport = {
 }
 
 export type Settings = {
+  currencies?: import('../../domain/currency').Currency[]
   keyboard: 'auto' | 'always' | 'off'
   receiptPrint?: 'dialog' | 'direct'
   automatic?: 'always' | 'never' | 'byMethod' | 'fromAmount'
@@ -223,7 +227,7 @@ export type OperationsStorage = {
     employeeId?: string,
   ) => Promise<Shift>
   /** Liefert die abgeschlossene Schicht mit festgeschriebenem Soll, Ist und Differenz. */
-  closeShift: (requestId: string, shiftId: number, countedCents: number, employeeId?: string, cashCounts?: CashCounts) => Promise<Shift>
+  closeShift: (requestId: string, shiftId: number, countedCents: number, employeeId?: string, cashCounts?: CashCounts, foreignCounts?: Record<string, number>) => Promise<Shift>
   /** date: YYYY-MM-DD in Europe/Vienna. */
   periodReport?: (period: ReportPeriod) => Promise<DailyReport>
   dailyReport: (date: string) => Promise<DailyReport>
