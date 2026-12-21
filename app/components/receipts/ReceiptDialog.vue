@@ -193,6 +193,7 @@ onUnmounted(() => {
               </header>
               <ul class="receipt-lines receipt-kitchen-lines" aria-label="Küchenpositionen">
                 <li v-for="line in receipt.lines" :key="line.lineId" class="receipt-line">
+                  <strong v-if="line.bundleName">{{ line.bundleName }}</strong>
                   <p class="receipt-kitchen-item">
                     <strong class="receipt-qty">{{ line.quantity }}×</strong>
                     <bdi>{{ line.name }}</bdi>
@@ -250,6 +251,7 @@ onUnmounted(() => {
 
               <ul class="receipt-lines" aria-label="Belegpositionen">
                 <li v-for="line in receipt.lines" :key="line.lineId" class="receipt-line">
+                  <strong v-if="line.bundleName">{{ line.bundleName }}</strong>
                   <div class="receipt-row">
                     <span><bdi>{{ line.name }}</bdi></span>
                     <strong class="receipt-amount">{{ formatEuro(line.amountCents) }}</strong>

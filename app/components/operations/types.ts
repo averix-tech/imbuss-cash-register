@@ -152,6 +152,8 @@ export type DailyReport = {
   journalGross?: number
   groups?: ItemTotal[]
   articles?: ItemTotal[]
+  bundles?: ItemTotal[]
+  openPrices?: ItemTotal[]
   operators?: { employeeId: string, name: string, sales: number, revenue: number, reversals: number, reversalCents: number }[]
   drawer?: DrawerCounts
   fiscal?: boolean

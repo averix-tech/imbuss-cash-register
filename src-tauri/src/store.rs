@@ -23,7 +23,7 @@ const MIGRATION_0006: &str = include_str!("../migrations/0006_integrity.sql");
 const MIGRATION_0007: &str = include_str!("../migrations/0007_operations.sql");
 const MIGRATION_0010: &str = include_str!("../migrations/0010_button_art.sql");
 /// Aktuelle Schemaversion (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 16;
+pub const SCHEMA_VERSION: i64 = 17;
 
 mod fiscal;
 pub(crate) use fiscal::CardPinStatus;
@@ -61,6 +61,7 @@ pub(crate) fn ensure_known_schema(conn: &Connection) -> Result<i64, String> {
                 || !table_has_column(conn, "fiscal_receipts", "receipt")?
                 || !table_has_column(conn, "fiscal_events", "event")?
                 || !table_has_column(conn, "payments", "tip_cents")?))
+        || (version >= 17 && !table_has_column(conn, "sale_lines", "bundle_instance")?)
         || (version >= 16 && !table_has_column(conn, "shift_cash_counts", "quantity")?)
         || (version >= 15 && !table_has_column(conn, "sale_lines", "category_label")?)
         || (version >= 14 && !table_has_column(conn, "drawer_openings", "outcome")?)
@@ -152,6 +153,13 @@ pub struct LineExtra {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaleLine {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_name: Option<String>,
+
     pub product_id: String,
     pub name: String,
     pub unit_price_cents: i64,
@@ -261,6 +269,13 @@ pub struct VatBreakdown {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaleLineRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_name: Option<String>,
+
     pub line_id: String,
     pub product_id: String,
     pub name: String,
@@ -576,7 +591,9 @@ impl Store {
         // Der Katalog wird komplett ersetzt. Auch bei einer gleich nummerierten
         // Schema-Erweiterung dürfen keine unbekannten Spalten verloren gehen.
         for (table, count) in [
-            ("catalog_products", 12),
+            ("catalog_products", 13),
+            ("catalog_bundles", 10),
+            ("catalog_bundle_items", 6),
             ("catalog_categories", 3),
             ("catalog_extras", 5),
         ] {
@@ -679,9 +696,9 @@ impl Store {
                 .prepare(
                     "INSERT INTO sale_lines \
                      (sale_id, line_index, line_id, product_id, name, unit_price_cents, quantity, \
-                      extras_json, note, vat_permille, line_total_cents, discount_cents, discounted_gross_cents,category_id,category_label) \
+                      extras_json, note, vat_permille, line_total_cents, discount_cents, discounted_gross_cents,category_id,category_label,bundle_id,bundle_instance,bundle_name,open_price) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, (SELECT category_id FROM catalog_products WHERE product_id=?4),
-                          COALESCE((SELECT c.label FROM catalog_products p JOIN catalog_categories c ON p.category_id=c.id WHERE p.product_id=?4),'Ohne Warengruppe'))",
+                          COALESCE((SELECT c.label FROM catalog_products p JOIN catalog_categories c ON p.category_id=c.id WHERE p.product_id=?4),'Ohne Warengruppe'),?14,?15,?16,COALESCE((SELECT open_price FROM catalog_products WHERE product_id=?4),0))",
                 )
                 .map_err(|e| format!("Positionen konnten nicht vorbereitet werden: {e}"))?;
 
@@ -702,6 +719,9 @@ impl Store {
                     line.gross_cents,
                     line.discount_cents,
                     line.discounted_gross_cents,
+                    line.line.bundle_id,
+                    line.line.bundle_instance,
+                    line.line.bundle_name,
                 ])
                 .map_err(|e| format!("Position konnte nicht gespeichert werden: {e}"))?;
             }
@@ -850,8 +870,8 @@ impl Store {
                 .prepare(
                     "INSERT INTO parked_order_lines \
                      (parked_id, line_index, line_id, product_id, name, unit_price_cents, quantity, \
-                      extras_json, note, vat_permille) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                      extras_json, note, vat_permille,bundle_id,bundle_instance,bundle_name) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,?11,?12,?13)",
                 )
                 .map_err(|e| format!("Parkpositionen konnten nicht vorbereitet werden: {e}"))?;
             for (index, line) in order.lines.iter().enumerate() {
@@ -868,6 +888,9 @@ impl Store {
                     extras_json,
                     line.note,
                     line.vat_rate,
+                    line.bundle_id,
+                    line.bundle_instance,
+                    line.bundle_name,
                 ])
                 .map_err(|e| format!("Parkposition konnte nicht gespeichert werden: {e}"))?;
             }
@@ -1062,9 +1085,9 @@ impl Store {
                 .prepare(
                     "INSERT INTO sale_lines \
                      (sale_id, line_index, line_id, product_id, name, unit_price_cents, quantity, \
-                      extras_json, note, vat_permille, line_total_cents, discount_cents, discounted_gross_cents,category_id,category_label) \
+                      extras_json, note, vat_permille, line_total_cents, discount_cents, discounted_gross_cents,category_id,category_label,bundle_id,bundle_instance,bundle_name,open_price) \
                      VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, (SELECT category_id FROM sale_lines WHERE sale_id=?14 AND line_index=?2),
-                          (SELECT category_label FROM sale_lines WHERE sale_id=?14 AND line_index=?2))",
+                          (SELECT category_label FROM sale_lines WHERE sale_id=?14 AND line_index=?2),?15,?16,?17,(SELECT open_price FROM sale_lines WHERE sale_id=?14 AND line_index=?2))",
                 )
                 .map_err(|e| format!("Stornopositionen konnten nicht vorbereitet werden: {e}"))?;
             for (index, stored) in original.lines.iter().enumerate() {
@@ -1085,6 +1108,9 @@ impl Store {
                     neg(stored.discount_cents)?,
                     neg(stored.discounted_gross_cents)?,
                     request.sale_id,
+                    stored.line.bundle_id,
+                    stored.line.bundle_instance,
+                    stored.line.bundle_name,
                 ])
                 .map_err(|e| format!("Stornoposition konnte nicht gespeichert werden: {e}"))?;
             }
@@ -1356,7 +1382,7 @@ fn load_sale_lines(conn: &Connection, sale_id: i64) -> Result<Vec<StoredSaleLine
     let mut stmt = conn
         .prepare(
             "SELECT line_id, product_id, name, unit_price_cents, quantity, extras_json, note, \
-             vat_permille, line_total_cents, discount_cents, discounted_gross_cents \
+             vat_permille, line_total_cents, discount_cents, discounted_gross_cents,bundle_id,bundle_instance,bundle_name \
              FROM sale_lines WHERE sale_id = ?1 ORDER BY line_index ASC",
         )
         .map_err(|e| format!("Positionen konnten nicht gelesen werden: {e}"))?;
@@ -1374,6 +1400,9 @@ fn load_sale_lines(conn: &Connection, sale_id: i64) -> Result<Vec<StoredSaleLine
                 row.get::<_, i64>(8)?,
                 row.get::<_, i64>(9)?,
                 row.get::<_, i64>(10)?,
+                row.get::<_, Option<String>>(11)?,
+                row.get::<_, Option<String>>(12)?,
+                row.get::<_, Option<String>>(13)?,
             ))
         })
         .map_err(|e| format!("Positionen konnten nicht gelesen werden: {e}"))?
@@ -1392,12 +1421,18 @@ fn load_sale_lines(conn: &Connection, sale_id: i64) -> Result<Vec<StoredSaleLine
         gross_cents,
         discount_cents,
         discounted_gross_cents,
+        bundle_id,
+        bundle_instance,
+        bundle_name,
     ) in rows
     {
         let extras: Vec<LineExtra> = serde_json::from_str(&extras_json)
             .map_err(|_| "Gespeicherte Extras sind ungültig.".to_string())?;
         lines.push(StoredSaleLine {
             line: SaleLine {
+                bundle_id,
+                bundle_instance,
+                bundle_name,
                 product_id,
                 name,
                 unit_price_cents,
@@ -1807,6 +1842,9 @@ fn build_sale_record(
         .lines
         .into_iter()
         .map(|stored| SaleLineRecord {
+            bundle_id: stored.line.bundle_id,
+            bundle_instance: stored.line.bundle_instance,
+            bundle_name: stored.line.bundle_name,
             line_id: stored.line.line_id,
             product_id: stored.line.product_id,
             name: stored.line.name,
@@ -1910,7 +1948,7 @@ fn reversal_info(conn: &Connection, reversal: &SaleHeader) -> Result<ReversalInf
 fn load_parked_lines(conn: &Connection, parked_id: &str) -> Result<Vec<SaleLine>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT line_id, product_id, name, unit_price_cents, quantity, extras_json, note, vat_permille \
+            "SELECT line_id, product_id, name, unit_price_cents, quantity, extras_json, note, vat_permille,bundle_id,bundle_instance,bundle_name \
              FROM parked_order_lines WHERE parked_id = ?1 ORDER BY line_index ASC",
         )
         .map_err(|e| format!("Parkpositionen konnten nicht gelesen werden: {e}"))?;
@@ -1925,17 +1963,35 @@ fn load_parked_lines(conn: &Connection, parked_id: &str) -> Result<Vec<SaleLine>
                 row.get::<_, String>(5)?,
                 row.get::<_, String>(6)?,
                 row.get::<_, i64>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<String>>(9)?,
+                row.get::<_, Option<String>>(10)?,
             ))
         })
         .map_err(|e| format!("Parkpositionen konnten nicht gelesen werden: {e}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("Parkpositionen konnten nicht gelesen werden: {e}"))?;
     let mut lines = Vec::with_capacity(rows.len());
-    for (line_id, product_id, name, unit_price_cents, quantity, extras_json, note, vat_rate) in rows
+    for (
+        line_id,
+        product_id,
+        name,
+        unit_price_cents,
+        quantity,
+        extras_json,
+        note,
+        vat_rate,
+        bundle_id,
+        bundle_instance,
+        bundle_name,
+    ) in rows
     {
         let extras: Vec<LineExtra> = serde_json::from_str(&extras_json)
             .map_err(|_| "Gespeicherte Extras sind ungültig.".to_string())?;
         lines.push(SaleLine {
+            bundle_id,
+            bundle_instance,
+            bundle_name,
             product_id,
             name,
             unit_price_cents,
@@ -2139,7 +2195,7 @@ fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool
     Ok(false)
 }
 
-fn migrate_database(conn: &mut Connection) -> Result<(), String> {
+pub(crate) fn migrate_database(conn: &mut Connection) -> Result<(), String> {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|e| format!("Schemaversion konnte nicht gelesen werden: {e}"))?;
@@ -2165,9 +2221,7 @@ fn migrate_database(conn: &mut Connection) -> Result<(), String> {
         }
         #[cfg(test)]
         tests::migration_step("symbolspalte-angelegt", &tx)?;
-        if version < 9 {
-            catalog::seed_once(&tx)?;
-        }
+
         if version < 11 {
             tx.execute_batch(include_str!("../migrations/0011_settings.sql"))
                 .map_err(|e| format!("Einstellungen konnten nicht angelegt werden: {e}"))?;
@@ -2183,6 +2237,13 @@ fn migrate_database(conn: &mut Connection) -> Result<(), String> {
         if version < 14 {
             tx.execute_batch(include_str!("../migrations/0014_drawer.sql"))
                 .map_err(|e| format!("Ladenöffnungen konnten nicht angelegt werden: {e}"))?;
+        }
+        if version < 17 && !table_has_column(&tx, "catalog_products", "open_price")? {
+            tx.execute_batch(include_str!("../migrations/0017_offers.sql"))
+                .map_err(|e| format!("Aktionen konnten nicht angelegt werden: {e}"))?;
+        }
+        if version < 9 {
+            catalog::seed_once(&tx)?;
         }
         if version < 15 && !table_has_column(&tx, "sale_lines", "category_label")? {
             tx.execute_batch(include_str!("../migrations/0015_categories.sql"))

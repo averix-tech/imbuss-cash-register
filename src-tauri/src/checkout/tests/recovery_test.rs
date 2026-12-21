@@ -236,6 +236,9 @@ fn large_card_request(id: &str) -> SaleRequest {
     let product = catalog::product("bosna").unwrap();
     let lines: Vec<SaleLine> = (0..40)
         .map(|i| SaleLine {
+            bundle_id: None,
+            bundle_instance: None,
+            bundle_name: None,
             product_id: "bosna".into(),
             name: "Bosna".into(),
             unit_price_cents: product.unit_price_cents,
@@ -932,6 +935,9 @@ fn park_bosna_and_ayran(register: &Register, dir: &Path) -> (ParkedOrder, Parked
         id: "park-ayran".into(),
         name: "Tisch Ayran".into(),
         lines: vec![SaleLine {
+            bundle_id: None,
+            bundle_instance: None,
+            bundle_name: None,
             product_id: "ayran".into(),
             name: ayran.name.clone(),
             unit_price_cents: ayran.unit_price_cents,

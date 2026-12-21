@@ -2,20 +2,21 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { ChefHat, Store, Clock3, History, KeyRound, LayoutGrid, PauseCircle, ReceiptText, ShieldAlert, StickyNote, Trash2, Wallet } from '@lucide/vue'
 import '@fontsource-variable/dm-sans'
-import { createDefaultCatalog, normalizeCatalog, type Catalog } from '../domain/catalog'
+import { createDefaultCatalog, normalizeCatalog, type Product, type Catalog } from '../domain/catalog'
 import SetupGuide, { type SetupTarget } from './setup/SetupGuide.vue'
 import { useSetup } from './setup/progress'
 import { deviceErrorText, DEVICE_TIMEOUT_TEXT, DEVICE_TIMEOUTS, isQueueUnclear, withTimeout } from './devices/types'
 import DevicesPanel from './devices/DevicesPanel.vue'
 import CatalogManager from './catalog/CatalogManager.vue'
 import {
-  addProduct, calculateOrderSummary, calculateTotalCents, countItems, createOrderDraft, createParkedOrder, createRequestId,
+  addBundle, matchesBundle, addProduct, calculateOrderSummary, calculateTotalCents, countItems, createOrderDraft, createParkedOrder, createRequestId,
   createSaleRequest, createSaleResult, formatEuro, incrementLine, matchesProduct, removeLine, rateForSelection,
   type Checkout, type OrderDraft, type ParkedOrder, type Payment, type SaleLine,
   type SaleRequest, type SaleResult,
 } from '../domain/register'
 import type { CardMode, LineUpdate, OrderOptionsValue, RegisterStorage, SaleRecord, SaleHistoryEntry, StornoPayload } from './register/types'
 import { historyEntries } from './register/history'
+import OpenPrice from './register/OpenPrice.vue'
 import OrderList from './register/OrderList.vue'
 import ProductGrid from './register/ProductGrid.vue'
 import LineEditor from './register/LineEditor.vue'
@@ -260,6 +261,22 @@ onMounted(() => {
 onUnmounted(() => { clearInterval(timer); clearInterval(backupTimer) })
 
 const catalog = shallowRef(createDefaultCatalog())
+const openProduct = ref<Product>()
+const gridProducts = computed(() => [
+  ...catalog.value.products,
+  ...(catalog.value.bundles ?? []).map(b => ({ ...b, productId: b.id, unitPriceCents: b.priceCents,
+    vatRate: b.items[0]!.vatRate, extras: [] })),
+])
+function selectProduct(product: Product) {
+  const bundle = catalog.value.bundles?.find(b => b.id === product.productId)
+  if (bundle) return edit(() => addBundle(draft.value.lines, bundle))
+  if (product.openPrice) {
+    openProduct.value = product
+    modal.value = 'price'
+    return
+  }
+  edit(() => addProduct(draft.value.lines, product))
+}
 const extrasIds = computed(() => new Set(catalog.value.products.filter(p => p.extras.length).map(p => p.productId)))
 const productsById = computed(() => new Map(catalog.value.products.map(p => [p.productId, p])))
 const draft = ref<OrderDraft>(createOrderDraft([]))
@@ -287,7 +304,7 @@ const sales = ref<SaleHistoryEntry[]>([])
 const phase = ref<'checking' | 'blocked' | 'editing' | 'saving' | 'pending' | 'confirmed'>(
   props.recoverCheckout || props.storage?.getCatalog ? 'checking' : 'editing',
 )
-const modal = ref<'setup' | 'devices' | 'terminal' | 'operations' | 'catalog' | 'park' | 'history' | 'options' | 'line' | 'payment' | 'settlement' | null>(null)
+const modal = ref<'price' | 'setup' | 'devices' | 'terminal' | 'operations' | 'catalog' | 'park' | 'history' | 'options' | 'line' | 'payment' | 'settlement' | null>(null)
 const shiftOpen = ref(false)
 const historyQuery = ref<HistorySearch>({ number: '', date: '' })
 const lastReceipt = ref<{ saleId: number, mode: 'original' | 'copy', kitchen: boolean }>()
@@ -296,7 +313,9 @@ const busy = ref(false)
 const locked = computed(() => phase.value !== 'editing' || busy.value || !!modal.value)
 const selectedLine = ref<SaleLine>()
 const historicalIds = computed(() => new Set(draft.value.lines
-  .filter(line => !matchesProduct(line, productsById.value.get(line.productId)))
+  .filter(line => line.bundleInstance
+    ? !matchesBundle(draft.value.lines, catalog.value.bundles, line)
+    : !matchesProduct(line, productsById.value.get(line.productId)))
   .map(line => line.lineId)))
 const selectedProduct = computed(() => {
   const line = selectedLine.value
@@ -453,7 +472,8 @@ function edit(change: () => SaleLine[], options?: OrderOptionsValue) {
 }
 
 function matchesParkedLine(line: SaleLine, original: SaleLine) {
-  return line.productId === original.productId && line.name === original.name
+  return line.bundleId === original.bundleId && line.bundleInstance === original.bundleInstance && line.bundleName === original.bundleName
+    && line.productId === original.productId && line.name === original.name
     && line.unitPriceCents === original.unitPriceCents && line.vatRate === original.vatRate
     && line.quantity <= original.quantity && line.extras.length === original.extras.length
     && line.extras.every((extra, i) => {
@@ -508,7 +528,7 @@ function saveCatalog(next: Catalog) {
     if (!store.saveCatalog || !store.getCatalog) throw new Error('Sortiment kann nicht gespeichert werden.')
     const updated = new Map(next.products.map(p => [p.productId, p]))
     for (const line of draft.value.lines) {
-      if (matchesProduct(line, updated.get(line.productId))) continue
+      if (line.bundleId ? matchesBundle(draft.value.lines, next.bundles, line) : matchesProduct(line, updated.get(line.productId))) continue
       const original = parked.value?.lines.find(l => l.lineId === line.lineId)
       if (!original || !matchesParkedLine(line, original)) {
         throw new Error('„' + line.name + '“ ist in der offenen Bestellung. Bitte zuerst parken oder kassieren.')
@@ -535,7 +555,7 @@ function updateLine(update: LineUpdate) {
   edit(() => draft.value.lines.map(line => {
     if (line.lineId !== update.lineId) return line
     const product = selectedProduct.value
-    if (!product) return { ...line, note: update.note }
+    if (!product || line.bundleId) return { ...line, note: update.note }
     return { ...line, ...update, vatRate: rateForSelection(product, update.extras) }
   }))
 }
@@ -1353,10 +1373,10 @@ function checkout(direct?: CardMode) {
       </section>
 
       <ProductGrid
-        :products="catalog.products"
+        :products="gridProducts"
         :categories="catalog.categories"
         :disabled="closed || locked || tapGuard === 'sale'"
-        @select="product => edit(() => addProduct(draft.lines, product))"
+        @select="selectProduct"
       />
     </main>
     <div v-if="uncertainCatalog" class="catalog-recovery">
@@ -1368,7 +1388,9 @@ function checkout(direct?: CardMode) {
     <CatalogManager v-if="modal === 'catalog'" :catalog="catalog" :busy="busy || !!uncertainCatalog"
       :inert="!!uncertainCatalog" :blocked-product-ids="blockedProductIds" :error="error"
       @save="saveCatalog" @cancel="closeDialog" />
-    <LineEditor v-if="modal === 'line' && selectedLine" :line="selectedLine" :available-extras="selectedProduct?.extras"
+    <OpenPrice v-if="modal === 'price' && openProduct" :product="openProduct" @close="closeDialog"
+      @confirm="product => edit(() => addProduct(draft.lines, product, { lineId: createRequestId() }))" />
+    <LineEditor v-if="modal === 'line' && selectedLine" :line="selectedLine" :available-extras="selectedLine.bundleId ? [] : selectedProduct?.extras"
       :historical="!selectedProduct" :product="selectedProduct"
       :error="error" @save="updateLine" @cancel="closeDialog" />
     <OrderOptions v-if="modal === 'options'" :note="draft.note" :discount-cents="draft.discountCents"

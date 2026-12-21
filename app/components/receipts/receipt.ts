@@ -65,6 +65,7 @@ export type StoredPayment = Payment & {
 }
 
 export type ReceiptLine = {
+  bundleName?: string
   lineId: string
   quantity: number
   name: string
@@ -164,7 +165,8 @@ function storedLineAmount(line: StoredSaleLine, sign: 1 | -1): number {
 export function buildReceipt(sale: SaleRecord, mode: ReceiptMode): ReceiptModel {
   const isReversal = sale.isReversal === true
   const sign: 1 | -1 = isReversal ? -1 : 1
-  const lines = (sale.lines as readonly StoredSaleLine[]).map(line => ({
+  const lines = (sale.lines as readonly StoredSaleLine[]).map((line, index) => ({
+    ...(line.bundleInstance && line.bundleInstance !== sale.lines[index - 1]?.bundleInstance && { bundleName: line.bundleName }),
     lineId: line.lineId,
     quantity: line.quantity,
     name: receiptText(line.name),
@@ -269,6 +271,7 @@ export function receiptRows(sale: SaleRecord & { business: ReceiptBusiness }, mo
   }
   document.rule()
   for (const line of receipt.lines) {
+    if (line.bundleName) document.text(line.bundleName, { bold: true })
     if (kitchen) document.text(line.quantity + ' × ' + line.name, { bold: true })
     else {
       document.pair(line.name, formatEuro(line.amountCents))

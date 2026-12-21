@@ -313,6 +313,8 @@ pub struct DailyReport {
     pub operators: Vec<OperatorTotal>,
     pub groups: Vec<ItemTotal>,
     pub articles: Vec<ItemTotal>,
+    pub bundles: Vec<ItemTotal>,
+    pub open_prices: Vec<ItemTotal>,
     pub checked_receipts: i64,
     pub journal_gross: i64,
     pub drawer: DrawerCounts,
@@ -2063,6 +2065,8 @@ impl Store {
         {
             return Err(INCONSISTENT.into());
         }
+        let bundles = offer_totals(&conn, &from, &to, employee, true)?;
+        let open_prices = offer_totals(&conn, &from, &to, employee, false)?;
         let operators = operator_totals(&conn, &from, &to, employee)?;
         let mut shifts = shifts;
         if !detail {
@@ -2077,6 +2081,8 @@ impl Store {
             employee_name,
             groups,
             articles,
+            bundles,
+            open_prices,
             operators,
             checked_receipts: stored,
             journal_gross,
@@ -2476,4 +2482,37 @@ fn counts(db: &Connection, id: i64, phase: &str) -> Result<BTreeMap<i64, i64>, S
         .map_err(sql("Münzliste fehlt"))?;
     rows.collect::<Result<_, _>>()
         .map_err(sql("Münzliste fehlt"))
+}
+
+fn offer_totals(
+    conn: &Connection,
+    from: &str,
+    to: &str,
+    employee: Option<&str>,
+    bundles: bool,
+) -> Result<Vec<ItemTotal>, String> {
+    let query = if bundles {
+        format!("SELECT bundle_id,bundle_name,SUM(qty),SUM(gross) FROM (
+            SELECT l.bundle_id,l.bundle_name,MAX(CASE WHEN s.is_reversal THEN -l.quantity ELSE l.quantity END) qty,
+            SUM(l.discounted_gross_cents) gross FROM sale_lines l JOIN sales s ON l.sale_id=s.id
+            WHERE {REPORT_FILTER} AND l.bundle_instance IS NOT NULL GROUP BY s.id,l.bundle_instance)
+            GROUP BY bundle_id,bundle_name ORDER BY bundle_name")
+    } else {
+        format!("SELECT l.product_id,l.name,SUM(CASE WHEN s.is_reversal THEN -l.quantity ELSE l.quantity END),
+            SUM(l.discounted_gross_cents) FROM sale_lines l JOIN sales s ON s.id=l.sale_id WHERE {REPORT_FILTER}
+            AND l.open_price=1 GROUP BY l.product_id,l.name ORDER BY l.name")
+    };
+    let mut stmt = conn.prepare(&query).map_err(sql("Sonderartikel fehlen"))?;
+    let rows = stmt
+        .query_map(params![from, to, employee], |r| {
+            Ok(ItemTotal {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                quantity: r.get(2)?,
+                gross_cents: r.get(3)?,
+            })
+        })
+        .map_err(sql("Sonderartikel fehlen"))?;
+    rows.collect::<Result<_, _>>()
+        .map_err(sql("Sonderartikel fehlen"))
 }

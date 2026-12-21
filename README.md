@@ -617,3 +617,18 @@ wählen. Die Stückzahlen für Scheine und Münzen von 500 € bis 1 Cent eingeb
 Gesamtbetrag prüfen und **Übernehmen** antippen. Eine direkte Änderung der
 Summe verwirft die Liste. Die gespeicherten Listen stehen im CSV und auf dem
 gedruckten Schichtabschluss.
+
+## Aktionen und freie Artikel
+
+Unter **Sortiment → Aktionen → + Aktion** Name, Taste, Warengruppe und
+Komponenten wählen. Den Bruttopreis eingeben. Die Aufteilung folgt den
+Listenpreisen, verbleibende Cent gehen an die größten Reste. Teilpreise
+bei Bedarf ändern. Jeder Anteil muss mindestens einen Cent betragen.
+**Übernehmen** und im Sortiment **Speichern** wählen. An der Kasse ändert
+eine Mengenänderung alle Teile derselben Aktion. Der Bericht weist Aktionen
+zusätzlich aus. Die Umsätze zählen bei den jeweiligen Komponenten.
+
+Für **Diverses** einen Artikel je Steuersatz ohne Extras anlegen und
+**Freier Preis und Text beim Verkauf** aktivieren. An der Kasse den
+passenden Steuersatz wählen, Text und Preis eingeben und übernehmen.
+Im Bericht unter **Freie Artikel** prüfen.

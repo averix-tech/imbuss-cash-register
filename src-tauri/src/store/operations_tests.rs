@@ -53,6 +53,9 @@ impl Drop for TempDb {
 fn line(product_id: &str, quantity: i64) -> SaleLine {
     let product = catalog::product(product_id).unwrap();
     SaleLine {
+        bundle_id: None,
+        bundle_instance: None,
+        bundle_name: None,
         product_id: product.product_id,
         name: product.name,
         unit_price_cents: product.unit_price_cents,

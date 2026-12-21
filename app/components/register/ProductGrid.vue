@@ -88,11 +88,11 @@ const gridRows = computed(() =>
           class="product-button"
           :style="entry.style"
           :disabled="disabled"
-          :aria-label="`${entry.label} hinzufügen, ${formatEuro(entry.product.unitPriceCents)}`"
+          :aria-label="`${entry.label} hinzufügen, ${entry.product.openPrice ? 'Freier Preis' : formatEuro(entry.product.unitPriceCents)}`"
           @click="emit('select', entry.product)"
         >
           <span class="product-name">{{ entry.label }}</span>
-          <span class="product-price">{{ formatEuro(entry.product.unitPriceCents) }}</span>
+          <span class="product-price">{{ entry.product.openPrice ? 'Freier Preis' : formatEuro(entry.product.unitPriceCents) }}</span>
           <ProductArt class="art" :product-id="entry.product.productId" :name="entry.product.name" :art="entry.product.buttonArt" />
         </button>
       </div>

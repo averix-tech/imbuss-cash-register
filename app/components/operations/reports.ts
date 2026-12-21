@@ -45,7 +45,7 @@ export function reportRows(report: DailyReport, part: 'report' | 'groups' | Shif
       doc.pair(p.reversals + ' Stornos', formatEuro(p.reversalCents))
     }
   } else if (part === 'groups') {
-    for (const [heading, rows] of [['Warengruppen', report.groups], ['Artikel', report.articles]] as const) {
+    for (const [heading, rows] of [['Warengruppen', report.groups], ['Artikel', report.articles], ['Aktionen', report.bundles], ['Freie Artikel', report.openPrices]] as const) {
       doc.text(heading, { bold: true })
       for (const row of rows ?? []) doc.pair(row.quantity + ' × ' + row.name, formatEuro(row.grossCents))
     }

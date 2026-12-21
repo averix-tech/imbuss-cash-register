@@ -385,7 +385,7 @@ export function dailyReportCsv(report: DailyReport): string {
     lines.push(row(['Name', 'Verkäufe', 'Umsatz', 'Stornos', 'Stornobetrag']))
     for (const p of report.operators) lines.push(row([p.name, raw(String(p.sales)), amount(p.revenue), raw(String(p.reversals)), amount(p.reversalCents)]))
   }
-  for (const [label, items] of [['Warengruppen', report.groups], ['Artikel', report.articles]] as const) {
+  for (const [label, items] of [['Warengruppen', report.groups], ['Artikel', report.articles], ['Aktionen', report.bundles], ['Freie Artikel', report.openPrices]] as const) {
     if (!items) continue
     lines.push(row([label, 'Menge', 'Brutto']))
     for (const item of items) lines.push(row([item.name, raw(String(item.quantity)), amount(item.grossCents)]))

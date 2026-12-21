@@ -293,3 +293,9 @@ darf keinen Ladenimpuls auslösen.
 Am Touchscreen Stückzahlen für 500 €, 5 € und 1 Cent eingeben. Anzeige,
 Übernahme, korrigierte Stückzahlen, CSV und gedruckten Schichtabschluss
 vergleichen. Auch den Abschluss mit direkt eingegebener Summe prüfen.
+
+### Aktionen und freie Artikel
+
+Eine Aktion mit zwei Steuersätzen, einen freien Artikel und einen Rabatt
+erfassen. Gruppierung auf Kundenbeleg und Küchenbon, Teilbeträge, Steuer
+und Gruppenprüfung vor und nach Storno vergleichen.

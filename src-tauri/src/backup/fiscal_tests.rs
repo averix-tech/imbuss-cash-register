@@ -103,6 +103,9 @@ pub(super) fn bosna(id: &str) -> SaleRequest {
         employee_id: None,
         request_id: id.into(),
         lines: vec![SaleLine {
+            bundle_id: None,
+            bundle_instance: None,
+            bundle_name: None,
             product_id: "bosna".into(),
             name: "Bosna".into(),
             unit_price_cents: product.unit_price_cents,

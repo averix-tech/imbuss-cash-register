@@ -43,6 +43,9 @@ impl Drop for TempDb {
 fn product_line(product_id: &str, line_id: &str, quantity: i64) -> SaleLine {
     let product = catalog::product(product_id).expect("Testprodukt fehlt im Katalog");
     SaleLine {
+        bundle_id: None,
+        bundle_instance: None,
+        bundle_name: None,
         product_id: product.product_id,
         name: product.name,
         unit_price_cents: product.unit_price_cents,
@@ -282,6 +285,9 @@ fn rejects_empty_and_invalid_requests() {
         .save_demo_sale(request("overflow-line", vec![expensive]))
         .is_err());
     let huge1 = SaleLine {
+        bundle_id: None,
+        bundle_instance: None,
+        bundle_name: None,
         product_id: "bosna".into(),
         name: "Bosna".into(),
         unit_price_cents: i64::MAX / 2,
@@ -658,6 +664,9 @@ fn parks_multiple_named_orders_and_resumes_after_restart() {
     let db = TempDb::new("parked");
     let extra_product = catalog::product("bosna").unwrap();
     let mut extra_line = SaleLine {
+        bundle_id: None,
+        bundle_instance: None,
+        bundle_name: None,
         product_id: extra_product.product_id,
         name: extra_product.name,
         unit_price_cents: extra_product.unit_price_cents,
@@ -783,6 +792,9 @@ fn mixed_vat_and_discount_remainder_are_cent_accurate() {
     // Reine Rechenprüfung unabhängig vom aktuellen Kataloginhalt.
     let lines = vec![
         SaleLine {
+            bundle_id: None,
+            bundle_instance: None,
+            bundle_name: None,
             product_id: "a".into(),
             name: "A".into(),
             unit_price_cents: 100,
@@ -793,6 +805,9 @@ fn mixed_vat_and_discount_remainder_are_cent_accurate() {
             vat_rate: 100,
         },
         SaleLine {
+            bundle_id: None,
+            bundle_instance: None,
+            bundle_name: None,
             product_id: "b".into(),
             name: "B".into(),
             unit_price_cents: 100,
@@ -803,6 +818,9 @@ fn mixed_vat_and_discount_remainder_are_cent_accurate() {
             vat_rate: 200,
         },
         SaleLine {
+            bundle_id: None,
+            bundle_instance: None,
+            bundle_name: None,
             product_id: "c".into(),
             name: "C".into(),
             unit_price_cents: 100,
@@ -1971,6 +1989,7 @@ fn find<'a>(catalog: &'a mut catalog::Catalog, id: &str) -> &'a mut catalog::Cat
 
 fn langos() -> catalog::CatalogProduct {
     catalog::CatalogProduct {
+        open_price: false,
         product_id: "langos".into(),
         name: "Lángos".into(),
         unit_price_cents: 550,
@@ -2007,6 +2026,9 @@ fn catalog_line(product: &catalog::CatalogProduct, line_id: &str, extras: &[usiz
         })
         .collect();
     SaleLine {
+        bundle_id: None,
+        bundle_instance: None,
+        bundle_name: None,
         product_id: product.product_id.clone(),
         name: product.name.clone(),
         unit_price_cents: product.unit_price_cents,
@@ -2121,7 +2143,12 @@ fn phase_two_database_gets_catalog_without_touching_history() {
     }
     exec(
         &db,
-        "DROP TABLE catalog_extras; DROP TABLE catalog_products; DROP TABLE catalog_categories; \
+        "DROP TABLE catalog_bundle_items; DROP TABLE catalog_bundles;
+         ALTER TABLE sale_lines DROP COLUMN bundle_id; ALTER TABLE sale_lines DROP COLUMN bundle_instance;
+         ALTER TABLE sale_lines DROP COLUMN bundle_name; ALTER TABLE sale_lines DROP COLUMN open_price;
+         ALTER TABLE parked_order_lines DROP COLUMN bundle_id; ALTER TABLE parked_order_lines DROP COLUMN bundle_instance;
+         ALTER TABLE parked_order_lines DROP COLUMN bundle_name;
+         DROP TABLE catalog_extras; DROP TABLE catalog_products; DROP TABLE catalog_categories; \
          DROP TABLE catalog_meta; PRAGMA user_version = 4;",
     );
     let before = count(&db, "SELECT SUM(total_cents) FROM sales");
@@ -2143,7 +2170,12 @@ fn failed_catalog_migration_keeps_previous_schema() {
     }
     exec(
         &db,
-        "DROP TABLE catalog_extras; DROP TABLE catalog_products; DROP TABLE catalog_categories; \
+        "DROP TABLE catalog_bundle_items; DROP TABLE catalog_bundles;
+         ALTER TABLE sale_lines DROP COLUMN bundle_id; ALTER TABLE sale_lines DROP COLUMN bundle_instance;
+         ALTER TABLE sale_lines DROP COLUMN bundle_name; ALTER TABLE sale_lines DROP COLUMN open_price;
+         ALTER TABLE parked_order_lines DROP COLUMN bundle_id; ALTER TABLE parked_order_lines DROP COLUMN bundle_instance;
+         ALTER TABLE parked_order_lines DROP COLUMN bundle_name;
+         DROP TABLE catalog_extras; DROP TABLE catalog_products; DROP TABLE catalog_categories; \
          DROP TABLE catalog_meta; PRAGMA user_version = 4; \
          CREATE TABLE catalog_extras (sabotage INTEGER);",
     );
@@ -3286,4 +3318,88 @@ fn schema_ten_time_entries_append_only_and_sequence() {
         .execute("UPDATE time_entries SET note='x'", [])
         .is_err());
     assert!(conn.execute("DELETE FROM time_entries", []).is_err());
+}
+
+#[test]
+fn schema_ten_offers_preserve_parked_prices_and_reject_partial_bundles() {
+    let db = TempDb::new("aktionen");
+    drop(Store::open(&db.path).unwrap());
+    exec(&db,"DROP TABLE catalog_bundle_items; DROP TABLE catalog_bundles;
+ ALTER TABLE catalog_products DROP COLUMN open_price;
+ ALTER TABLE sale_lines DROP COLUMN open_price;
+ ALTER TABLE sale_lines DROP COLUMN bundle_id; ALTER TABLE sale_lines DROP COLUMN bundle_instance; ALTER TABLE sale_lines DROP COLUMN bundle_name;
+ ALTER TABLE parked_order_lines DROP COLUMN bundle_id; ALTER TABLE parked_order_lines DROP COLUMN bundle_instance; ALTER TABLE parked_order_lines DROP COLUMN bundle_name;
+ DROP TABLE settings; DROP TABLE settings_requests; PRAGMA user_version=10;");
+    let store = Store::open(&db.path).unwrap();
+    let mut cat = store.get_catalog().unwrap();
+    let product = find(&mut cat, "bosna");
+    product.open_price = true;
+    product.extras.clear();
+    let mut free = product_line("bosna", "free", 1);
+    free.name = "Sonderwunsch".into();
+    free.unit_price_cents = 313;
+    let mut order = parked("combo", "Menü");
+    order.note.clear();
+    order.discount_cents = 0;
+    let mut items = vec![];
+    for l in &mut order.lines {
+        l.bundle_id = Some("aktion".into());
+        l.bundle_instance = Some("eins".into());
+        l.bundle_name = Some("Menü".into());
+        l.quantity = 1;
+        l.unit_price_cents = 200;
+        l.extras.clear();
+        items.push(catalog::BundleItem {
+            product_id: l.product_id.clone(),
+            name: l.name.clone(),
+            price_cents: l.unit_price_cents,
+            vat_rate: l.vat_rate,
+        });
+    }
+    cat.bundles.push(catalog::Bundle {
+        id: "aktion".into(),
+        name: "Menü".into(),
+        button_label: "".into(),
+        category_id: cat.categories[0].id.clone(),
+        button_color: "auto".into(),
+        button_art: "auto".into(),
+        visible: true,
+        archived: false,
+        price_cents: 400,
+        items,
+    });
+    let mut cat = store.save_catalog(cat).unwrap();
+    assert_eq!(cat, store.get_catalog().unwrap());
+    store
+        .save_demo_sale(payable_request("free", vec![free.clone()]))
+        .unwrap();
+    free.vat_rate = 200;
+    assert!(store
+        .save_demo_sale(payable_request("fake", vec![free]))
+        .is_err());
+    store.park_order(&order).unwrap();
+    assert_eq!(
+        store.get_parked_order("combo").unwrap().unwrap().lines,
+        order.lines
+    );
+    let mut partial = order.lines.clone();
+    partial.pop();
+    assert!(store
+        .save_demo_sale(payable_request("partial", partial))
+        .is_err());
+    cat.bundles[0].archived = true;
+    store.save_catalog(cat).unwrap();
+    let mut sale = payable_request("sale", order.lines);
+    assert!(store.save_demo_sale(sale.clone()).is_err());
+    sale.parked_order_id = Some("combo".into());
+    store.save_demo_sale(sale.clone()).unwrap();
+    let mut changed = sale.clone();
+    changed.lines[0].bundle_instance = Some("zwei".into());
+    assert!(store.status(&changed).is_err());
+    let report = store
+        .daily_report("2000-01-01T00:00:00Z", "2099-01-01T00:00:00Z")
+        .unwrap();
+    assert_eq!(report.bundles[0].quantity, 1);
+    assert_eq!(report.bundles[0].gross_cents, 400);
+    assert_eq!(report.open_prices[0].gross_cents, 313);
 }

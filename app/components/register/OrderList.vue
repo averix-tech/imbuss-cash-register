@@ -119,12 +119,13 @@ watch(
 
   <ul v-else ref="list" class="order-lines" aria-label="Bestellpositionen">
     <li
-      v-for="line in lines"
+      v-for="(line, index) in lines"
       :key="lineKey(line)"
       class="order-line"
       :data-line-id="lineKey(line)"
       :data-product-id="line.productId"
     >
+      <strong v-if="line.bundleInstance && line.bundleInstance !== lines[index - 1]?.bundleInstance" class="bundle-title">{{ line.bundleName }}</strong>
       <div class="line-top">
         <div class="line-title">
           <strong>{{ line.name }}</strong>
@@ -180,7 +181,7 @@ watch(
             :aria-label="`${lineLabel(line)} bearbeiten`"
             @click="emit('edit', lineKey(line))"
           >
-            <span v-if="extrasIds?.has(line.productId) && !historicalIds?.has(line.lineId)">Extras</span>
+            <span v-if="!line.bundleId && extrasIds?.has(line.productId) && !historicalIds?.has(line.lineId)">Extras</span>
             <Pencil v-else :size="18" />
           </button>
           <button
@@ -257,6 +258,7 @@ watch(
   align-items: center;
   gap: 10px;
 }
+.bundle-title { display: block; padding: 6px; background: #eaf2ff; color: #164eb2; border-radius: 6px; }
 .line-top {
   justify-content: space-between;
   align-items: baseline;

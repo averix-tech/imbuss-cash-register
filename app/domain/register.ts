@@ -1,9 +1,12 @@
 import { hasVisibleContent } from './visibleText'
-import { PRODUCTS, vatRateFor, type CatalogProduct, type Product, type ProductExtra, type VatRate } from './catalog'
+import { PRODUCTS, vatRateFor, type Bundle, type CatalogProduct, type Product, type ProductExtra, type VatRate } from './catalog'
 
 export type { ProductExtra, VatRate } from './catalog'
 
 export type SaleLine = {
+  bundleId?: string
+  bundleInstance?: string
+  bundleName?: string
   lineId: string
   productId: string
   name: string
@@ -238,6 +241,7 @@ function cloneExtra(extra: ProductExtra): ProductExtra {
 function cloneLine(line: SaleLine): SaleLine {
   return {
     lineId: line.lineId,
+    ...(line.bundleId && { bundleId: line.bundleId, bundleInstance: line.bundleInstance, bundleName: line.bundleName }),
     productId: line.productId,
     name: line.name,
     unitPriceCents: line.unitPriceCents,
@@ -256,6 +260,7 @@ function deepFreezeLine(line: SaleLine): SaleLine {
   const extras = Object.freeze(line.extras.map(deepFreezeExtra)) as ProductExtra[]
   return Object.freeze({
     lineId: line.lineId,
+    ...(line.bundleId && { bundleId: line.bundleId, bundleInstance: line.bundleInstance, bundleName: line.bundleName }),
     productId: line.productId,
     name: line.name,
     unitPriceCents: line.unitPriceCents,
@@ -376,7 +381,7 @@ export function rateForSelection(product: Product, extras: readonly ProductExtra
 /** Wie catalog::matches_product. Die Beschriftung der Taste ist kein Verkaufsmerkmal. */
 export function matchesProduct(line: SaleLine, product?: CatalogProduct): boolean {
   return !!product && !product.archived && product.productId === line.productId
-    && product.name === line.name && product.unitPriceCents === line.unitPriceCents
+    && (product.openPrice ? !line.extras.length : product.name === line.name && product.unitPriceCents === line.unitPriceCents)
     && rateForSelection(product, line.extras) === line.vatRate
     && line.extras.every(item => product.extras.some(extra =>
       extra.id === item.id && extra.name === item.name && extra.priceCents === item.priceCents,
@@ -405,7 +410,7 @@ export function addProduct(
 
   if (isPlain && options.lineId === undefined) {
     const existingIndex = nextLines.findIndex(line =>
-      line.productId === product.productId
+      !line.bundleInstance && line.productId === product.productId
       && line.name === product.name
       && line.unitPriceCents === product.unitPriceCents
       && line.vatRate === product.vatRate
@@ -456,8 +461,9 @@ export function setLineQuantity(
   if (quantity === 0) {
     return removeLine(lines, lineId)
   }
+  const instance = lines.find(line => line.lineId === lineId)?.bundleInstance
   return lines.map(line =>
-    line.lineId === lineId ? { ...cloneLine(line), quantity } : cloneLine(line),
+    line.lineId === lineId || (instance && line.bundleInstance === instance) ? { ...cloneLine(line), quantity } : cloneLine(line),
   )
 }
 
@@ -480,8 +486,9 @@ export function incrementLine(
 
 /** Entfernt eine Position anhand ihrer lineId vollständig aus der Bestellung. */
 export function removeLine(lines: readonly SaleLine[], lineId: string): SaleLine[] {
+  const instance = lines.find(line => line.lineId === lineId)?.bundleInstance
   return lines
-    .filter(line => line.lineId !== lineId)
+    .filter(line => line.lineId !== lineId && (!instance || instance !== line.bundleInstance))
     .map(cloneLine)
 }
 
@@ -935,4 +942,22 @@ export function nextRequestId(
     return activeRequestId
   }
   return generate()
+}
+
+export function addBundle(lines: readonly SaleLine[], b: Bundle): SaleLine[] {
+  const bundleInstance = createRequestId()
+  return [...lines, ...b.items.map(i => ({
+    lineId: createRequestId(), productId: i.productId, name: i.name, quantity: 1,
+    unitPriceCents: i.priceCents, vatRate: i.vatRate, extras: [], note: '',
+    bundleInstance, bundleId: b.id, bundleName: b.name,
+  }))]
+}
+
+export function matchesBundle(lines: readonly SaleLine[], bundles: readonly Bundle[] | undefined, line: SaleLine) {
+  const bundle = bundles?.find(b => b.id === line.bundleId && !b.archived)
+  const group = lines.filter(l => l.bundleInstance === line.bundleInstance)
+  return bundle && bundle.name === line.bundleName && bundle.items.length === group.length && bundle.items.every((i, index) => {
+    const part = group[index]!
+    return i.productId === part.productId && i.name === part.name && i.priceCents === part.unitPriceCents && i.vatRate === part.vatRate
+  })
 }

@@ -2,6 +2,7 @@
 import {
   Archive, ArchiveRestore, ArrowDown, ArrowUp, Check, Eye, EyeOff, FolderPlus, ImagePlus, Plus, Trash2, TriangleAlert, X,
 } from '@lucide/vue'
+import OffersEditor from './OffersEditor.vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   BUTTON_COLORS,
@@ -107,13 +108,14 @@ function guarded(action: () => void): void {
 
 const blockedIds = computed(() => new Set(props.blockedProductIds ?? []))
 /** Verkaufskonditionen des gewählten Artikels sind wegen der offenen Bestellung gesperrt. */
+const offers = ref(false)
 const conditionsLocked = computed(() => !!selectedProductId.value && blockedIds.value.has(selectedProductId.value))
 
 const selectedCategoryId = ref<string>(draft.value.categories[0]?.id ?? ARCHIVE)
 const selectedProductId = ref<string | null>(null)
 
 function contentOf(catalog: Catalog): string {
-  return JSON.stringify({ categories: catalog.categories, products: catalog.products })
+  return JSON.stringify({ categories: catalog.categories, products: catalog.products, bundles: catalog.bundles ?? [] })
 }
 
 function reset(): void {
@@ -259,6 +261,16 @@ function removeCategory(): void {
 function defaultVatRate(categoryId: string): VatRate {
   const rates = new Set(draft.value.products.filter(entry => entry.categoryId === categoryId).map(entry => entry.vatRate))
   return rates.size === 1 ? [...rates][0]! : 20
+}
+
+function toggleOpenPrice() {
+  const item = product.value
+  if (!item || item.extras.length || conditionsLocked.value) return
+  item.openPrice = !item.openPrice
+  if (item.openPrice && !item.unitPriceCents) {
+    item.unitPriceCents = 1
+    delete priceTexts.value[issueKey.product(item.productId, 'price')]
+  }
 }
 
 function addProduct(): void {
@@ -489,6 +501,7 @@ function discard(): void {
 function onKeydown(event: KeyboardEvent): void {
   // Die offene Galerie verarbeitet Escape selbst.
   if (event.key !== 'Escape' || galleryProductId.value) return
+  if (offers.value) { offers.value = false; return }
   event.stopPropagation()
   // Ein gehaltenes oder doppeltes Escape nach dem Schließen der Galerie schließt nicht den Editor.
   if (galleryGuard.value || event.repeat) return
@@ -526,7 +539,7 @@ onUnmounted(() => {
     aria-labelledby="catalog-manager-title"
     tabindex="-1"
   >
-    <header class="cm-head" :inert="confirmDiscard || !!galleryProduct">
+    <header class="cm-head" :inert="offers || confirmDiscard || !!galleryProduct">
       <div>
         <p class="eyebrow">Einstellungen</p>
         <h2 id="catalog-manager-title">Sortiment &amp; Kassentasten</h2>
@@ -541,6 +554,7 @@ onUnmounted(() => {
         <span v-else>Alles gespeichert</span>
       </p>
       <div class="head-actions">
+        <button type="button" class="secondary-button" :disabled="busy" @click="offers = true">Aktionen</button>
         <button type="button" class="secondary-button cancel-button" :disabled="busy" @click="requestCancel">
           <X :size="19" aria-hidden="true" /> Schließen
         </button>
@@ -558,7 +572,7 @@ onUnmounted(() => {
       </button>
     </p>
 
-    <fieldset class="cm-body" :disabled="busy || confirmDiscard" :inert="!!galleryProduct">
+    <fieldset class="cm-body" :disabled="busy || confirmDiscard || offers" :inert="!!galleryProduct || offers">
       <legend class="sr-only">Sortiment bearbeiten</legend>
 
       <!-- Warengruppen -->
@@ -821,12 +835,13 @@ onUnmounted(() => {
 
         <div class="field-pair">
           <div class="field">
-            <label for="cm-price">Preis brutto <span class="req">Pflicht</span></label>
+            <label for="cm-price">{{ product.openPrice ? 'Freier Preis' : 'Preis brutto' }} <span v-if="!product.openPrice" class="req">Pflicht</span></label>
             <div class="money">
               <span aria-hidden="true">€</span>
-              <input
+              <span v-if="product.openPrice">Bei Verkauf</span>
+              <input v-else
                 id="cm-price"
-                :disabled="conditionsLocked"
+                :disabled="conditionsLocked || product.openPrice"
                 :value="priceText(issueKey.product(product.productId, 'price'), product.unitPriceCents)"
                 :aria-invalid="!!fieldError(issueKey.product(product.productId, 'price'))"
                 aria-describedby="cm-price-error"
@@ -935,7 +950,11 @@ onUnmounted(() => {
           </div>
         </div>
 
-        <div class="field extras">
+        <label class="price-toggle">
+          <input type="checkbox" :checked="!!product.openPrice" :disabled="conditionsLocked || !!product.extras.length"
+            @change="toggleOpenPrice"> Freier Preis und Text beim Verkauf (ohne Extras)
+        </label>
+        <div v-if="!product.openPrice" class="field extras">
           <div class="extras-head">
             <span id="cm-extras" class="label">Extras &amp; Beilagen <span class="hint-inline">{{ product.extras.length }} / {{ MAX_EXTRAS_PER_PRODUCT }}</span></span>
             <button
@@ -1011,6 +1030,7 @@ onUnmounted(() => {
       </section>
     </fieldset>
 
+    <OffersEditor v-if="offers" :catalog="draft" @close="offers = false" @apply="value => { draft.bundles = value; offers = false }" />
     <SymbolGallery
       v-if="galleryProduct && !confirmDiscard"
       :key="galleryProduct.productId"
@@ -1395,4 +1415,9 @@ input:disabled { background: #eef1f5; color: var(--muted); }
   .column { overflow: visible; }
   .cm-head { flex-wrap: wrap; }
 }
+</style>
+
+<style scoped>
+.price-toggle { display: flex; align-items: center; gap: 8px; min-height: 52px; }
+.price-toggle input { width: 24px; height: 24px; }
 </style>

@@ -1604,11 +1604,26 @@ pub fn verify_backup(dir: &Path) -> Result<i64, String> {
             return Err(INVALID.into());
         }
     }
-    // Schema 9 hat dasselbe Journal und dieselben Fiskaldaten. Die neue
-    // Symbolspalte ergänzt erst die Probeöffnung auf einer separaten Kopie.
-    if !matches!(ensure_known_schema(&ledger)?, 9..=SCHEMA_VERSION) {
+    // Vorversionen haben dasselbe Journal, aber noch keine Zusatzspalten.
+    // Auf der Sicherung selbst bleibt ausschließlich der Lesezugriff offen.
+    let version = ensure_known_schema(&ledger)?;
+    if !(9..=SCHEMA_VERSION).contains(&version) {
         return Err(INVALID.into());
     }
+    let ledger = if version < SCHEMA_VERSION {
+        let mut copy = Connection::open_in_memory().map_err(sql_failure)?;
+        let result = rusqlite::backup::Backup::new(&ledger, &mut copy)
+            .map_err(sql_failure)?
+            .step(-1)
+            .map_err(sql_failure)?;
+        if !matches!(result, rusqlite::backup::StepResult::Done) {
+            return Err(IO.into());
+        }
+        crate::store::migrate_database(&mut copy).map_err(classified)?;
+        copy
+    } else {
+        ledger
+    };
     check_journal_complete(&ledger).map_err(classified)?;
     // Beträge, Zeitpunkte, Baranteile und Zuordnungen müssen übereinstimmen.
     Store::verify_journal(&ledger).map_err(classified)?;
@@ -2696,6 +2711,9 @@ mod tests {
             employee_id: None,
             request_id: id.into(),
             lines: vec![SaleLine {
+                bundle_id: None,
+                bundle_instance: None,
+                bundle_name: None,
                 product_id: "bosna".into(),
                 name: "Bosna".into(),
                 unit_price_cents: product.unit_price_cents,
@@ -3967,6 +3985,25 @@ mod tests {
             .verify_employee_pin(d, "1", "1234")
             .unwrap_err()
             .contains("30 Sekunden"));
+    }
+
+    #[test]
+    fn version_ten_backup_and_reservation_survive_upgrade() {
+        let d = Directory::new();
+        let r = Register::default();
+        r.recover(&d.0).unwrap();
+        reserve_cash(&r, &d.0, "legacy-ten", None);
+        drop(r);
+        let db = d.0.join("demo.sqlite3");
+        sql(&db, include_str!("store/v10_fixture.sql"));
+        let original = fs::read(&db).unwrap();
+        verify_backup(&d.0).unwrap();
+        assert_eq!(original, fs::read(&db).unwrap());
+        let r = Register::default();
+        let pending = r.recover(&d.0).unwrap().unwrap();
+        assert_eq!(pending.request.request_id, "legacy-ten");
+        let sale = r.save(planned(&pending.request), None).unwrap();
+        assert_eq!(r.get_receipt(&d.0, sale.sale_id).unwrap().employee_id, None);
     }
 
     #[test]

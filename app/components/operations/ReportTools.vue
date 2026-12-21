@@ -95,7 +95,7 @@ async function print(part: 'report' | 'groups' | Shift) {
     </table>
   </section>
   <div v-if="report" class="report-grid">
-    <section v-for="(rows, title) in { Warengruppen: report.groups, Artikel: report.articles }" :key="title" class="card">
+    <section v-for="(rows, title) in { Warengruppen: report.groups, Artikel: report.articles, Aktionen: report.bundles, 'Freie Artikel': report.openPrices }" :key="title" class="card">
       <h4>{{ title }}</h4>
       <table class="data-table">
         <thead><tr><th>Name</th><th>Menge</th><th>Brutto</th></tr></thead>
