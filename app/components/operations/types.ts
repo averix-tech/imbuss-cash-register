@@ -166,7 +166,15 @@ export type DailyReport = {
   journal: JournalEntry[]
 }
 
-export type Settings = { keyboard: 'auto' | 'always' | 'off' }
+export type Settings = {
+  keyboard: 'auto' | 'always' | 'off'
+  receiptPrint?: 'dialog' | 'direct'
+  automatic?: 'always' | 'never' | 'byMethod' | 'fromAmount'
+  cash?: boolean
+  card?: boolean
+  minCents?: number
+  kitchen?: 'always' | 'never'
+}
 
 /**
  * Adapter für Schichten, Kassenbewegungen und Tagesberichte. Die Oberfläche

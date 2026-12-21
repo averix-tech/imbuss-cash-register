@@ -27,7 +27,7 @@ import TerminalSettings from './payments/TerminalSettings.vue'
 import PaymentDialog from './register/PaymentDialog.vue'
 import OperationsDialog from './operations/OperationsDialog.vue'
 import ReceiptDialog from './receipts/ReceiptDialog.vue'
-import { formatReceiptTime, type HistorySearch, type ReceiptBusiness, type ReceiptMode } from './receipts/receipt'
+import { automaticJobs, receiptRows, formatReceiptTime, type HistorySearch, type ReceiptBusiness, type ReceiptMode } from './receipts/receipt'
 import { cardPinMissing } from './fiscal/fiscal'
 import type { FiscalOutage } from './fiscal/types'
 import OperatorSwitch from './staff/OperatorSwitch.vue'
@@ -656,6 +656,47 @@ function showHistory(ids: number[] = [], query = historyQuery.value) {
   void run(store => loadPage(store, ids, query))
 }
 
+type Printable = SaleRecord & { business: ReceiptBusiness }
+const printNotice = ref('')
+const printing = ref(0)
+let printQueue = Promise.resolve()
+
+async function directPrint(sale: Printable, mode: ReceiptMode) {
+  const devices = props.storage?.devices
+  if (settings.value.receiptPrint !== 'direct' || !devices?.printReceipt) return false
+  if (setup.queue.value) throw new Error('Zuerst die Windows-Warteschlange unter Geräte prüfen.')
+  try {
+    const sent = await withTimeout(devices.printReceipt(sale.saleId, mode, receiptRows(sale, mode)),
+      DEVICE_TIMEOUTS.print, 'Druckergebnis unklar. Warteschlange prüfen.')
+    if (sent && mode === 'original' && lastReceipt.value?.saleId === sale.saleId) lastReceipt.value.mode = 'copy'
+    return sent
+  } catch (problem) {
+    if (isQueueUnclear(problem)) {
+      setup.confirmed.value = false
+      setup.mark('queue', 'print')
+      if (setup.config.value) void devices.setDeviceTested(setup.config.value, false).catch(() => undefined)
+    }
+    throw new Error(deviceErrorText(problem) || 'Druck fehlgeschlagen. Bitte Gerät prüfen.', { cause: problem })
+  }
+}
+
+// Nur nach einer neuen Bestätigung. Der nächste Verkauf wartet nie auf den Druck.
+function printAfterBooking(saleId: number) {
+  const get = props.storage?.getReceipt
+  if (!get || settings.value.receiptPrint !== 'direct' || !props.storage?.devices?.printReceipt) return
+  const rules = { ...settings.value }
+  printing.value++
+  printQueue = printQueue.then(async () => {
+    const sale = await bounded(get(saleId))
+    if (sale.saleId !== saleId) throw new Error('Falscher Beleg geladen.')
+    for (const mode of automaticJobs(rules, sale)) {
+      if (!await directPrint(sale, mode)) break
+    }
+  }).catch(problem => {
+    printNotice.value = 'Druck für Nr. ' + saleId + ' prüfen. ' + detail(problem)
+  }).finally(() => { printing.value-- })
+}
+
 async function showReceipt({ saleId, mode }: { saleId: number, mode: ReceiptMode }) {
   if (busy.value || !props.storage?.getReceipt) return
   busy.value = true
@@ -663,6 +704,10 @@ async function showReceipt({ saleId, mode }: { saleId: number, mode: ReceiptMode
   try {
     const sale = await bounded(props.storage.getReceipt(saleId))
     if (sale.saleId !== saleId || !sale.business) throw new Error('Der geladene Beleg stimmt nicht überein.')
+    if (await directPrint(sale, mode)) {
+      printNotice.value = 'Druckauftrag gesendet. Ausdruck prüfen.'
+      return
+    }
     preview.value = { sale, mode }
   } catch (problem) {
     error.value = detail(problem)
@@ -739,6 +784,7 @@ function reverse(payload: StornoPayload) {
     closeDialog()
     void afterBooking()
     lastReceipt.value = { saleId: result.saleId, mode: 'original', kitchen: false }
+    printAfterBooking(result.saleId)
     drawerNotice.value = ''
     drawerAvailable.value = original.payments.some(p => p.method === 'cash')
     success.value = 'Verkauf Nr. ' + payload.saleId + ' storniert · Gegenbuchung Nr. ' + result.saleId
@@ -782,6 +828,7 @@ function confirmSale(request: SaleRequest, result: SaleResult, recovered: boolea
   lastReceipt.value = { saleId: result.saleId, mode: recovered ? 'copy' : 'original', kitchen: !reversal }
   drawerNotice.value = ''
   drawerAvailable.value = !recovered && request.payments.some(p => p.method === 'cash')
+  if (!recovered) printAfterBooking(result.saleId)
   recoveredSale.value = recovered
   phase.value = recovered ? 'confirmed' : 'editing'
   void afterBooking()
@@ -1137,6 +1184,9 @@ function checkout(direct?: CardMode) {
       </time>
     </header>
 
+    <div v-if="printNotice" class="backup-warning" role="status" :inert="!!modal">
+      {{ printNotice }} <button type="button" @click="printNotice = ''">Schließen</button>
+    </div>
     <div v-if="backupWarning" class="backup-warning" role="alert" :inert="!!modal">
       {{ backupWarning }}
       <button :disabled="checkingBackup" @click="checkBackup">{{ checkingBackup ? 'Prüfung läuft …' : 'Sicherung prüfen' }}</button>
@@ -1238,10 +1288,10 @@ function checkout(direct?: CardMode) {
               <strong v-else-if="bookingFiscal === 'unknown'" class="sale-fiscal"> · RKSV-Status nicht bestätigt. Bitte unter Schicht → RKSV prüfen.</strong>
             </p>
             <div v-if="success && lastReceipt && storage?.getReceipt" class="receipt-tools">
-              <button type="button" class="options" :disabled="busy || !!modal" @click="showReceipt(lastReceipt)">
+              <button type="button" class="options" :disabled="busy || !!modal || printing > 0" @click="showReceipt(lastReceipt)">
                 <ReceiptText :size="18" /> {{ lastReceipt.mode === 'copy' ? 'Kopie' : 'Beleg' }}
               </button>
-              <button v-if="lastReceipt.kitchen" type="button" class="options" :disabled="busy || !!modal"
+              <button v-if="lastReceipt.kitchen" type="button" class="options" :disabled="busy || !!modal || printing > 0"
                 @click="showReceipt({ saleId: lastReceipt.saleId, mode: 'kitchen' })">
                 <ChefHat :size="18" /> Küchenbon
               </button>
@@ -1322,7 +1372,7 @@ function checkout(direct?: CardMode) {
       :busy="busy || phase === 'saving'" :card-confirmed="cardConfirmed"
       :api="storage?.terminal" :terminal="terminalState" @approved="approveTerminal"
       @card="confirmCard" @release="release" @settle="settle" />
-    <OperationsDialog v-if="modal === 'operations' && storage?.operations" :storage="storage.operations" :get-receipt="storage.getReceipt" :initial-tab="opsTab ?? (fiscalBlocked ? 'fiscal' : undefined)"
+    <OperationsDialog v-if="modal === 'operations' && storage?.operations" :storage="storage.operations" :get-receipt="storage.getReceipt" :direct-copy="sale => directPrint(sale, 'copy')" :initial-tab="opsTab ?? (fiscalBlocked ? 'fiscal' : undefined)"
       :settings="settings" @settings="settings = $event"
       :has-terminal="!!storage.terminal" @terminal="openTool('terminal')"
       :has-devices="!!storage.devices" @setup="openTool('setup')" @devices="openTool('devices')" @completed="setup.mark($event)"

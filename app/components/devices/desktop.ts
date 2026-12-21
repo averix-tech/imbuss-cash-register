@@ -8,6 +8,7 @@ import { DEVICE_TIMEOUT_TEXT as TEXT, DEVICE_TIMEOUTS as MS, withTimeout, type D
  * automatisch wiederholt.
  */
 export const devices: DeviceStorage = {
+  printReceipt: (saleId, mode, rows) => invoke('print_receipt', { saleId, mode, rows }),
   listPrinters: () => withTimeout(invoke<string[]>('list_printers'), MS.list, TEXT.list),
   getDeviceConfig: () => withTimeout(invoke<DeviceConfig>('get_device_config'), MS.list, TEXT.list),
   saveDeviceConfig: config => withTimeout(invoke<void>('save_device_config', { config }), MS.save, TEXT.save),

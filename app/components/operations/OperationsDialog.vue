@@ -1,5 +1,6 @@
 <script setup lang="ts">
 import TimePanel from '../staff/TimePanel.vue'
+import PrintSettings from '../receipts/PrintSettings.vue'
 import StaffPanel from '../staff/StaffPanel.vue'
 import { useStaff } from '../staff/staff'
 import RecoveryPanel from '../recovery/RecoveryPanel.vue'
@@ -27,6 +28,7 @@ const props = defineProps<{
   hasTerminal?: boolean
   initialTab?: OperationsTab
   getReceipt?: RegisterStorage['getReceipt']
+  directCopy?: (sale: SaleRecord & { business: ReceiptBusiness }) => Promise<boolean>
   draftOpen?: boolean
   /** Bestellung, die in einer externen Sicherung fehlen würde. */
   openDraft?: OpenDraft | null
@@ -74,16 +76,15 @@ if (props.storage.settings) TABS.push({ id: 'settings', label: 'Einstellungen', 
 if (props.storage.staff) TABS.push({ id: 'staff', label: 'Mitarbeiter', icon: Users })
 
 const keyboardModes = { auto: 'Automatisch', always: 'Immer', off: 'Aus' }
-async function saveKeyboard(keyboard: Settings['keyboard']) {
+async function saveSettings(next: Settings) {
   if (!props.storage.settings || locked.value) return
-  const next = { ...props.settings, keyboard }
   busy.value = true
   error.value = notice.value = ''
   try {
     await props.storage.settings.save(createRequestId(), next)
     emit('settings', next)
     emit('changed')
-    notice.value = 'Bildschirmtastatur gespeichert.'
+    notice.value = 'Einstellungen gespeichert.'
   } catch (cause) {
     error.value = errorText(cause, 'Einstellungen konnten nicht gespeichert werden.')
   } finally {
@@ -124,6 +125,10 @@ async function openCopy(row: ReportReceipt) {
       || receipt.cashCents !== row.cashCents || receipt.cardCents !== row.cardCents
       || receipt.tipCents !== row.tipCents) {
       throw new Error('Beleg weicht vom Tagesbericht ab. Bitte Bericht aktualisieren und Journal prüfen.')
+    }
+    if (await props.directCopy?.(sale)) {
+      notice.value = 'Kopie gesendet. Ausdruck prüfen.'
+      return
     }
     copy.value = sale
   } catch (cause) {
@@ -323,9 +328,10 @@ onUnmounted(() => {
           <p>Automatisch öffnet die Tastatur bei Eingabe mit Finger oder Stift.</p>
           <div class="keyboard-modes">
             <button v-for="(label, key) in keyboardModes" :key="key" type="button" class="secondary-button"
-              :aria-pressed="(settings?.keyboard ?? 'auto') === key" :disabled="locked" @click="saveKeyboard(key)">{{ label }}</button>
+              :aria-pressed="(settings?.keyboard ?? 'auto') === key" :disabled="locked" @click="saveSettings({ ...settings, keyboard: key })">{{ label }}</button>
           </div>
         </section>
+        <PrintSettings v-if="tab === 'settings' && manager && settings" :settings="settings" :busy="locked" @save="saveSettings" />
         <form v-if="tab === 'business' && manager" class="card profile" @submit.prevent="saveProfile">
           <h3>Betriebsdaten für neue Belege</h3>
           <p v-if="profileLocked" class="muted">Der Belegkopf ist seit dem RKSV-Startbeleg festgeschrieben.</p>

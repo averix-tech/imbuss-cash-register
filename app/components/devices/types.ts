@@ -11,6 +11,7 @@ export type DeviceConfig = {
  * reine Geräteaktionen und dürfen beliebig oft wiederholt werden.
  */
 export type DeviceStorage = {
+  printReceipt?: (saleId: number, mode: import('../receipts/receipt').ReceiptMode, rows: import('../receipts/receipt').PrintRow[]) => Promise<boolean>
   listPrinters(): Promise<string[]>
   getDeviceConfig(): Promise<DeviceConfig>
   saveDeviceConfig(config: DeviceConfig): Promise<void>

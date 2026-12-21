@@ -256,6 +256,31 @@ async fn open_drawer(
     result
 }
 
+#[tauri::command]
+async fn print_receipt(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    sale_id: i64,
+    mode: String,
+    rows: Vec<devices::escpos::Row>,
+) -> Result<bool, String> {
+    let sale = register.get_receipt(&data_dir(&app)?, sale_id)?;
+    let payload = match mode.as_str() {
+        "original" | "copy" => sale
+            .fiscal
+            .map(|f| {
+                f["qrPayload"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or("Fiskalcode fehlt.")
+            })
+            .transpose()?,
+        "kitchen" | "kitchen-copy" => None,
+        _ => return Err("Ungültige Belegart.".into()),
+    };
+    devices::print_document(app, rows, payload).await
+}
+
 #[tauri::command(async)]
 fn save_device_config(
     app: tauri::AppHandle,
@@ -586,6 +611,7 @@ fn main() {
             devices::get_device_config,
             devices::get_device_tested,
             devices::set_device_tested,
+            print_receipt,
             save_device_config,
             devices::test_printer,
             open_drawer,

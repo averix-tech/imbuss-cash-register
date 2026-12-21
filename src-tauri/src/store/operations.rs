@@ -2019,6 +2019,38 @@ pub enum Keyboard {
 #[serde(default, rename_all = "camelCase", deny_unknown_fields)]
 pub struct Settings {
     pub keyboard: Keyboard,
+    pub receipt_print: PrintPath,
+    pub automatic: PrintRule,
+    pub kitchen: KitchenRule,
+    pub min_cents: i64,
+    pub cash: bool,
+    pub card: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PrintPath {
+    #[default]
+    Dialog,
+    Direct,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PrintRule {
+    Never,
+    #[default]
+    Always,
+    FromAmount,
+    ByMethod,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KitchenRule {
+    #[default]
+    Never,
+    Always,
 }
 
 fn replay_settings(conn: &Connection, id: &str, payload: &str) -> Result<Option<()>, String> {
@@ -2062,6 +2094,14 @@ impl Store {
     }
 
     pub fn save_settings(&self, id: &str, settings: &Settings) -> Result<(), String> {
+        check_amount(
+            settings.min_cents,
+            "Druckgrenze",
+            settings.automatic != PrintRule::FromAmount,
+        )?;
+        if settings.automatic == PrintRule::ByMethod && !settings.cash && !settings.card {
+            return Err("Bitte eine Zahlungsart wählen.".into());
+        }
         let payload = serde_json::to_string(settings).map_err(|e| e.to_string())?;
         self.write_once(|tx| replay_settings(tx,id,&payload),|tx|{
             ensure_request_unused(tx,id)?;

@@ -129,3 +129,16 @@ Vor der Reservierung prüfen. Nur beim manuellen Weg den Betrag am externen
 Terminal eingeben und nach Erfolg bestätigen. Nach einem Neustart eine offene
 Zahlung abgleichen, nie ein zweites Mal anfordern. Bei Storno entscheidet der
 ursprüngliche Zahlungsweg über die Erstattung.
+
+## Direktdruck
+
+Unter Windows nach bestätigtem Gerätetest als Leitung **Schicht →
+Einstellungen → Bondruck** öffnen. Bei **Direkt** ist der Kundenbeleg
+bei jedem Verkauf voreingestellt. Alternativ nie automatisch, ab einem
+Betrag oder für ausgewählte Zahlungsarten drucken. Der automatische
+Küchenbon ist separat einschaltbar. Andere Systeme verwenden den Druckdialog.
+
+Bei Direktdruck lösen **Beleg**, **Küchenbon** und **Kopie** sofort einen
+Auftrag aus. Papier prüfen. Bei fehlender Ausgabe zuerst die Warteschlange
+prüfen. Die Kasse wiederholt den Auftrag nicht automatisch. Keine Zahlung
+wiederholen. Über den Verlauf bleibt der Nachdruck möglich.

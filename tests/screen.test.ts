@@ -1999,3 +1999,33 @@ it('öffnet die getestete Lade ohne Bestellung mit eigener Buchungs-ID', async (
   expect(saveSale).not.toHaveBeenCalled()
   expect(screen.text()).toContain('Öffnung der Lade prüfen.')
 })
+
+it.each([true, false])('sendet genau einen automatischen Kundenbeleg, Erfolg %s', async ok => {
+  const { operations } = shiftStorage()
+  await operations.openShift('shift', 100)
+  const { devices } = terminal(true)
+  const printReceipt = vi.fn()
+  if (ok) printReceipt.mockResolvedValue(true)
+  else printReceipt.mockRejectedValue('WARTESCHLANGE_UNKLAR: Ausgabe prüfen')
+  const sale = {
+    ...bosna, ...createSaleResult(bosna, 42), createdAt: '2026-04-04T10:00:00Z',
+    business: { name: 'Stand Ost', address: 'Demo 1, Wien', registerId: 'DEMO' },
+    isReversal: false, isReversed: false, reversalReason: null, reversedBySaleId: null,
+  }
+  const settings = { get: async () => ({ keyboard: 'auto', receiptPrint: 'direct' } as const), save: vi.fn() }
+  const storage = { ...ledger(), getReceipt: async () => sale, operations: { ...operations, settings }, devices: { ...devices, printReceipt } }
+  const saveSale = vi.fn(async (request: SaleRequest) => createSaleResult(request, 42))
+  const screen = mount(RegisterScreen, { props: { storage, saveSale } })
+  await flushPromises()
+  await screen.get('[aria-label^="Bosna hinzufügen"]').trigger('click')
+  await cash(screen)
+  await flushPromises()
+  await flushPromises()
+  expect(printReceipt).toHaveBeenCalledExactlyOnceWith(42, 'original', expect.any(Array))
+  expect(screen.get('.receipt-tools').text()).toContain(ok ? 'Kopie' : 'Beleg')
+  expect(saveSale).toHaveBeenCalledOnce()
+  if (!ok) {
+    expect(screen.text()).toContain('Ausgabe prüfen')
+    expect(devices.setDeviceTested).toHaveBeenCalledOnce()
+  }
+})

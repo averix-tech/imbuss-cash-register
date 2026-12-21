@@ -1,4 +1,7 @@
-import { calculateLineTotalCents, type Payment, type ProductExtra, type SaleLine, type VatBreakdown } from '../../domain/register'
+import { providerLabels } from '../payments/types'
+import { checkFiscalReceipt, saleFiscalKinds } from './fiscalCode'
+import type { Settings } from '../operations/types'
+import { formatEuro, calculateLineTotalCents, type Payment, type ProductExtra, type SaleLine, type VatBreakdown } from '../../domain/register'
 import type { SaleRecord } from '../register/types'
 
 /** Betriebsdaten im Belegkopf. */
@@ -206,4 +209,118 @@ export function buildReceipt(sale: SaleRecord, mode: ReceiptMode): ReceiptModel 
     vatBreakdown: [...(sale.vatBreakdown ?? [])].sort((a, b) => b.vatRate - a.vatRate),
     orderNote: receiptText(sale.note).trim(),
   }
+}
+
+export type PrintRow =
+  | { type: 'text', text: string, bold?: boolean, center?: boolean, double?: boolean }
+  | { type: 'pair', left: string, right: string }
+  | { type: 'rule' | 'feed' }
+
+export class PrintDocument {
+  rows: PrintRow[] = []
+
+  text(value: string, options: { bold?: boolean, center?: boolean, double?: boolean } = {}) {
+    const limit = options.double ? 24 : 48
+    for (const line of receiptText(value).split('\n')) {
+      const points = Array.from(line.trim())
+      do {
+        this.rows.push({ type: 'text', text: points.splice(0, limit).join(''), ...options })
+      } while (points.length)
+    }
+  }
+
+  pair(left: string, right: string) {
+    if (left.length + right.length >= 48 || left.includes('\n')) {
+      this.text(left)
+      this.text(right)
+    } else this.rows.push({ type: 'pair', left, right })
+  }
+
+  rule() { this.rows.push({ type: 'rule' }) }
+}
+
+export function receiptRows(sale: SaleRecord & { business: ReceiptBusiness }, mode: ReceiptMode): PrintRow[] {
+  const document = new PrintDocument()
+  const receipt = buildReceipt(sale, mode)
+  const { business, fiscal } = sale
+  if (fiscal && !checkFiscalReceipt(fiscal, { kinds: saleFiscalKinds(sale.isReversal), totalCents: sale.totalCents }).ok) {
+    throw new Error('Fiskalbeleg konnte nicht geprüft werden.')
+  }
+  const kitchen = isKitchenMode(mode)
+  const heading = { center: true, bold: true, double: true }
+  if (receipt.isCopy) document.text(kitchen ? 'NACHDRUCK' : 'KOPIE', heading)
+  if (kitchen) {
+    document.text('KÜCHENBON', heading)
+    document.text('Kein Kundenbeleg', { center: true })
+    if (sale.isReversed || sale.isReversal) document.text('STORNIERT – NICHT ZUBEREITEN', { bold: true })
+  } else {
+    document.text(business.name, heading)
+    document.text(business.address, { center: true })
+    if (!fiscal) document.text('DEMO – KEIN FISKALBELEG', { bold: true, center: true })
+    if (fiscal?.signatureFailed) document.text('Sicherheitseinrichtung ausgefallen', { bold: true })
+    if (fiscal) document.pair('Beleg-Nr.', fiscal.receiptId)
+  }
+  document.pair('Kasse', fiscal?.registerId ?? business.registerId)
+  document.pair('Vorgang Nr. ' + receipt.receiptNumber, fiscal ? formatReceiptTime(fiscal.issuedAt) : receipt.issuedAt)
+  if (!kitchen && sale.employeeName) document.text('Bediener: ' + sale.employeeName)
+  if (receipt.isReversal) {
+    document.text('STORNO zu Nr. ' + receipt.reversalOfSaleId, { bold: true })
+    document.text('Grund: ' + (receipt.reversalReason ?? '–'))
+  }
+  document.rule()
+  for (const line of receipt.lines) {
+    if (kitchen) document.text(line.quantity + ' × ' + line.name, { bold: true })
+    else {
+      document.pair(line.name, formatEuro(line.amountCents))
+      document.pair((receipt.isReversal ? '-' : '') + line.quantity + ' × ' + formatEuro(line.unitPriceCents), 'USt ' + formatVatRate(line.vatRate))
+    }
+    for (const extra of line.extras) {
+      document.text('+ ' + extra.name + (kitchen ? '' : ' (' + formatEuro(extra.priceCents) + ' je Stk.)'))
+    }
+    if (line.note) document.text('Hinweis: ' + line.note, { bold: true })
+  }
+  if (receipt.orderNote) document.text('Bestellung: ' + receipt.orderNote, { bold: true })
+  if (kitchen) {
+    document.text(receipt.lines.length + ' Positionen · ' + (receipt.lines.filter(l => l.note).length + Number(!!receipt.orderNote)) + ' Hinweise')
+    return document.rows
+  }
+  document.rule()
+  if (receipt.discountCents) {
+    document.pair('Zwischensumme', formatEuro(receipt.subtotalCents))
+    document.pair('Rabatt', formatEuro(-receipt.discountCents))
+  }
+  document.text((sale.isReversal ? 'STORNO ' : '') + 'GESAMT ' + formatEuro(receipt.totalCents), heading)
+  if (receipt.cashCents) document.pair(sale.isReversal ? 'Bar ausgezahlt' : 'Bar', formatEuro(receipt.cashCents))
+  if (receipt.tipCents) {
+    document.pair('Bartrinkgeld', formatEuro(receipt.tipCents))
+    document.pair('Bar inkl. Trinkgeld', formatEuro(receipt.cashCents + receipt.tipCents))
+  }
+  if (receipt.cardCents) {
+    document.pair(sale.isReversal ? 'Kartenerstattung' : 'Karte/Bankomat', formatEuro(receipt.cardCents))
+    if (sale.terminal) document.text(providerLabels[sale.terminal.provider] + ' ' + sale.terminal.reference)
+    if (sale.isReversal) document.text(receipt.payments.some(p => p.method === 'card' && !p.confirmed)
+      ? 'Erstattung noch nicht bestätigt' : 'Erstattung bestätigt')
+  }
+  if (!sale.isReversal && receipt.cashCents) {
+    document.pair('Gegeben', formatEuro(receipt.tenderedCents))
+    document.pair('Rückgeld', formatEuro(receipt.changeCents))
+  }
+  document.rule()
+  for (const group of receipt.vatBreakdown) {
+    document.pair('Netto ' + formatVatRate(group.vatRate), formatEuro(group.netCents))
+    document.pair('USt ' + formatVatRate(group.vatRate), formatEuro(group.vatCents))
+    document.pair('Brutto ' + formatVatRate(group.vatRate), formatEuro(group.grossCents))
+  }
+  return document.rows
+}
+
+export function automaticJobs(settings: Settings, sale: Pick<SaleRecord, 'payments' | 'totalCents' | 'isReversal'>): ReceiptMode[] {
+  if (settings.receiptPrint !== 'direct') return []
+  const jobs: ReceiptMode[] = []
+  const rule = settings.automatic ?? 'always'
+  if (rule === 'always'
+    || (rule === 'fromAmount' && Math.abs(sale.totalCents) >= (settings.minCents ?? Infinity))
+    || (rule === 'byMethod' && sale.payments.some(p => settings[p.method]))) jobs.push('original')
+  if (!sale.isReversal && settings.kitchen === 'always') jobs.push('kitchen')
+  return jobs
 }

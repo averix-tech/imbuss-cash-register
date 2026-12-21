@@ -17,7 +17,7 @@ Hardwareprotokoll vor dem Live-Betrieb. Installation der Kasse:
 
 | Vorgang | Weg | Inhalt |
 | --- | --- | --- |
-| Kundenbeleg, Küchenbon, Kopie | Druckdialog der WebView über den Windows-Druckertreiber | Belegansicht der Kasse. Unverändert, öffnet nie die Lade |
+| Kundenbeleg, Küchenbon, Kopie | Druckdialog oder direkter ESC/POS-Auftrag unter Windows | Belegansicht der Kasse. Unverändert, öffnet nie die Lade |
 | Testbon (Geräte → Testbon drucken) | RAW-Auftrag in die Windows-Druckwarteschlange | Fester ESC/POS-Testbon „GERÄTETEST – KEIN BELEG – UNVERKÄUFLICH“ |
 | Kassenlade (Gerätetest, direkt oder nach Barbuchung → Lade öffnen) | RAW-Auftrag in die Windows-Druckwarteschlange | Nur der Impuls `ESC p 0 25 250` (Bytes `1B 70 00 19 FA`): Pin 2, 50 ms an, 500 ms Pause |
 
@@ -265,3 +265,18 @@ Je einen Gesamtbetrag und eine geteilte Zahlung mit angebundenem Leser
 und mit **Karte manuell** prüfen. Im manuellen Fall darf die Kasse keinen
 Terminalauftrag senden. Nach unterbrochener Reservierung und nach Storno
 Zahlungsweg und Ergebnis am Gerät abgleichen.
+
+### Direktdruck unter Windows – Abnahme offen
+
+1. Treiber mit deaktivierter Lade prüfen, Gerätetest bestätigen und unter
+   **Schicht → Einstellungen** Direktdruck wählen. Den Papierlauf und
+   einen sauberen Schnitt mit der vorgesehenen 80-mm-Rolle prüfen.
+2. Einen signierten Beleg mit langem Namen und mehreren Steuersätzen
+   tatsächlich ausgeben. Der QR-Code muss einschließlich weißer Randzone
+   auf die 72 mm breite Druckfläche passen. Die Modulgröße ist auf vier
+   Druckpunkte eingestellt. Mit der BMF-Belegcheck-App scannen und Ergebnis,
+   Belegnummer, Modell, Treiber, Datum und prüfende Person dokumentieren.
+3. Je einen manuellen und automatischen Druck, die Betragsgrenze, beide
+   Zahlungsarten, Küchenbon und Kopie prüfen. Bei Papiermangel Auftrag
+   kontrollieren. Es darf keine automatische Wiederholung geben. Bei
+   unklarer Rückmeldung Warteschlange leeren und Gerät erneut testen.
