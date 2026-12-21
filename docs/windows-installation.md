@@ -111,6 +111,13 @@ ist nicht garantiert, da Zeitstempel und der beim Build geladene
 WebView2-Installer eingehen. Maßgeblich ist daher die Prüfsumme des
 tatsächlich verteilten Installers.
 
+Beim Push eines Tags wie `v0.2.0` hängt der Workflow nach erfolgreicher Prüfung
+den Installer und seine Prüfsumme an das zugehörige GitHub-Release an.
+Die Version im Tag muss zur Installer-Version passen. Fehlt das Release,
+legt der Workflow einen Entwurf mit beiden Dateien an. Vorhandene Dateien
+gleichen Namens werden nicht überschrieben. Manuelle Builds und Pull Requests
+erzeugen nur das Actions-Artefakt.
+
 Die Linux-Fassung baut unverändert mit `npm run desktop:build` ohne Paket.
 
 ### Probebuild unter Linux

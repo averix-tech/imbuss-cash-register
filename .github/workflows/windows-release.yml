@@ -103,3 +103,34 @@ jobs:
             README.md
           if-no-files-found: error
           retention-days: 30
+
+  release:
+    name: Windows-Installer an Release anhängen
+    needs: installer
+    if: github.event_name == 'push' && startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - name: Geprüftes Windows-Artefakt herunterladen
+        uses: actions/download-artifact@v4
+        with:
+          name: imbuss-windows-x64-${{ github.sha }}
+
+      - name: Installer und Prüfsumme hochladen
+        working-directory: src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          GH_REPO: ${{ github.repository }}
+          TAG: ${{ github.ref_name }}
+        run: |
+          installer="Imbuss_${TAG#v}_x64-setup.exe"
+          sha256sum --check --strict "$installer.sha256"
+
+          if gh release view "$TAG" >/dev/null; then
+            gh release upload "$TAG" "$installer" "$installer.sha256"
+          else
+            gh release create "$TAG" --verify-tag --draft --title "Imbuss $TAG" \
+              "$installer" "$installer.sha256"
+          fi
