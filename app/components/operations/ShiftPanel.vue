@@ -205,7 +205,7 @@ async function close(): Promise<void> {
               :aria-invalid="countedInvalid"
             >
           </label>
-          <CashCount class="close-count" :counts="closingCounts" :disabled="busy"
+          <CashCount :counts="closingCounts" :disabled="busy"
             @apply="(rows, total) => { closingCounts = rows; countedText = centsToEuroInput(total); confirmClose = false }" />
           <p v-if="countedInvalid" class="field-error" role="alert">Bitte einen gültigen Betrag eingeben.</p>
           <dl class="balance compare">
@@ -258,5 +258,5 @@ async function close(): Promise<void> {
 <style scoped>
 .close-form { position: relative; }
 .close-form .counted-input { width: calc(100% - 122px); }
-.close-count { position: absolute; right: 0; top: 24px; width: 114px; }
+.close-form :deep(.count-open) { position: absolute; right: 0; top: 24px; width: 114px; }
 </style>
