@@ -163,7 +163,7 @@ Stornos sind nur mit offener Schicht möglich.
 - **Artikel antippen** fügt ihn zur Bestellung hinzu. Mehrere Artikel dürfen
   rasch hintereinander getippt werden.
 - **+** und **−** ändern die Menge, **×** entfernt die Position sofort.
-- **Stift** öffnet „Position bearbeiten“: **Extras** wählen, die
+- Über **Extras** die gewünschten Zusätze wählen, die
   „Neue Positionssumme“ prüfen, **Übernehmen**.
 - **Notiz und Rabatt**: Notiz (z. B. „Abholung 12:45“), dann **Rabatt in
   Prozent** (ganze Zahl bis 99) oder **Rabatt in Euro**. „Neue Gesamtsumme“

@@ -270,3 +270,11 @@ it('deaktiviert Bearbeiten und Entfernen bei gesperrter Kasse', async () => {
   await wrapper.get('.edit-button').trigger('click')
   expect(wrapper.emitted('edit')).toBeUndefined()
 })
+
+it('beschriftet nur bearbeitbare Positionen mit verfügbaren Extras', async () => {
+  const wrapper = mount(OrderList, { props: { lines: makeLines(2), extrasIds: new Set(['produkt-1']) } })
+  const buttons = wrapper.findAll('.edit-button')
+  expect(buttons.map(b => b.text())).toEqual(['Extras', ''])
+  await buttons[0]!.trigger('click')
+  expect(wrapper.emitted('edit')).toEqual([['produkt-1']])
+})

@@ -11,6 +11,7 @@ import {
 const props = defineProps<{
   lines: readonly SaleLine[]
   disabled?: boolean
+  extrasIds?: ReadonlySet<string>
   historicalIds?: ReadonlySet<string>
 }>()
 
@@ -179,7 +180,8 @@ watch(
             :aria-label="`${lineLabel(line)} bearbeiten`"
             @click="emit('edit', lineKey(line))"
           >
-            <Pencil :size="18" />
+            <span v-if="extrasIds?.has(line.productId) && !historicalIds?.has(line.lineId)">Extras</span>
+            <Pencil v-else :size="18" />
           </button>
           <button
             type="button"
@@ -310,7 +312,8 @@ watch(
   overflow-wrap: anywhere;
 }
 .line-note svg { flex: none; margin-top: 1px; }
-.line-bottom { margin-top: 9px; }
+.line-bottom { margin-top: 9px; flex-wrap: wrap; }
+button.edit-button { min-width: 52px; min-height: 52px; font-weight: 700; color: #164eb2; background: #edf4ff; }
 .unit-price { font-size: .95rem; color: var(--muted, #53687f); }
 .qty-controls { gap: 0; }
 .qty-controls strong { min-width: 36px; text-align: center; font-size: 1.1rem; }

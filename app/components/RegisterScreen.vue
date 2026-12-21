@@ -253,6 +253,7 @@ onMounted(() => {
 onUnmounted(() => { clearInterval(timer); clearInterval(backupTimer) })
 
 const catalog = shallowRef(createDefaultCatalog())
+const extrasIds = computed(() => new Set(catalog.value.products.filter(p => p.extras.length).map(p => p.productId)))
 const productsById = computed(() => new Map(catalog.value.products.map(p => [p.productId, p])))
 const draft = ref<OrderDraft>(createOrderDraft([]))
 // Ein Zwischenstand ohne gültige Gesamtsumme hat weder Zahlbetrag noch USt-Aufteilung.
@@ -1172,6 +1173,7 @@ function checkout() {
         <OrderList
           :lines="draft.lines"
           :historical-ids="historicalIds"
+          :extras-ids="extrasIds"
           :disabled="phase !== 'editing' || busy"
           @increment="id => edit(() => incrementLine(draft.lines, id))"
           @decrement="id => edit(() => incrementLine(draft.lines, id, -1))"

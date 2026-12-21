@@ -227,11 +227,14 @@ node --test tests/rksv/rksv-pruefung.test.mjs
    Die Pfeile neben dem Artikel verschieben die Taste innerhalb der Gruppe.
    Das Augensymbol blendet die Taste aus oder wieder ein.
 5. „Speichern“ übernimmt alle Änderungen zusammen. Die neue Taste lässt
-   sich sofort antippen. Am Stift der Bestellposition Mais wählen und
+   sich sofort antippen. Über „Extras“ an der Bestellposition Mais wählen und
    übernehmen. Die Summe beträgt 10,00 €.
 6. „Archivieren“ nimmt einen Artikel aus dem Verkauf. Unter „Archiv“ kann
    er wiederhergestellt werden. Auch archivierte Artikel belegen ihre Gruppe.
    Nur leere Gruppen lassen sich löschen.
+
+Eigenständige Beilagen als normale Artikel in der Warengruppe „Beilagen“ anlegen.
+Bei Artikeln ohne Extras öffnet der Stift die Positionsnotiz.
 
 Für ein eigenes Tastensymbol einen bestehenden oder neuen Artikel auswählen
 und neben der Vorschau „Symbol ändern“ antippen. Die 16 Illustrationen sind

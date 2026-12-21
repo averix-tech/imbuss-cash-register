@@ -18,7 +18,7 @@ Zum Ausdrucken und Aufhängen neben der Kasse. Ausführlich: [Standhandbuch](sta
 ## Verkaufen
 
 1. Artikel antippen. Mehr Stück mit **+**, weniger mit **−**, falsche Position mit **×** entfernen.
-2. Extras (z. B. Extra Käse) über den **Stift** der Position → **Übernehmen**.
+2. Extras (z. B. Extra Käse) über **Extras** an der Position → **Übernehmen**.
 3. Rabatt oder Notiz: **Notiz und Rabatt** → Prozent oder Euro → **Übernehmen**.
 4. **Kassieren** → Zahlart wählen → **Zahlung vorbereiten**.
 5. **Erst danach** Geld nehmen. Bei [angebundenem Terminal](kartenterminals.md) startet die Kartenzahlung automatisch. Nach Bestätigung bucht die Kasse reine Kartenzahlungen. Bei Mischzahlung jetzt Bargeld nehmen und **Bargeld erhalten & buchen** antippen.
