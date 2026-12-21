@@ -59,7 +59,7 @@ async function login() {
 </script>
 
 <template>
-  <button v-if="staff?.people.value.length" type="button" class="operator" :disabled="disabled"
+  <button v-if="staff?.people.value.length" type="button" class="operator" :class="{ handover }" :disabled="disabled"
     @click="reset(); dialog?.showModal()">{{ handover ? 'Schicht übergeben' : staff.operator.value?.name ?? 'Bediener wählen' }}</button>
   <dialog v-if="staff" ref="dialog" aria-label="Bediener wählen" @close="reset" @cancel="busy && $event.preventDefault()" @keydown.stop>
     <h2>Bediener wählen</h2>
@@ -89,6 +89,7 @@ async function login() {
 .operator, button, input { min-height: 52px; border-radius: 10px; padding: 0 12px; font: 650 1rem system-ui; border: 1px solid #47617e; }
 dialog .tiles button, dialog > button, dialog form > button, dialog section button, button.operator { color: white; background: #203d5c; overflow-wrap: anywhere; }
 .operator { max-width: 180px; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; }
+.operator.handover { max-width: none; }
 dialog { width: min(460px, 85vw); color: #122840; border-radius: 16px; border: none; }
 dialog section { margin-block: 12px; }
 dialog section button { margin: 6px 6px 0 0; }

@@ -359,4 +359,5 @@ ul.movement-list { list-style: none; padding: 0; display: flex; flex-direction: 
 @media (max-width: 1120px) {
   .ops-tab { font-size: .9rem; }
   .ops-tab svg { display: none; }
+  .ops-tabs:has(.ops-tab--staff) { gap: 4px; padding-inline: 12px; }
 }

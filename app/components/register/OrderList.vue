@@ -178,7 +178,8 @@ watch(
             type="button"
             class="edit-button"
             :disabled="disabled"
-            :aria-label="`${lineLabel(line)} bearbeiten`"
+            :aria-label="!line.bundleId && extrasIds?.has(line.productId) && !historicalIds?.has(line.lineId)
+              ? `Extras für ${lineLabel(line)} bearbeiten` : `${lineLabel(line)} bearbeiten`"
             @click="emit('edit', lineKey(line))"
           >
             <span v-if="!line.bundleId && extrasIds?.has(line.productId) && !historicalIds?.has(line.lineId)">Extras</span>

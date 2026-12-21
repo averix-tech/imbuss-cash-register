@@ -58,3 +58,15 @@ it.each(['touch', 'pen', 'mouse'])('Automatik prüft den Eingabetyp %s', async p
   await wrapper.setProps({ mode: 'off' })
   expect(document.querySelector('.input-dock')).toBeNull()
 })
+
+it.each([['date', '21122026', '2026-12-21'], ['time', '1337', '13:37']])('übernimmt vollständige %s-Werte', async (type, digits, expected) => {
+  mount(TouchInputHost, { props: { mode: 'always' } })
+  const field = document.createElement('input')
+  field.type = type
+  document.body.append(field)
+  field.focus()
+  await nextTick()
+  for (const digit of digits) tap(digit)
+  tap('Fertig')
+  expect(field.value).toBe(expected)
+})
