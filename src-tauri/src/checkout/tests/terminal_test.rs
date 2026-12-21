@@ -181,3 +181,44 @@ fn approval_racing_cancel_wins_and_decline_allows_release() {
         );
     }
 }
+
+#[test]
+fn explicit_manual_with_integrated_provider_survives_restart_and_refunds_manually() {
+    let (d, r, old) = setup("stripe", false);
+    assert!(r
+        .reserve_payment(&d.0, old.clone(), None, Some(CardMode::Manual))
+        .is_err());
+    r.release(&d.0, &old.request_id).unwrap();
+    let req = card_request("manual-card");
+    r.reserve_payment(&d.0, req.clone(), None, Some(CardMode::Manual))
+        .unwrap();
+    drop(r);
+    let r = Register::default();
+    assert!(r.recover(&d.0).unwrap().unwrap().reserved);
+    assert!(r
+        .reserve_payment(&d.0, req.clone(), None, Some(CardMode::Terminal))
+        .is_err());
+    let state = r
+        .terminal(&d.0, Target::Payment(&req.request_id), Action::Status)
+        .unwrap();
+    assert_eq!(state.status, Status::Manual);
+    r.confirm_card(&d.0, &req.request_id).unwrap();
+    let sale = r.save(planned(&req), None).unwrap();
+    assert!(r
+        .get_receipt(&d.0, sale.sale_id)
+        .unwrap()
+        .terminal
+        .is_none());
+    let reversal = r
+        .reverse_sale(
+            &d.0,
+            ReverseSaleRequest {
+                employee_id: None,
+                request_id: "reverse-manual".into(),
+                sale_id: sale.sale_id,
+                reason: "Retour".into(),
+            },
+        )
+        .unwrap();
+    r.refund(&d.0, reversal.sale_id).unwrap();
+}

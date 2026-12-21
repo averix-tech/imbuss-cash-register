@@ -14,7 +14,7 @@ import {
   type Checkout, type OrderDraft, type ParkedOrder, type Payment, type SaleLine,
   type SaleRequest, type SaleResult,
 } from '../domain/register'
-import type { LineUpdate, OrderOptionsValue, RegisterStorage, SaleRecord, SaleHistoryEntry, StornoPayload } from './register/types'
+import type { CardMode, LineUpdate, OrderOptionsValue, RegisterStorage, SaleRecord, SaleHistoryEntry, StornoPayload } from './register/types'
 import { historyEntries } from './register/history'
 import OrderList from './register/OrderList.vue'
 import ProductGrid from './register/ProductGrid.vue'
@@ -22,7 +22,7 @@ import LineEditor from './register/LineEditor.vue'
 import OrderOptions from './register/OrderOptions.vue'
 import ParkedOrders from './register/ParkedOrders.vue'
 import SettlementDialog from './register/SettlementDialog.vue'
-import { automaticRefund, type TerminalState } from './payments/types'
+import { automaticRefund, providerLabels, type Provider, type TerminalState } from './payments/types'
 import TerminalSettings from './payments/TerminalSettings.vue'
 import PaymentDialog from './register/PaymentDialog.vue'
 import OperationsDialog from './operations/OperationsDialog.vue'
@@ -308,6 +308,16 @@ const reservation = shallowRef<SaleRequest>()
 const recovered = ref(false)
 /** Bestätigte Buchung wurde erst beim Wiederanlauf erkannt. */
 const recoveredSale = ref(false)
+const provider = ref<Provider>()
+async function loadProvider() {
+  try {
+    provider.value = (await props.storage?.terminal?.config())?.provider
+  } catch {
+    provider.value = undefined
+  }
+}
+onMounted(loadProvider)
+watch(modal, (_, old) => { if (old === 'terminal') void loadProvider() })
 const terminalState = shallowRef<TerminalState>()
 async function readTerminal(request: SaleRequest) {
   const api = props.storage?.terminal
@@ -989,14 +999,14 @@ function journal(action: (store: RegisterStorage) => Promise<void>) {
   })
 }
 
-function reserve(payments: Payment[]) {
+function reserve(payments: Payment[], cardMode?: CardMode) {
   if (phase.value !== 'editing' || busy.value || unresolvedPark || modal.value !== 'payment' || preview.value || orderBlocked.value) return
   journal(async store => {
     const request = createSaleRequest(draft.value, active?.requestId ?? createRequestId(),
       payments.map(p => ({ ...p, confirmed: true })), parked.value?.id, staff.operator.value?.id)
     active = request
     paymentSubmitted = false
-    const id = await store.reserve({ ...request, payments }, previousId)
+    const id = await store.reserve({ ...request, payments }, previousId, ...(cardMode ? [cardMode] as const : []))
     if (id !== request.requestId) throw new Error('Abweichende Zahlungsreservierung.')
     terminalState.value = await readTerminal(request)
     showReservation(request, false, false)
@@ -1039,7 +1049,13 @@ function settle() {
   void save(order)
 }
 
-function checkout() {
+function payment(direct?: CardMode) {
+  modal.value = 'payment'
+  const total = summary.value.totalCents
+  if (direct && total) reserve([{ method: 'card', amountCents: total, tenderedCents: total, confirmed: false }], direct)
+}
+
+function checkout(direct?: CardMode) {
   // Aus der Druckansicht heraus wird nie gebucht.
   if (preview.value || busy.value) return
   if (phase.value === 'confirmed') {
@@ -1070,9 +1086,10 @@ function checkout() {
       // Änderungen sichern, bevor eine externe Zahlung angefordert wird.
       void run(async store => {
         await persistDraft(store, order.name)
-        modal.value = 'payment'
+      }).then(() => {
+        if (!error.value && !changedSincePark.value && !locked.value) payment(direct)
       })
-    } else modal.value = 'payment'
+    } else payment(direct)
   }
 }
 </script>
@@ -1248,20 +1265,29 @@ function checkout() {
             <strong v-if="summary.totalCents === null" class="total-value total-value--open">Rabatt prüfen</strong>
             <strong v-else class="total-value">{{ formatEuro(summary.totalCents) }}</strong>
           </div>
-          <button
-            type="button"
-            class="checkout-button"
-            :disabled="busy || !!modal || phase === 'saving' || (orderBlocked && !pinMissing && phase !== 'confirmed' && (!storage?.operations || shiftOpen))"
-            @click="checkout"
-          >
-            <Wallet :size="26" />
-            <span v-if="phase === 'confirmed'">Neue Bestellung</span>
-            <span v-else-if="phase === 'pending'">Verkauf fortsetzen</span>
-            <span v-else-if="closed">RKSV-Archiv öffnen</span>
-            <span v-else-if="pinMissing && phase === 'editing'">Karten-PIN eingeben</span>
-            <span v-else-if="phase === 'editing' && storage?.operations && !shiftOpen">Schicht eröffnen</span>
-            <span v-else>{{ phase === 'saving' ? 'Wird gespeichert …' : 'Kassieren' }}</span>
-          </button>
+          <div class="checkout-actions">
+            <button
+              type="button"
+              class="checkout-button"
+              :disabled="busy || !!modal || phase === 'saving' || (orderBlocked && !pinMissing && phase !== 'confirmed' && (!storage?.operations || shiftOpen))"
+              @click="checkout()"
+            >
+              <Wallet :size="26" />
+              <span v-if="phase === 'confirmed'">Neue Bestellung</span>
+              <span v-else-if="phase === 'pending'">Verkauf fortsetzen</span>
+              <span v-else-if="closed">RKSV-Archiv öffnen</span>
+              <span v-else-if="pinMissing && phase === 'editing'">Karten-PIN eingeben</span>
+              <span v-else-if="phase === 'editing' && storage?.operations && !shiftOpen">Schicht eröffnen</span>
+              <span v-else>{{ phase === 'saving' ? 'Wird gespeichert …' : 'Kassieren' }}</span>
+            </button>
+            <template v-if="provider && phase === 'editing' && (!storage?.operations || shiftOpen) && !fiscalBlocked && !orderBlocked">
+              <button v-if="provider !== 'manual'" type="button" class="direct-card card-terminal" :disabled="locked"
+                @click="checkout('terminal')">Karte<br>{{ providerLabels[provider] }}</button>
+              <button type="button" class="direct-card card-manual" :disabled="locked" @click="checkout('manual')">
+                Karte<template v-if="provider !== 'manual'"><br>manuell</template>
+              </button>
+            </template>
+          </div>
           <p class="demo-hint">{{ hint }}</p>
         </footer>
       </section>
@@ -1620,6 +1646,11 @@ p.notice {
   color: #7a4100;
 }
 
+.checkout-actions { display: flex; gap: 6px; }
+.checkout-actions .direct-card { min-width: 88px; min-height: 52px; border: 1px solid #b5c6db; border-radius: 12px; background: #eaf2ff; color: #164eb2; font-weight: 750; }
+.checkout-actions:has(.card-terminal) .checkout-button { font-size: 1rem; }
+.checkout-actions:has(.card-terminal) svg { display: none; }
+.checkout-actions .card-terminal { font-size: .86rem; max-width: 100px; }
 button.checkout-button {
   justify-content: center;
   width: 100%;

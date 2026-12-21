@@ -119,3 +119,13 @@ Zeiten und CSV unter **Schicht → Mitarbeiter** prüfen. Fehler der Leitung mel
 **Lade öffnen** – Oben ohne Verkauf, bei einer Barbuchung über die
 Bestätigung. Auch ein fehlgeschlagener Versuch zählt. Bei unklarem
 Ergebnis Lade beaufsichtigen und die Warteschlange prüfen.
+
+## Kartenzahlung auswählen
+
+Neben **Kassieren** reserviert **Karte** den Gesamtbetrag. Bei eingerichtetem
+Leser stehen die Taste mit dem Anbieternamen und **Karte manuell** zur Wahl.
+Auch unter **Kassieren → Karte** und **Bar + Karte** lässt sich der Weg wählen.
+Vor der Reservierung prüfen. Nur beim manuellen Weg den Betrag am externen
+Terminal eingeben und nach Erfolg bestätigen. Nach einem Neustart eine offene
+Zahlung abgleichen, nie ein zweites Mal anfordern. Bei Storno entscheidet der
+ursprüngliche Zahlungsweg über die Erstattung.

@@ -258,3 +258,10 @@ Druckbreite prüfen. Beide Namen im Schichtverlauf vergleichen.
 Am Touchscreen Anmeldung, Kommen, Pause, Pause Ende und Gehen mit Testpersonen
 prüfen. Nach Neustart Status, Zeitstempel und CSV vergleichen. Prüfen, dass
 die Leitung eine Uhrzeit nur mit Begründung korrigieren kann.
+
+### Kartenzahlungswege
+
+Je einen Gesamtbetrag und eine geteilte Zahlung mit angebundenem Leser
+und mit **Karte manuell** prüfen. Im manuellen Fall darf die Kasse keinen
+Terminalauftrag senden. Nach unterbrochener Reservierung und nach Storno
+Zahlungsweg und Ergebnis am Gerät abgleichen.

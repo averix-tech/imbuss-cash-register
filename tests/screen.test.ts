@@ -1533,7 +1533,7 @@ it('hält „Erneut prüfen“ und „Neue Bestellung“ außerhalb der scrollba
   expect(messages.find('.recovery-help').exists()).toBe(true)
   expect(messages.find('.sale-notice').text()).toContain('Nr. 31')
   expect(messages.find('.checkout-button').exists()).toBe(false)
-  expect(screen.get('.checkout > .checkout-button').text()).toBe('Neue Bestellung')
+  expect(screen.get('.checkout > .checkout-actions > .checkout-button').text()).toBe('Neue Bestellung')
   expect(saveSale).toHaveBeenCalledTimes(1)
 })
 

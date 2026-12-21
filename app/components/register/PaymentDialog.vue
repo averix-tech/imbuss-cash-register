@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import type { CardMode } from './types'
 import NumPad from '../touch/NumPad.vue'
 import { writeKey } from '../touch/input'
 import { Banknote, CreditCard, Split, X } from '@lucide/vue'
@@ -24,7 +25,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  reserve: [payments: Payment[]]
+  reserve: [payments: Payment[], cardMode?: CardMode]
   cancel: []
 }>()
 
@@ -32,7 +33,9 @@ const dialog = ref<HTMLElement>()
 const mode = ref<PaymentMode>('cash')
 const provider = ref<Provider>()
 const configError = ref(false)
-const integrated = computed(() => mode.value !== 'cash' && provider.value && provider.value !== 'manual')
+const cardMode = ref<CardMode>('terminal')
+const selectable = computed(() => mode.value !== 'cash' && provider.value && provider.value !== 'manual')
+const integrated = computed(() => selectable.value && cardMode.value === 'terminal')
 const cashField = ref<HTMLInputElement>()
 const cardField = ref<HTMLInputElement>()
 const padTarget = ref<'cash' | 'card'>('cash')
@@ -196,7 +199,9 @@ function confirm(): void {
   }
   localError.value = ''
   submitted.value = true
-  emit('reserve', payments.map(p => ({ ...p, confirmed: false })))
+  const pending = payments.map(p => ({ ...p, confirmed: false }))
+  if (selectable.value) emit('reserve', pending, cardMode.value)
+  else emit('reserve', pending)
 }
 
 function cancel(): void {
@@ -327,7 +332,12 @@ onUnmounted(() => {
           </div>
 
           <section v-if="mode !== 'cash'" class="payment-section" aria-labelledby="payment-card-heading">
-            <h3 id="payment-card-heading">
+            <div v-if="selectable && provider" class="card-modes" role="group" aria-labelledby="payment-card-heading">
+              <span id="payment-card-heading" hidden>Kartenzahlung</span>
+              <button type="button" :disabled="locked" :aria-pressed="cardMode === 'terminal'" @click="cardMode = 'terminal'">{{ providerLabels[provider] }}</button>
+              <button type="button" :disabled="locked" :aria-pressed="cardMode === 'manual'" @click="cardMode = 'manual'">Karte manuell</button>
+            </div>
+            <h3 v-else id="payment-card-heading">
               <CreditCard :size="18" aria-hidden="true" /> Kartenzahlung
             </h3>
             <div v-if="mode === 'split'" class="field">
@@ -587,6 +597,9 @@ button.icon-button {
   border-radius: 12px;
   background: #f5f8fc;
 }
+.card-modes { display: flex; gap: 6px; }
+.card-modes button { flex: 1; min-height: 52px; border: 1px solid #cfdbea; border-radius: 10px; background: white; font-weight: 700; }
+.card-modes [aria-pressed=true] { color: white; background: #175cd3; }
 .mode-switch {
   display: grid;
   grid-template-columns: repeat(3, 1fr);

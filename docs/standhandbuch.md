@@ -624,3 +624,13 @@ Für eine falsche Uhrzeit als Leitung **Korrigieren** antippen. Datum und
 Wiener Uhrzeit wählen. Bei der doppelten Herbststunde Sommer- oder Winterzeit
 auswählen. Die ausgelassene Frühlingsstunde ist ungültig. Grund angeben und
 speichern. Das Original bleibt erhalten. Die Auswertung zählt die Korrektur.
+
+## Kartenzahlung auswählen
+
+Neben **Kassieren** reserviert **Karte** den Gesamtbetrag. Bei eingerichtetem
+Leser stehen die Taste mit dem Anbieternamen und **Karte manuell** zur Wahl.
+Auch unter **Kassieren → Karte** und **Bar + Karte** lässt sich der Weg wählen.
+Vor der Reservierung prüfen. Nur beim manuellen Weg den Betrag am externen
+Terminal eingeben und nach Erfolg bestätigen. Nach einem Neustart eine offene
+Zahlung abgleichen, nie ein zweites Mal anfordern. Bei Storno entscheidet der
+ursprüngliche Zahlungsweg über die Erstattung.

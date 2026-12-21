@@ -174,3 +174,29 @@ it('setzt eine genehmigte Zahlung nach einem Neustart ohne erneuten Start fort',
   expect(storage.terminal.charge).toHaveBeenCalledExactlyOnceWith(request.requestId, 'status')
   expect(saveSale).toHaveBeenCalledExactlyOnceWith(request, null)
 })
+
+it.each(['manual', 'terminal'] as const)('reserviert die ganze Summe direkt mit %s', async mode => {
+  const storage = ledger()
+  storage.terminal.config.mockResolvedValue({ provider: 'stripe' })
+  storage.terminal.charge.mockResolvedValue(mode === 'manual' ? state('manual', 'manual') : state('pending'))
+  const screen = mount(RegisterScreen, { props: { storage, saveSale: vi.fn() } })
+  await flushPromises()
+  await screen.get('.product-button').trigger('click')
+  await screen.get('.card-' + mode).trigger('click')
+  await flushPromises()
+  expect(storage.reserve).toHaveBeenCalledWith(expect.objectContaining({
+    payments: [expect.objectContaining({ method: 'card', amountCents: 450, confirmed: false })],
+  }), null, mode)
+  expect(screen.find('#payment-card-confirmed').exists()).toBe(mode === 'manual')
+})
+
+it('lässt einen manuellen Kartenanteil bei angebundenem Leser zu', async () => {
+  const { storage, screen, charge } = await checkout(true)
+  charge.mockResolvedValue(state('manual', 'manual'))
+  await screen.get('.card-modes button:last-child').trigger('click')
+  await screen.get('.confirm-button').trigger('click')
+  await flushPromises()
+  expect(storage.reserve).toHaveBeenCalledWith(expect.anything(), null, 'manual')
+  expect(charge).toHaveBeenCalledTimes(1)
+  expect(screen.find('#payment-card-confirmed').exists()).toBe(true)
+})

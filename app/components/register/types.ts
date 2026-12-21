@@ -70,6 +70,8 @@ export type SalePage = {
   hasMore: boolean
 }
 
+export type CardMode = 'manual' | 'terminal'
+
 export type RegisterStorage = {
   terminal?: import('../payments/desktop').TerminalApi
   devices?: import('../devices/types').DeviceStorage
@@ -79,7 +81,7 @@ export type RegisterStorage = {
   maintainBackup?: () => Promise<{ overdue: boolean, failed: boolean, cleanupFailed?: boolean }>
   getCatalog?: () => Promise<Catalog>
   saveCatalog?: (catalog: Catalog) => Promise<Catalog>
-  reserve: (request: SaleRequest, previousId: string | null) => Promise<string>
+  reserve: (request: SaleRequest, previousId: string | null, cardMode?: CardMode) => Promise<string>
   confirmCard: (requestId: string) => Promise<void>
   release: (requestId: string) => Promise<string | null>
   park: (order: ParkedOrder) => Promise<ParkedOrder>

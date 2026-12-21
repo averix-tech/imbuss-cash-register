@@ -102,8 +102,9 @@ fn reserve_payment(
     register: State<'_, Register>,
     request: SaleRequest,
     previous_id: Option<String>,
+    card_mode: Option<checkout::CardMode>,
 ) -> Result<String, String> {
-    register.reserve(&data_dir(&app)?, request, previous_id)
+    register.reserve_payment(&data_dir(&app)?, request, previous_id, card_mode)
 }
 
 #[tauri::command(async)]

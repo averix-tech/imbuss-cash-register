@@ -571,3 +571,13 @@ Den eigenen Namen oben antippen und **Kommen**, **Pause**, **Pause Ende**
 oder **Gehen** wählen. Zeiterfassung und Kassenschicht sind unabhängig.
 Unter **Schicht → Mitarbeiter** lassen sich Zeiten für einen Zeitraum als
 CSV exportieren. Die Leitung kann Einträge mit Begründung korrigieren.
+
+## Kartenzahlung auswählen
+
+Neben **Kassieren** reserviert **Karte** den Gesamtbetrag. Bei eingerichtetem
+Leser stehen die Taste mit dem Anbieternamen und **Karte manuell** zur Wahl.
+Auch unter **Kassieren → Karte** und **Bar + Karte** lässt sich der Weg wählen.
+Vor der Reservierung prüfen. Nur beim manuellen Weg den Betrag am externen
+Terminal eingeben und nach Erfolg bestätigen. Nach einem Neustart eine offene
+Zahlung abgleichen, nie ein zweites Mal anfordern. Bei Storno entscheidet der
+ursprüngliche Zahlungsweg über die Erstattung.

@@ -47,7 +47,7 @@
 //! Ergebnis ohne Schreibzugriff, auch bei vollem Speicher.
 mod control;
 mod terminal;
-pub use terminal::Target;
+pub use terminal::{CardMode, Target};
 // Schnittstellen für die Einbindung in Befehle und Wiederherstellung.
 #[cfg(test)]
 use crate::catalog;
@@ -487,15 +487,26 @@ impl Register {
         accepted
     }
 
+    #[cfg(test)]
     pub fn reserve(
         &self,
         dir: &Path,
         request: SaleRequest,
         previous_id: Option<String>,
     ) -> Result<String, String> {
+        self.reserve_payment(dir, request, previous_id, None)
+    }
+
+    pub fn reserve_payment(
+        &self,
+        dir: &Path,
+        request: SaleRequest,
+        previous_id: Option<String>,
+        mode: Option<CardMode>,
+    ) -> Result<String, String> {
         self.with_session(dir, Access::Write, |session| {
             self.operator(session, request.employee_id.as_deref())?;
-            session.reserve(request, previous_id.as_deref())
+            session.reserve(request, previous_id.as_deref(), mode)
         })
     }
 
@@ -2343,12 +2354,23 @@ impl Session {
         verify_backup(target)
     }
 
-    fn reserve(&self, request: SaleRequest, previous_id: Option<&str>) -> Result<String, String> {
-        if request.payments.iter().any(|p| p.confirmed) {
+    fn reserve(
+        &self,
+        request: SaleRequest,
+        previous_id: Option<&str>,
+        mode: Option<CardMode>,
+    ) -> Result<String, String> {
+        if (mode.is_some() && !has_card(&request)) || request.payments.iter().any(|p| p.confirmed) {
             return Err(UNKNOWN.into());
         }
         match self.current()? {
-            Some(c) if c.reserved && c.request == request => return Ok(request.request_id),
+            Some(c)
+                if c.reserved
+                    && c.request == request
+                    && terminal::matches_mode(&self.journal, &request.request_id, mode)? =>
+            {
+                return Ok(request.request_id)
+            }
             Some(c) if c.result.is_some() && previous_id == Some(c.request.request_id.as_str()) => {
             }
             None if previous_id.is_none() => {}
@@ -2368,7 +2390,7 @@ impl Session {
         if inserted != 1 {
             return Err(UNKNOWN.into());
         }
-        terminal::reserve(&tx, &request)?;
+        terminal::reserve(&tx, &request, mode)?;
         // Die zuletzt bestätigte Buchung bleibt in confirmed_sale erhalten.
         tx.execute(
             "INSERT OR REPLACE INTO checkout_anchor(slot,request_id) VALUES(1,?1)",
