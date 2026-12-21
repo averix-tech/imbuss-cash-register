@@ -643,3 +643,30 @@ it('weist gemischte und manuelle Kartenumsätze nach Anbieter aus', () => {
   expect(csv).toContain('Stripe Terminal;10,00;-10,00;0,00')
   expect(csv).toContain('Manuell;8,90;0,00;8,90')
 })
+
+it('lädt eine vollständige Wiener Woche als geprüfte Zusammenfassung', async () => {
+  const storage = reportStorage(emptyReport)
+  storage.periodReport = vi.fn(async ({ from, to }) => ({
+    ...emptyReport(from), endDate: to, detail: false, journalGross: 0, checkedReceipts: 0, groups: [], articles: [],
+  }))
+  const wrapper = mount(OperationsDialog, { props: { storage, initialTab: 'report' } })
+  await flushPromises()
+  await wrapper.findAll('.report-tools button').find(button => button.text() === 'Woche')!.trigger('click')
+  await flushPromises()
+  expect(storage.periodReport).toHaveBeenCalledWith({ from: '2026-12-14', to: '2026-12-20', detail: false })
+  expect(wrapper.text()).toContain('Zusammenfassung ohne Einzelbuchungen')
+  await wrapper.get('.export-csv').trigger('click')
+  await flushPromises()
+  expect(storage.exportCsv).toHaveBeenCalledWith('kassenbericht-2026-12-14_2026-12-20.csv', expect.stringContaining('Warengruppen'))
+})
+
+it('erkennt falsche Gruppensummen auch ohne Einzelzeilen', () => {
+  const report: DailyReport = { ...emptyReport(), detail: false, checkedReceipts: 0, journalGross: 0,
+    groups: [{ id: 's', name: 'Speisen', quantity: 1, grossCents: 2 }] }
+  expect(reportChecks(report).some(c => !c.ok && c.label.startsWith('Warengruppen'))).toBe(true)
+})
+
+it('weist Fremdwährung im Bericht und CSV getrennt aus', () => {
+  const report: DailyReport = { ...emptyReport(), foreign: { USD: { units: 4001, euroCents: 3650 } } }
+  expect(dailyReportCsv(report)).toContain('USD;40,01;36,50')
+})

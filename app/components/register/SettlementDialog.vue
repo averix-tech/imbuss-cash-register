@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { foreignText } from '../../domain/currency'
 import TerminalCharge from '../payments/TerminalCharge.vue'
 import type { TerminalApi } from '../payments/desktop'
 import type { TerminalState } from '../payments/types'
@@ -64,6 +65,7 @@ onUnmounted(() => window.removeEventListener('keydown', escape))
           <p v-if="terminal && !cardConfirmed" class="warning">Bargeld erst nach bestätigter Kartenzahlung annehmen.</p>
           <div class="amount"><span><Banknote :size="20" /> Baranteil</span><strong>{{ formatEuro(cash.amountCents) }}</strong></div>
           <div v-if="cash.tipCents" class="amount"><span>Bartrinkgeld</span>{{ formatEuro(cash.tipCents) }}</div>
+          <p v-if="cash.foreign">{{ foreignText(cash.foreign) }}</p>
           <div class="amount"><span>Bargeld</span>{{ formatEuro(cash.tenderedCents) }}</div>
           <div class="amount done"><span>Rückgeld</span>{{ formatEuro(cash.tenderedCents - cash.amountCents - (cash.tipCents ?? 0)) }}</div>
         </section>

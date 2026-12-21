@@ -20,11 +20,12 @@ import {
   viennaDate,
 } from './operations'
 import { providerLabels } from '../payments/types'
+import ReportTools from './ReportTools.vue'
 import ShiftTable from './ShiftTable.vue'
 import type { ReportReceipt } from './types'
 import type { Operations } from './useOperations'
 
-const props = defineProps<{ ops: Operations, canReadReceipts?: boolean }>()
+const props = defineProps<{ ops: Operations, canReadReceipts?: boolean, printReport?: (rows: import('../receipts/receipt').PrintRow[]) => Promise<boolean> }>()
 const emit = defineEmits<{ copy: [receipt: ReportReceipt] }>()
 
 const { report, reportDate, reportLoading, reportError, busy } = props.ops
@@ -41,8 +42,11 @@ onUnmounted(() => clearInterval(timer))
 const checks = computed(() => report.value ? reportChecks(report.value) : [])
 const providers = computed(() => providerTotals(report.value))
 const failedChecks = computed(() => checks.value.filter(check => !check.ok))
-const empty = computed(() => !!report.value && report.value.journal.length === 0
+const empty = computed(() => !!report.value && report.value.detail !== false && report.value.journal.length === 0
   && report.value.receipts.length === 0 && report.value.movements.length === 0)
+const openings = computed(() => report.value?.shifts.filter(shift =>
+  report.value?.journal.some(entry => entry.kind === 'shift_open' && entry.shiftId === shift.shiftId),
+) ?? [])
 const locked = computed(() => busy.value || reportLoading.value)
 
 function load(date: string): void {
@@ -100,11 +104,16 @@ function step(days: number): void {
       </button>
     </div>
 
+    <ReportTools v-if="ops.periods" :ops="ops" :blocked="!!failedChecks.length" :print-report="printReport" />
     <p v-if="reportError" class="banner banner--error report-error" role="alert">{{ reportError }}</p>
     <p v-if="reportLoading" class="muted">Tagesbericht wird geladen …</p>
 
     <template v-if="report">
-      <h3 class="report-title">Tagesbericht {{ formatIsoDate(report.date) }}</h3>
+      <h3 class="report-title">
+        {{ report.endDate && report.date !== report.endDate ? 'Kassenbericht' : 'Tagesbericht' }} {{ formatIsoDate(report.date) }}
+        <template v-if="report.endDate && report.date !== report.endDate"> – {{ formatIsoDate(report.endDate) }}</template>
+      </h3>
+      <p v-if="report.detail === false">{{ report.checkedReceipts }} geprüfte Belege · Zusammenfassung ohne Einzelbuchungen</p>
       <p class="muted">Erstellt {{ formatViennaDateTime(report.generatedAt) }} · {{ report.fiscal ? 'RKSV · ab Inbetriebnahme' : 'DEMO – KEIN FISKALBELEG' }}</p>
 
       <p v-if="empty" class="empty-report" role="status">An diesem Tag gibt es keine Buchungen.</p>
@@ -198,7 +207,7 @@ function step(days: number): void {
       </div>
 
       <section v-if="!empty" class="card" aria-labelledby="report-cash">
-        <h4 id="report-cash">Bargeld am Berichtstag</h4>
+        <h4 id="report-cash">Bargeld im Berichtszeitraum</h4>
         <dl class="cash-summary" :class="{ tipped: report.tipCents }">
           <div><dt>Bar nach Stornos</dt><dd>{{ formatEuro(report.payments.find(p => p.method === 'cash')?.totalCents ?? 0) }}</dd></div>
           <div v-if="report.tipCents"><dt>Bartrinkgeld</dt><dd>{{ formatSignedEuro(report.tipCents) }}</dd></div>
@@ -209,12 +218,12 @@ function step(days: number): void {
       </section>
 
       <section v-if="report.shifts.length" class="card" aria-labelledby="report-shifts">
-        <h4 id="report-shifts">Am Berichtstag eröffnete oder abgeschlossene Schichten</h4>
+        <h4 id="report-shifts">Im Berichtszeitraum eröffnete oder abgeschlossene Schichten</h4>
         <p class="muted">Soll und Ist beziehen sich jeweils auf die gesamte Schicht.</p>
         <ShiftTable :shifts="report.shifts" />
       </section>
 
-      <section class="card" aria-labelledby="report-receipts">
+      <section v-if="report.detail !== false" class="card" aria-labelledby="report-receipts">
         <h4 id="report-receipts">Belege</h4>
         <p v-if="report.receipts.length === 0" class="muted">Keine Belege.</p>
         <div v-else class="table-wrap">
@@ -255,13 +264,22 @@ function step(days: number): void {
       </section>
 
       <section class="card" aria-labelledby="report-movements">
-        <h4 id="report-movements">Kassenbewegungen</h4>
-        <p v-if="report.movements.length === 0" class="muted">Keine Einlagen oder Entnahmen.</p>
+        <h4 v-if="report.drawer">Kassenlade</h4>
+        <p v-if="report.drawer">Öffnungen {{ report.drawer.total }} · mit Beleg {{ report.drawer.withSale }} · ohne Beleg {{ report.drawer.manual }}</p>
+        <h4 v-if="report.detail !== false" id="report-movements">Kassenbewegungen</h4>
+        <p v-if="report.detail === false">Einzelbewegungen im Tagesbericht abrufen.</p>
+        <p v-else-if="!openings.length && !report.movements.length" class="muted">Keine Einlagen oder Entnahmen.</p>
         <table v-else class="data-table movements-table">
           <thead>
             <tr><th scope="col">Ref.</th><th scope="col">Zeit</th><th scope="col">Art</th><th scope="col">Grund</th><th scope="col" class="num">Betrag</th></tr>
           </thead>
           <tbody>
+            <tr v-for="shift in openings" :key="reference.shift(shift.shiftId)">
+              <th scope="row">{{ reference.shift(shift.shiftId) }}</th>
+              <td>{{ formatViennaDateTime(shift.openedAt) }}</td>
+              <td colspan="2">Anfangsbestand</td>
+              <td class="num">{{ formatEuro(shift.openingCents) }}</td>
+            </tr>
             <tr v-for="movement in report.movements" :key="movement.movementId">
               <th scope="row">{{ reference.movement(movement.movementId) }}</th>
               <td>{{ formatViennaDateTime(movement.createdAt) }}</td>
@@ -273,7 +291,7 @@ function step(days: number): void {
         </table>
       </section>
 
-      <section class="card" aria-labelledby="report-journal">
+      <section v-if="report.detail !== false" class="card" aria-labelledby="report-journal">
         <h4 id="report-journal">Buchungsjournal ({{ report.journal.length }} Zeilen)</h4>
         <p v-if="report.journal.length === 0" class="muted">Keine Journalzeilen.</p>
         <div v-else class="table-wrap">

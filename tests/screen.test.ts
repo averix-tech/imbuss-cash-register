@@ -1533,7 +1533,7 @@ it('hält „Erneut prüfen“ und „Neue Bestellung“ außerhalb der scrollba
   expect(messages.find('.recovery-help').exists()).toBe(true)
   expect(messages.find('.sale-notice').text()).toContain('Nr. 31')
   expect(messages.find('.checkout-button').exists()).toBe(false)
-  expect(screen.get('.checkout > .checkout-button').text()).toBe('Neue Bestellung')
+  expect(screen.get('.checkout > .checkout-actions > .checkout-button').text()).toBe('Neue Bestellung')
   expect(saveSale).toHaveBeenCalledTimes(1)
 })
 
@@ -1938,4 +1938,94 @@ it('setzt eine vorbereitete Alt-Kartenzahlung der Bosna ohne neue Reservierung f
   await flushPromises()
   expect(again.get('.recovery-help').text()).toContain('bereits gebucht')
   expect(saveSale).toHaveBeenCalledTimes(1)
+})
+
+it('zeigt den Wiener Kalendertag auch vor Mitternacht UTC', () => {
+  vi.useFakeTimers()
+  try {
+    vi.setSystemTime(new Date('2026-12-20T23:05:00Z'))
+    const time = setup().screen.get('time')
+    expect(time.text()).toMatch(/Mo.*21.12.2026.*00:05/)
+    expect(time.attributes('datetime')).toBe('2026-12-20T23:05:00.000Z')
+  } finally {
+    vi.useRealTimers()
+  }
+})
+
+it('verlangt eine Bedienung und behält die Zuordnung nach Neustart der Reservierung', async () => {
+  const { operations } = shiftStorage()
+  await operations.openShift('shift', 1000)
+  const staff = {
+    list: vi.fn(async () => [{ id: 'm', name: 'Maria', active: true, role: 'mitarbeiter' as const, hasPin: false }]),
+    verify: vi.fn(), save: vi.fn(),
+  }
+  const storage = { ...ledger(), operations: { ...operations, staff } }
+  const saveSale = vi.fn()
+  const screen = mount(RegisterScreen, { props: { storage, saveSale } })
+  await flushPromises()
+  await screen.get('[aria-label^="Bosna hinzufügen"]').trigger('click')
+  await screen.get('.checkout-button').trigger('click')
+  expect(screen.text()).toContain('Bitte oben einen Bediener wählen')
+  const dialog = screen.get<HTMLDialogElement>('.topbar dialog')
+  dialog.element.close = vi.fn()
+  await dialog.get('.tiles button').trigger('click')
+  await flushPromises()
+  expect(staff.verify).toHaveBeenCalledWith('m', '')
+  expect(screen.get('.topbar .operator').text()).toBe('Maria')
+  await screen.get('.checkout-button').trigger('click')
+  await screen.get('.quick-button').trigger('click')
+  await screen.get('.confirm-button').trigger('click')
+  await flushPromises()
+  const request = storage.reserve.mock.calls[0]![0]
+  expect(request.employeeId).toBe('m')
+  screen.unmount()
+  const recoverCheckout = async () => ({ request, reserved: true, result: null })
+  const next = mount(RegisterScreen, { props: { storage, saveSale, recoverCheckout } })
+  await flushPromises()
+  expect(next.get('.topbar .operator').text()).toContain('Bediener wählen')
+  await next.get('.settle').trigger('click')
+  expect(saveSale).toHaveBeenCalledWith(expect.objectContaining({ employeeId: 'm' }), null)
+})
+
+it('öffnet die getestete Lade ohne Bestellung mit eigener Buchungs-ID', async () => {
+  const { start, devices, operations, saveSale } = terminal(true)
+  operations.getShift.mockResolvedValue({ shiftId: 1 })
+  const screen = start()
+  await flushPromises()
+  const button = screen.get('.manual-drawer')
+  await Promise.all([button.trigger('click'), button.trigger('click')])
+  await flushPromises()
+  expect(devices.openDrawer).toHaveBeenCalledExactlyOnceWith(false, { requestId: expect.any(String), saleId: undefined, employeeId: undefined })
+  expect(saveSale).not.toHaveBeenCalled()
+  expect(screen.text()).toContain('Öffnung der Lade prüfen.')
+})
+
+it.each([true, false])('sendet genau einen automatischen Kundenbeleg, Erfolg %s', async ok => {
+  const { operations } = shiftStorage()
+  await operations.openShift('shift', 100)
+  const { devices } = terminal(true)
+  const printReceipt = vi.fn()
+  if (ok) printReceipt.mockResolvedValue(true)
+  else printReceipt.mockRejectedValue('WARTESCHLANGE_UNKLAR: Ausgabe prüfen')
+  const sale = {
+    ...bosna, ...createSaleResult(bosna, 42), createdAt: '2026-04-04T10:00:00Z',
+    business: { name: 'Stand Ost', address: 'Demo 1, Wien', registerId: 'DEMO' },
+    isReversal: false, isReversed: false, reversalReason: null, reversedBySaleId: null,
+  }
+  const settings = { get: async () => ({ keyboard: 'auto', receiptPrint: 'direct' } as const), save: vi.fn() }
+  const storage = { ...ledger(), getReceipt: async () => sale, operations: { ...operations, settings }, devices: { ...devices, printReceipt } }
+  const saveSale = vi.fn(async (request: SaleRequest) => createSaleResult(request, 42))
+  const screen = mount(RegisterScreen, { props: { storage, saveSale } })
+  await flushPromises()
+  await screen.get('[aria-label^="Bosna hinzufügen"]').trigger('click')
+  await cash(screen)
+  await flushPromises()
+  await flushPromises()
+  expect(printReceipt).toHaveBeenCalledExactlyOnceWith(42, 'original', expect.any(Array))
+  expect(screen.get('.receipt-tools').text()).toContain(ok ? 'Kopie' : 'Beleg')
+  expect(saveSale).toHaveBeenCalledOnce()
+  if (!ok) {
+    expect(screen.text()).toContain('Ausgabe prüfen')
+    expect(devices.setDeviceTested).toHaveBeenCalledOnce()
+  }
 })

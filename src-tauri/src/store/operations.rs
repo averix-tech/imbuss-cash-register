@@ -100,6 +100,10 @@ impl JournalKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenShiftRequest {
+    #[serde(default)]
+    pub cash_counts: BTreeMap<i64, i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_id: Option<String>,
     pub request_id: String,
     pub opening_cents: i64,
 }
@@ -108,6 +112,8 @@ pub struct OpenShiftRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CashMovementRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_id: Option<String>,
     pub shift_id: i64,
     pub request_id: String,
     pub kind: CashMovementKind,
@@ -119,6 +125,12 @@ pub struct CashMovementRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloseShiftRequest {
+    #[serde(default)]
+    pub foreign_counts: BTreeMap<String, i64>,
+    #[serde(default)]
+    pub cash_counts: BTreeMap<i64, i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_id: Option<String>,
     pub request_id: String,
     pub shift_id: i64,
     pub counted_cents: i64,
@@ -130,6 +142,8 @@ pub struct CloseShiftRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CashMovement {
+    pub employee_id: Option<String>,
+    pub employee_name: Option<String>,
     pub movement_id: i64,
     pub request_id: String,
     pub shift_id: i64,
@@ -146,6 +160,14 @@ pub struct CashMovement {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Shift {
+    pub foreign: Holdings,
+    pub opening_counts: BTreeMap<i64, i64>,
+    pub closing_counts: BTreeMap<i64, i64>,
+    pub drawer: DrawerCounts,
+    pub opened_by_id: Option<String>,
+    pub opened_by_name: Option<String>,
+    pub closed_by_id: Option<String>,
+    pub closed_by_name: Option<String>,
     pub tip_cents: i64,
     pub open_request_id: String,
     pub close_request_id: Option<String>,
@@ -204,6 +226,9 @@ pub struct JournalEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SalesQuery {
+    pub amount_cents: Option<i64>,
+    pub time_from: Option<String>,
+    pub time_to: Option<String>,
     #[serde(default)]
     pub number: Option<String>,
     #[serde(default)]
@@ -286,6 +311,17 @@ pub struct ConfirmedCardRefund {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct DailyReport {
+    pub foreign: Holdings,
+    pub detail: bool,
+    pub employee_name: Option<String>,
+    pub operators: Vec<OperatorTotal>,
+    pub groups: Vec<ItemTotal>,
+    pub articles: Vec<ItemTotal>,
+    pub bundles: Vec<ItemTotal>,
+    pub open_prices: Vec<ItemTotal>,
+    pub checked_receipts: i64,
+    pub journal_gross: i64,
+    pub drawer: DrawerCounts,
     pub fiscal: bool,
     pub tip_cents: i64,
     pub shifts: Vec<Shift>,
@@ -448,6 +484,8 @@ pub(super) fn check_journal_values(conn: &Connection) -> Result<(), String> {
                      AND (s.expected_cents IS NOT s.opening_cents + (SELECT COALESCE(SUM(j.cash_cents), 0)
                              FROM journal_entries j WHERE j.shift_id = s.id
                                AND j.kind NOT IN ('shift_open', 'shift_close'))
+                          - (SELECT COALESCE(SUM(p.tendered_cents),0) FROM payments p JOIN journal_entries j ON j.sale_id=p.sale_id
+                             WHERE j.shift_id=s.id AND j.kind='sale' AND p.currency IS NOT NULL)
                           OR s.difference_cents IS NOT s.counted_cents - s.expected_cents))
                  OR EXISTS(SELECT 1 FROM journal_entries j WHERE j.shift_id IS NOT NULL AND (
                      NOT EXISTS(SELECT 1 FROM shifts s WHERE s.id = j.shift_id)
@@ -568,7 +606,7 @@ fn load_movements(
 ) -> Result<Vec<CashMovement>, String> {
     let mut stmt = conn
         .prepare(&format!(
-            "SELECT id, request_id, shift_id, created_at, kind, amount_cents, reason \
+            "SELECT id, request_id, shift_id, created_at, kind, amount_cents, reason, employee_id,employee_name \
              FROM cash_movements WHERE {filter} ORDER BY id ASC"
         ))
         .map_err(sql("Kassenbewegungen konnten nicht gelesen werden"))?;
@@ -582,6 +620,8 @@ fn load_movements(
                 r.get::<_, String>(4)?,
                 r.get::<_, i64>(5)?,
                 r.get::<_, String>(6)?,
+                r.get::<_, Option<String>>(7)?,
+                r.get::<_, Option<String>>(8)?,
             ))
         })
         .map_err(sql("Kassenbewegungen konnten nicht gelesen werden"))?
@@ -589,8 +629,20 @@ fn load_movements(
         .map_err(sql("Kassenbewegungen konnten nicht gelesen werden"))?;
     rows.into_iter()
         .map(
-            |(movement_id, request_id, shift_id, created_at, kind, amount_cents, reason)| {
+            |(
+                movement_id,
+                request_id,
+                shift_id,
+                created_at,
+                kind,
+                amount_cents,
+                reason,
+                employee_id,
+                employee_name,
+            )| {
                 Ok(CashMovement {
+                    employee_id,
+                    employee_name,
                     movement_id,
                     request_id,
                     shift_id,
@@ -721,6 +773,10 @@ fn open_card_refunds(conn: &Connection, entry: &JournalEntry) -> Result<(i64, i6
 }
 
 struct ShiftRow {
+    opened_by_id: Option<String>,
+    opened_by_name: Option<String>,
+    closed_by_id: Option<String>,
+    closed_by_name: Option<String>,
     open_request_id: String,
     id: i64,
     opened_at: String,
@@ -735,10 +791,14 @@ struct ShiftRow {
 }
 
 const SHIFT_COLUMNS: &str = "id, open_request_id, opened_at, opening_cents, open_slot, \
-     close_request_id, closed_at, counted_cents, expected_cents, difference_cents, close_note";
+     close_request_id, closed_at, counted_cents, expected_cents, difference_cents, close_note,opened_by_id,opened_by_name,closed_by_id,closed_by_name";
 
 fn shift_from_row(r: &rusqlite::Row<'_>) -> rusqlite::Result<ShiftRow> {
     Ok(ShiftRow {
+        opened_by_id: r.get(11)?,
+        opened_by_name: r.get(12)?,
+        closed_by_id: r.get(13)?,
+        closed_by_name: r.get(14)?,
         open_request_id: r.get(1)?,
         id: r.get(0)?,
         opened_at: r.get(2)?,
@@ -770,7 +830,19 @@ fn load_shift_row(conn: &Connection, shift_id: i64) -> Result<Option<ShiftRow>, 
 fn summarize_shift(conn: &Connection, row: ShiftRow, verify: bool) -> Result<Shift, String> {
     let entries = load_journal(conn, "shift_id = ?1", &[&row.id])?;
     let movements = load_movements(conn, "shift_id = ?1", &[&row.id])?;
+    let opening_counts = counts(conn, row.id, "open")?;
+    let closing_counts = counts(conn, row.id, "close")?;
+    check_counts(&opening_counts, row.opening_cents)?;
+    check_counts(&closing_counts, row.counted_cents.unwrap_or(-1))?;
     let mut shift = Shift {
+        foreign: shift_holdings(conn, row.id, !row.is_open)?,
+        opening_counts,
+        closing_counts,
+        drawer: drawer_counts(conn, "shift_id=?", &[&row.id])?,
+        opened_by_id: row.opened_by_id,
+        opened_by_name: row.opened_by_name,
+        closed_by_id: row.closed_by_id,
+        closed_by_name: row.closed_by_name,
         tip_cents: 0,
         open_request_id: row.open_request_id,
         close_request_id: row.close_request_id.clone(),
@@ -874,6 +946,9 @@ fn summarize_shift(conn: &Connection, row: ShiftRow, verify: bool) -> Result<Shi
             shift.tip_cents,
         )?,
     )?;
+    for holding in shift.foreign.values() {
+        shift.expected_cents = sub(shift.expected_cents, holding.euro_cents)?;
+    }
     if !shift.is_open {
         let counted = shift.counted_cents.ok_or(INCONSISTENT)?;
         if row.expected_cents != Some(shift.expected_cents)
@@ -893,6 +968,11 @@ pub(super) fn ensure_request_unused(conn: &Connection, request_id: &str) -> Resu
             "SELECT EXISTS(SELECT 1 FROM sales WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM fiscal_receipts WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM shifts WHERE open_request_id = ?1 OR close_request_id = ?1) \
+             OR EXISTS(SELECT 1 FROM drawer_openings WHERE request_id = ?1) \
+             OR EXISTS(SELECT 1 FROM time_entries WHERE request_id = ?1) \
+             OR EXISTS(SELECT 1 FROM catalog_requests WHERE request_id = ?1) \
+             OR EXISTS(SELECT 1 FROM employee_requests WHERE request_id = ?1) \
+             OR EXISTS(SELECT 1 FROM settings_requests WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM cash_movements WHERE request_id = ?1)",
             [request_id],
             |r| r.get(0),
@@ -977,7 +1057,10 @@ fn replay_open(conn: &Connection, request: &OpenShiftRequest) -> Result<Option<S
         .optional()
         .map_err(sql("Schicht konnte nicht gelesen werden"))?;
     let Some(row) = row else { return Ok(None) };
-    if row.opening_cents != request.opening_cents {
+    if counts(conn, row.id, "open")? != request.cash_counts
+        || row.opened_by_id != request.employee_id
+        || row.opening_cents != request.opening_cents
+    {
         return Err(REUSED_REQUEST.into());
     }
     summarize_shift(conn, row, true).map(Some)
@@ -992,7 +1075,8 @@ fn replay_movement(
     let Some(movement) = found.into_iter().next() else {
         return Ok(None);
     };
-    if movement.shift_id != request.shift_id
+    if movement.employee_id != request.employee_id
+        || movement.shift_id != request.shift_id
         || movement.kind != request.kind
         || movement.amount_cents != request.amount_cents
         || movement.reason != reason
@@ -1017,7 +1101,17 @@ fn replay_close(
         .optional()
         .map_err(sql("Schicht konnte nicht gelesen werden"))?;
     let Some(row) = row else { return Ok(None) };
-    if row.id != request.shift_id
+    let stored = shift_holdings(conn, row.id, true)?;
+    if stored.len() != request.foreign_counts.len()
+        || stored
+            .iter()
+            .any(|(code, value)| value.counted_units.as_ref() != request.foreign_counts.get(code))
+    {
+        return Err(REUSED_REQUEST.into());
+    }
+    if counts(conn, row.id, "close")? != request.cash_counts
+        || row.closed_by_id != request.employee_id
+        || row.id != request.shift_id
         || row.counted_cents != Some(request.counted_cents)
         || row.close_note != note
     {
@@ -1112,6 +1206,68 @@ fn parse_date(value: &str) -> Result<i64, String> {
     Ok(days_from_civil(y, m, d))
 }
 
+/// Wiener Uhrzeit inklusive der gewählten Endminute. Am Umstellungstag
+/// schneiden wir beide UTC-Abschnitte getrennt bei 01:00 UTC ab. So fehlt
+/// die übersprungene Stunde und die doppelte Stunde liefert beide Treffer.
+fn search_bounds(query: &SalesQuery) -> Result<Option<[(String, String); 2]>, String> {
+    let Some(date) = query
+        .date
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        if query.time_from.is_some() || query.time_to.is_some() {
+            return Err("Für Uhrzeiten bitte ein Datum wählen.".into());
+        }
+        return Ok(None);
+    };
+    let day = parse_date(date)?;
+    let minute = |time: &str| {
+        let invalid = "Ungültige Uhrzeit (HH:MM).";
+        let [a, b, b':', c, d] = *time.as_bytes() else {
+            return Err(invalid);
+        };
+        if ![a, b, c, d].iter().all(u8::is_ascii_digit) {
+            return Err(invalid);
+        }
+        let hour = (a - b'0') * 10 + b - b'0';
+        let min = (c - b'0') * 10 + d - b'0';
+        if hour >= 24 || min >= 60 {
+            return Err(invalid);
+        }
+        Ok(i64::from(hour) * 60 + i64::from(min))
+    };
+    let start = query
+        .time_from
+        .as_deref()
+        .map(minute)
+        .transpose()?
+        .unwrap_or(0);
+    let end = query
+        .time_to
+        .as_deref()
+        .map(minute)
+        .transpose()?
+        .unwrap_or(1439)
+        + 1;
+    if start >= end {
+        return Err("Endzeit liegt vor der Anfangszeit.".into());
+    }
+    let split = (day * 24 + 1) * 3_600_000;
+    let instant =
+        |offset_day, m| (day * 1440 + m - vienna_midnight_offset_hours(offset_day) * 60) * 60_000;
+    Ok(Some([
+        (
+            format_utc(instant(day, start).min(split)),
+            format_utc(instant(day, end).min(split)),
+        ),
+        (
+            format_utc(instant(day + 1, start).max(split)),
+            format_utc(instant(day + 1, end).max(split)),
+        ),
+    ]))
+}
+
 /// UTC-Grenzen `[from, to)` eines Wiener Kalendertags `YYYY-MM-DD`.
 pub fn vienna_day_bounds(date: &str) -> Result<(String, String), String> {
     let day = parse_date(date)?;
@@ -1138,7 +1294,7 @@ fn vienna_date(instant: &str) -> Result<String, String> {
 
 /// Normalisiert einen UTC-Zeitpunkt `YYYY-MM-DDTHH:MM:SS[.fff]Z` auf das
 /// gespeicherte Format mit Millisekunden.
-fn normalize_instant(value: &str) -> Result<String, String> {
+pub(super) fn normalize_instant(value: &str) -> Result<String, String> {
     static INSTANT: std::sync::LazyLock<regex::Regex> = std::sync::LazyLock::new(|| {
         regex::Regex::new(r"^(\d{4}-\d{2}-\d{2})T(\d{2}):(\d{2}):(\d{2})(?:\.(\d{1,3}))?Z$")
             .unwrap()
@@ -1329,7 +1485,7 @@ impl Store {
         Ok(receipt_business(&*self.lock()?, i64::MAX)? == business)
     }
 
-    fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
+    pub(super) fn lock(&self) -> Result<std::sync::MutexGuard<'_, Connection>, String> {
         self.conn
             .lock()
             .map_err(|_| "Datenbanksperre ist beschädigt".to_string())
@@ -1339,7 +1495,7 @@ impl Store {
     /// neuere Schemaversion wird nie beschrieben. Zuerst wird innerhalb
     /// derselben Immediate-Transaktion eine bereits gebuchte Wiederholung
     /// erkannt und ohne Änderung und ohne neuen Datenstand zurückgegeben.
-    fn write_once<T>(
+    pub(super) fn write_once<T>(
         &self,
         replay: impl FnOnce(&Connection) -> Result<Option<T>, String>,
         action: impl FnOnce(&Connection) -> Result<T, String>,
@@ -1448,12 +1604,13 @@ impl Store {
                     .query_row(&format!("SELECT {NOW}"), [], |r| r.get(0))
                     .map_err(sql("Zeitpunkt konnte nicht bestimmt werden"))?;
                 tx.execute(
-                    "INSERT INTO shifts (open_request_id, opened_at, opening_cents, open_slot) \
-                     VALUES (?1, ?2, ?3, 1)",
-                    params![request.request_id, opened_at, request.opening_cents],
+                    "INSERT INTO shifts (open_request_id, opened_at, opening_cents, open_slot,opened_by_id,opened_by_name) \
+                     VALUES (?1, ?2, ?3, 1,?4,?5)",
+                    params![request.request_id, opened_at, request.opening_cents,request.employee_id,super::staff::snapshot(tx,request.employee_id.as_deref())?],
                 )
                 .map_err(sql("Schicht konnte nicht eröffnet werden"))?;
                 let shift_id = tx.last_insert_rowid();
+                write_counts(tx,shift_id,"open",&request.cash_counts,request.opening_cents)?;
                 journal_shift_event(
                     tx,
                     JournalKind::ShiftOpen,
@@ -1492,15 +1649,15 @@ impl Store {
                     .query_row(&format!("SELECT {NOW}"), [], |r| r.get(0))
                     .map_err(sql("Zeitpunkt konnte nicht bestimmt werden"))?;
                 tx.execute(
-                    "INSERT INTO cash_movements (request_id, shift_id, created_at, kind, amount_cents, reason) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+                    "INSERT INTO cash_movements (request_id, shift_id, created_at, kind, amount_cents, reason,employee_id,employee_name) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6,?7,?8)",
                     params![
                         request.request_id,
                         shift_id,
                         created_at,
                         request.kind.as_str(),
                         request.amount_cents,
-                        reason
+                        reason,request.employee_id,super::staff::snapshot(tx,request.employee_id.as_deref())?
                     ],
                 )
                 .map_err(sql("Kassenbewegung konnte nicht gespeichert werden"))?;
@@ -1538,14 +1695,16 @@ impl Store {
                     return Err("Diese Schicht ist bereits abgeschlossen.".into());
                 }
                 let current = summarize_shift(tx, row, true)?;
+                save_holdings(tx,request,&current.foreign)?;
                 let difference = sub(request.counted_cents, current.expected_cents)?;
                 let closed_at: String = tx
                     .query_row(&format!("SELECT {NOW}"), [], |r| r.get(0))
                     .map_err(sql("Zeitpunkt konnte nicht bestimmt werden"))?;
+                write_counts(tx,request.shift_id,"close",&request.cash_counts,request.counted_cents)?;
                 let updated = tx
                     .execute(
                         "UPDATE shifts SET open_slot = NULL, close_request_id = ?2, closed_at = ?3, \
-                         counted_cents = ?4, expected_cents = ?5, difference_cents = ?6, close_note = ?7 \
+                         counted_cents = ?4, expected_cents = ?5, difference_cents = ?6, close_note = ?7,closed_by_id=?8,closed_by_name=?9 \
                          WHERE id = ?1 AND open_slot = 1",
                         params![
                             request.shift_id,
@@ -1554,7 +1713,7 @@ impl Store {
                             request.counted_cents,
                             current.expected_cents,
                             difference,
-                            note
+                            note,request.employee_id,super::staff::snapshot(tx,request.employee_id.as_deref())?
                         ],
                     )
                     .map_err(sql("Schicht konnte nicht geschlossen werden"))?;
@@ -1624,13 +1783,10 @@ impl Store {
             }
             _ => None,
         };
-        let bounds = match query.date.as_deref().map(str::trim) {
-            Some(value) if !value.is_empty() => Some(vienna_day_bounds(value)?),
-            _ => None,
-        };
-        let (from, to) = match &bounds {
-            Some((from, to)) => (Some(from.as_str()), Some(to.as_str())),
-            None => (None, None),
+        let bounds = search_bounds(query)?;
+        let (from, to, later, until) = match &bounds {
+            Some([(a, b), (c, d)]) => (Some(a), Some(b), Some(c), Some(d)),
+            None => (None, None, None, None),
         };
         let at = "strftime('%Y-%m-%dT%H:%M:%fZ', {}.created_at)";
         let s_at = at.replace("{}", "s");
@@ -1641,9 +1797,10 @@ impl Store {
                     "SELECT {HEADER_COLUMNS} FROM sales s WHERE s.is_reversal = 0 AND s.id < ?1 \
                      AND (?2 IS NULL OR s.id = ?2 OR s.id = \
                           (SELECT reversal_of_sale_id FROM sales WHERE id = ?2 AND is_reversal = 1)) \
-                     AND (?3 IS NULL OR ({s_at} >= ?3 AND {s_at} < ?4) OR EXISTS(\
+                     AND (?6 IS NULL OR s.total_cents = ?6) \
+                     AND (?3 IS NULL OR ({s_at} >= ?3 AND {s_at} < ?4) OR ({s_at} >= ?7 AND {s_at} < ?8) OR EXISTS(\
                           SELECT 1 FROM sales r WHERE r.reversal_of_sale_id = s.id \
-                          AND {r_at} >= ?3 AND {r_at} < ?4)) \
+                          AND (({r_at} >= ?3 AND {r_at} < ?4) OR ({r_at} >= ?7 AND {r_at} < ?8)))) \
                      ORDER BY s.id DESC LIMIT ?5"
                 ))
                 .map_err(sql("Belege konnten nicht gesucht werden"))?;
@@ -1654,7 +1811,10 @@ impl Store {
                         number,
                         from,
                         to,
-                        (SALES_PAGE_SIZE + 1) as i64
+                        (SALES_PAGE_SIZE + 1) as i64,
+                        query.amount_cents,
+                        later,
+                        until
                     ],
                     SaleHeader::from_row,
                 )
@@ -1676,7 +1836,22 @@ impl Store {
     /// Tagesbericht über das UTC-Intervall `[from, to)`. Alle Summen stammen
     /// aus vollständig geprüften Belegen und werden mit dem Buchungsjournal
     /// abgeglichen; Abweichungen sperren den Bericht.
+    #[cfg(test)]
     pub fn daily_report(&self, from: &str, to: &str) -> Result<DailyReport, String> {
+        self.period(from, to, None, true)
+    }
+
+    pub fn period(
+        &self,
+        from: &str,
+        to: &str,
+        employee: Option<&str>,
+        detail: bool,
+    ) -> Result<DailyReport, String> {
+        // Die vollständige Prüfung muss vor jeder personenbezogenen Auswahl erfolgreich sein.
+        if employee.is_some() {
+            self.period(from, to, None, false)?;
+        }
         let from = normalize_instant(from)?;
         let to = normalize_instant(to)?;
         if from >= to {
@@ -1688,11 +1863,31 @@ impl Store {
             .filter(|at| at < &to);
         let fiscal = start.is_some();
         let from = start.map_or_else(|| from.clone(), |at| at.max(from.clone()));
-        let journal = load_journal(&conn, "created_at >= ?1 AND created_at < ?2", &[&from, &to])?;
-        let cash_movements =
-            load_movements(&conn, "created_at >= ?1 AND created_at < ?2", &[&from, &to])?;
+        let employee_name = employee
+            .map(|id| {
+                conn.query_row("SELECT name FROM employees WHERE id=?", [id], |r| {
+                    r.get::<_, String>(0)
+                })
+                .map_err(|_| "Mitarbeiter nicht gefunden.")
+            })
+            .transpose()?;
+        let filter = "created_at>=?1 AND created_at<?2";
+        let journal = load_journal(
+            &conn,
+            &format!(
+                "{filter} AND (?3 IS NULL OR sale_id IN (SELECT id FROM sales WHERE employee_id=?3)
+           OR movement_id IN (SELECT id FROM cash_movements WHERE employee_id=?3))"
+            ),
+            &[&from, &to, &employee],
+        )?;
+        let cash_movements = load_movements(
+            &conn,
+            &format!("{filter} AND (?3 IS NULL OR employee_id=?3)"),
+            &[&from, &to, &employee],
+        )?;
         check_movements(&journal, &cash_movements)?;
 
+        let mut foreign = Holdings::new();
         let mut sales = ReportAmounts::default();
         let mut reversals = ReportAmounts::default();
         let mut payments: BTreeMap<&'static str, (PaymentMethod, i64, i64)> = BTreeMap::new();
@@ -1734,6 +1929,11 @@ impl Store {
                         target.vat_cents = add(target.vat_cents, row.vat_cents)?;
                     }
                     for payment in &verified.payments {
+                        if let Some(f) = &payment.foreign {
+                            let h = foreign.entry(f.currency.clone()).or_default();
+                            h.units = add(h.units, f.units)?;
+                            h.euro_cents = add(h.euro_cents, payment.tendered_cents)?;
+                        }
                         let slot = payments.entry(payment.method.as_str()).or_insert((
                             payment.method,
                             0,
@@ -1813,8 +2013,8 @@ impl Store {
         let stored: i64 = conn
             .query_row(
                 "SELECT COUNT(*) FROM sales WHERE strftime('%Y-%m-%dT%H:%M:%fZ', created_at) >= ?1 \
-                 AND strftime('%Y-%m-%dT%H:%M:%fZ', created_at) < ?2",
-                params![from, to],
+                 AND strftime('%Y-%m-%dT%H:%M:%fZ', created_at) < ?2 AND (?3 IS NULL OR employee_id=?3)",
+                params![from, to,employee],
                 |r| r.get(0),
             )
             .map_err(sql("Belege konnten nicht gezählt werden"))?;
@@ -1864,7 +2064,60 @@ impl Store {
                 summarize_shift(&conn, row, false)
             })
             .collect::<Result<Vec<_>, String>>()?;
+        let groups = item_totals(&conn, &from, &to, employee, "category_id", "category_label")?;
+        let articles = item_totals(&conn, &from, &to, employee, "product_id", "name")?;
+        let journal_gross = journal
+            .iter()
+            .filter(|e| matches!(e.kind, JournalKind::Sale | JournalKind::Reversal))
+            .try_fold(0, |sum, e| add(sum, e.amount_cents))?;
+        let gross = total.gross_cents;
+        if journal_gross != gross
+            || groups
+                .iter()
+                .try_fold(0, |sum, r| add(sum, r.gross_cents))?
+                != gross
+            || articles
+                .iter()
+                .try_fold(0, |sum, r| add(sum, r.gross_cents))?
+                != gross
+            || payments
+                .iter()
+                .try_fold(0, |sum, r| add(sum, r.total_cents))?
+                != gross
+            || vat
+                .iter()
+                .try_fold(0, |sum, r| add(sum, r.total.gross_cents))?
+                != gross
+        {
+            return Err(INCONSISTENT.into());
+        }
+        let bundles = offer_totals(&conn, &from, &to, employee, true)?;
+        let open_prices = offer_totals(&conn, &from, &to, employee, false)?;
+        let operators = operator_totals(&conn, &from, &to, employee)?;
+        let mut shifts = shifts;
+        if !detail {
+            receipts.clear();
+            confirmed_card_refunds.clear();
+            for shift in &mut shifts {
+                shift.movements.clear();
+            }
+        }
         Ok(DailyReport {
+            foreign,
+            detail,
+            employee_name,
+            groups,
+            articles,
+            bundles,
+            open_prices,
+            operators,
+            checked_receipts: stored,
+            journal_gross,
+            drawer: drawer_counts(
+                &conn,
+                "created_at>=?1 AND created_at<?2 AND (?3 IS NULL OR employee_id=?3)",
+                &[&from, &to, &employee],
+            )?,
             fiscal,
             tip_cents,
             shifts,
@@ -1876,14 +2129,14 @@ impl Store {
             payments,
             vat,
             receipts,
-            cash_movements,
+            cash_movements: if detail { cash_movements } else { vec![] },
             deposits_cents,
             withdrawals_cents,
             cash_flow_cents,
             card_refunds_confirmed_cents,
             open_card_refund_cents,
             confirmed_card_refunds,
-            journal,
+            journal: if detail { journal } else { vec![] },
         })
     }
 }
@@ -1891,3 +2144,562 @@ impl Store {
 #[cfg(test)]
 #[path = "operations_tests.rs"]
 mod tests;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Keyboard {
+    #[default]
+    Auto,
+    Always,
+    Off,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct Settings {
+    pub currencies: Vec<Currency>,
+    pub keyboard: Keyboard,
+    pub receipt_print: PrintPath,
+    pub automatic: PrintRule,
+    pub kitchen: KitchenRule,
+    pub min_cents: i64,
+    pub cash: bool,
+    pub card: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PrintPath {
+    #[default]
+    Dialog,
+    Direct,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum PrintRule {
+    Never,
+    #[default]
+    Always,
+    FromAmount,
+    ByMethod,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum KitchenRule {
+    #[default]
+    Never,
+    Always,
+}
+
+fn replay_settings(conn: &Connection, id: &str, payload: &str) -> Result<Option<()>, String> {
+    validate_request_id(id)?;
+    let saved: Option<String> = conn
+        .query_row(
+            "SELECT payload FROM settings_requests WHERE request_id=?",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(sql("Einstellungen konnten nicht geprüft werden"))?;
+    match saved {
+        None => Ok(None),
+        Some(value) if value == payload => Ok(Some(())),
+        _ => Err(REUSED_REQUEST.into()),
+    }
+}
+
+impl Store {
+    pub fn get_settings(&self) -> Result<Settings, String> {
+        let json: Option<String> = self
+            .lock()?
+            .query_row("SELECT value FROM settings WHERE key='register'", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(sql("Einstellungen konnten nicht gelesen werden"))?;
+        serde_json::from_str(json.as_deref().unwrap_or("{}"))
+            .map_err(|_| "Ungültige Einstellungen.".into())
+    }
+
+    pub fn settings_saved(&self, id: &str, settings: &Settings) -> Result<bool, String> {
+        let conn = self.lock()?;
+        Ok(replay_settings(
+            &conn,
+            id,
+            &serde_json::to_string(settings).map_err(|e| e.to_string())?,
+        )?
+        .is_some())
+    }
+
+    pub fn save_settings(&self, id: &str, settings: &Settings) -> Result<(), String> {
+        let mut codes = std::collections::HashSet::new();
+        for c in &settings.currencies {
+            validate_visible_text(c.name.trim(), 60, "Währung")?;
+            if !valid_code(&c.code)
+                || !codes.insert(&c.code)
+                || !(1..=MAX_TOTAL_CENTS).contains(&c.rate)
+            {
+                return Err(INVALID_CURRENCY.into());
+            }
+        }
+        check_amount(
+            settings.min_cents,
+            "Druckgrenze",
+            settings.automatic != PrintRule::FromAmount,
+        )?;
+        if settings.automatic == PrintRule::ByMethod && !settings.cash && !settings.card {
+            return Err("Bitte eine Zahlungsart wählen.".into());
+        }
+        let payload = serde_json::to_string(settings).map_err(|e| e.to_string())?;
+        self.write_once(
+            |tx| replay_settings(tx, id, &payload),
+            |tx| {
+                ensure_request_unused(tx, id)?;
+                tx.execute("INSERT INTO settings_requests(request_id,payload) VALUES (?,?)", params![id, payload]).map_err(sql("Buchungs-ID konnte nicht gespeichert werden"))?;
+                tx.execute("INSERT INTO settings(key,value) VALUES ('register',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value", [&payload]).map_err(sql("Einstellungen konnten nicht gespeichert werden"))?;
+                Ok(())
+            },
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Default, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct DrawerCounts {
+    total: i64,
+    with_sale: i64,
+    manual: i64,
+}
+
+fn drawer_counts(
+    conn: &Connection,
+    filter: &str,
+    args: &[&dyn rusqlite::ToSql],
+) -> Result<DrawerCounts, String> {
+    conn.query_row(
+        &format!("SELECT COUNT(*),COUNT(sale_id) FROM drawer_openings WHERE {filter}"),
+        args,
+        |row| {
+            let total = row.get(0)?;
+            let with_sale = row.get(1)?;
+            Ok(DrawerCounts {
+                total,
+                with_sale,
+                manual: total - with_sale,
+            })
+        },
+    )
+    .map_err(sql("Ladenöffnungen konnten nicht gezählt werden"))
+}
+
+fn drawer_replay(
+    db: &Connection,
+    id: &str,
+    sale: Option<i64>,
+    employee: Option<&str>,
+) -> Result<Option<bool>, String> {
+    let same: Option<bool> = db
+        .query_row(
+            "SELECT sale_id IS ?2 AND employee_id IS ?3 FROM drawer_openings WHERE request_id=?1",
+            params![id, sale, employee],
+            |row| row.get(0),
+        )
+        .optional()
+        .map_err(sql("Ladenöffnung konnte nicht geprüft werden"))?;
+    match same {
+        Some(true) => Ok(Some(false)),
+        Some(false) => Err(REUSED_REQUEST.into()),
+        None => Ok(None),
+    }
+}
+
+impl Store {
+    pub fn drawer_started(
+        &self,
+        id: &str,
+        sale: Option<i64>,
+        employee: Option<&str>,
+    ) -> Result<bool, String> {
+        let db = self.lock()?;
+        Ok(drawer_replay(&db, id, sale, employee)?.is_some())
+    }
+    pub fn start_drawer(
+        &self,
+        id: &str,
+        sale: Option<i64>,
+        employee: Option<&str>,
+    ) -> Result<bool, String> {
+        validate_request_id(id)?;
+        self.write_once(
+            |db| drawer_replay(db, id, sale, employee),
+            |db| {
+                ensure_request_unused(db, id)?;
+                let shift = open_shift_id(db)?;
+                let name = super::staff::snapshot(db, employee)?;
+                let reason = if let Some(sale) = sale {
+                    let valid: bool = db.query_row("SELECT EXISTS(SELECT 1 FROM journal_entries WHERE sale_id=? AND shift_id IS ? AND kind IN ('sale','reversal') AND cash_cents<>0)", params![sale, shift], |r| r.get(0)).map_err(sql("Barbuchung konnte nicht geprüft werden"))?;
+                    if !valid {
+                        return Err("Keine passende Barbuchung.".into());
+                    }
+                    "sale"
+                } else {
+                    "manual"
+                };
+                db.execute(
+                    &format!(
+                        "INSERT INTO drawer_openings(request_id,created_at,shift_id,sale_id,employee_id,employee_name,reason)
+                        VALUES (?,{NOW},?,?,?,?,?)"
+                    ),
+                    params![id, shift, sale, employee, name, reason],
+                )
+                .map_err(sql("Ladenöffnung konnte nicht vorgemerkt werden"))?;
+                Ok(true)
+            },
+        )
+    }
+
+    pub fn finish_drawer(&self, id: &str, outcome: &str) -> Result<(), String> {
+        self.write_once(
+            |db| {
+                let saved: Option<String> = db
+                    .query_row(
+                        "SELECT outcome FROM drawer_openings WHERE request_id=?",
+                        [id],
+                        |r| r.get(0),
+                    )
+                    .map_err(sql("Ladenöffnung fehlt"))?;
+                match saved {
+                    Some(value) if value == outcome => Ok(Some(())),
+                    Some(_) => Err(REUSED_REQUEST.into()),
+                    None => Ok(None),
+                }
+            },
+            |db| {
+                db.execute(
+                    "UPDATE drawer_openings SET outcome=? WHERE request_id=? AND outcome IS NULL",
+                    params![outcome, id],
+                )
+                .map_err(sql("Rückmeldung der Lade konnte nicht gespeichert werden"))?;
+                Ok(())
+            },
+        )
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ItemTotal {
+    pub id: Option<String>,
+    pub name: String,
+    pub quantity: i64,
+    pub gross_cents: i64,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct OperatorTotal {
+    pub employee_id: String,
+    pub name: String,
+    pub sales: i64,
+    pub revenue: i64,
+    pub reversals: i64,
+    pub reversal_cents: i64,
+}
+
+const REPORT_FILTER: &str = "strftime('%Y-%m-%dT%H:%M:%fZ',s.created_at)>=?1
+    AND strftime('%Y-%m-%dT%H:%M:%fZ',s.created_at)<?2 AND (?3 IS NULL OR s.employee_id=?3)";
+
+fn item_totals(
+    conn: &Connection,
+    from: &str,
+    to: &str,
+    employee: Option<&str>,
+    id: &str,
+    name: &str,
+) -> Result<Vec<ItemTotal>, String> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT l.{id},l.{name},
+        SUM(CASE WHEN s.is_reversal THEN -l.quantity ELSE l.quantity END),SUM(l.discounted_gross_cents)
+        FROM sale_lines l JOIN sales s ON l.sale_id=s.id WHERE {REPORT_FILTER}
+        GROUP BY l.{id},l.{name} ORDER BY l.{name}"
+        ))
+        .map_err(sql("Gruppenprüfung fehlgeschlagen"))?;
+    let rows = stmt
+        .query_map(params![from, to, employee], |r| {
+            Ok(ItemTotal {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                quantity: r.get(2)?,
+                gross_cents: r.get(3)?,
+            })
+        })
+        .map_err(sql("Gruppenprüfung fehlgeschlagen"))?;
+    rows.collect::<Result<_, _>>()
+        .map_err(sql("Gruppenprüfung fehlgeschlagen"))
+}
+
+fn operator_totals(
+    conn: &Connection,
+    from: &str,
+    to: &str,
+    employee: Option<&str>,
+) -> Result<Vec<OperatorTotal>, String> {
+    let mut stmt = conn
+        .prepare(&format!(
+            "SELECT s.employee_id,s.employee_name,
+        SUM(1-s.is_reversal),SUM(s.total_cents),SUM(s.is_reversal),SUM(s.is_reversal*s.total_cents)
+        FROM sales s WHERE {REPORT_FILTER} AND s.employee_id IS NOT NULL
+        GROUP BY s.employee_id,s.employee_name ORDER BY s.employee_name"
+        ))
+        .map_err(sql("Bediener fehlen"))?;
+    let rows = stmt
+        .query_map(params![from, to, employee], |r| {
+            Ok(OperatorTotal {
+                employee_id: r.get(0)?,
+                name: r.get(1)?,
+                sales: r.get(2)?,
+                revenue: r.get(3)?,
+                reversals: r.get(4)?,
+                reversal_cents: r.get(5)?,
+            })
+        })
+        .map_err(sql("Bediener fehlen"))?;
+    rows.collect::<Result<_, _>>()
+        .map_err(sql("Bediener fehlen"))
+}
+
+fn check_counts(items: &BTreeMap<i64, i64>, expected: i64) -> Result<(), String> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let total = items.iter().try_fold(0i64, |sum, (&value, &qty)| {
+        if qty < 0
+            || !matches!(
+                value,
+                50000
+                    | 20000
+                    | 10000
+                    | 5000
+                    | 2000
+                    | 1000
+                    | 500
+                    | 200
+                    | 100
+                    | 50
+                    | 20
+                    | 10
+                    | 5
+                    | 2
+                    | 1
+            )
+        {
+            return None;
+        }
+        sum.checked_add(value.checked_mul(qty)?)
+    });
+    if total != Some(expected) {
+        return Err("Die Münzliste stimmt nicht mit dem eingegebenen Betrag überein.".into());
+    }
+    Ok(())
+}
+
+fn write_counts(
+    db: &Connection,
+    id: i64,
+    phase: &str,
+    items: &BTreeMap<i64, i64>,
+    expected: i64,
+) -> Result<(), String> {
+    check_counts(items, expected)?;
+    for (value, qty) in items {
+        db.execute("INSERT INTO shift_cash_counts(shift_id,phase,denomination_cents,quantity) VALUES(?,?,?,?)", params![id, phase, value, qty]).map_err(sql("Münzliste konnte nicht gespeichert werden"))?;
+    }
+    Ok(())
+}
+
+fn counts(db: &Connection, id: i64, phase: &str) -> Result<BTreeMap<i64, i64>, String> {
+    let mut stmt = db.prepare("SELECT denomination_cents, quantity FROM shift_cash_counts WHERE shift_id=? AND phase=?").map_err(sql("Münzliste fehlt"))?;
+    let rows = stmt
+        .query_map(params![id, phase], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(sql("Münzliste fehlt"))?;
+    rows.collect::<Result<_, _>>()
+        .map_err(sql("Münzliste fehlt"))
+}
+
+fn offer_totals(
+    conn: &Connection,
+    from: &str,
+    to: &str,
+    employee: Option<&str>,
+    bundles: bool,
+) -> Result<Vec<ItemTotal>, String> {
+    let query = if bundles {
+        format!(
+            "SELECT bundle_id,bundle_name,SUM(qty),SUM(gross) FROM (
+            SELECT l.bundle_id,l.bundle_name,MAX(CASE WHEN s.is_reversal THEN -l.quantity ELSE l.quantity END) qty,
+            SUM(l.discounted_gross_cents) gross FROM sale_lines l JOIN sales s ON l.sale_id=s.id
+            WHERE {REPORT_FILTER} AND l.bundle_instance IS NOT NULL GROUP BY s.id,l.bundle_instance)
+            GROUP BY bundle_id,bundle_name ORDER BY bundle_name"
+        )
+    } else {
+        format!(
+            "SELECT l.product_id,l.name,SUM(CASE WHEN s.is_reversal THEN -l.quantity ELSE l.quantity END),
+            SUM(l.discounted_gross_cents) FROM sale_lines l JOIN sales s ON s.id=l.sale_id WHERE {REPORT_FILTER}
+            AND l.open_price=1 GROUP BY l.product_id,l.name ORDER BY l.name"
+        )
+    };
+    let mut stmt = conn.prepare(&query).map_err(sql("Sonderartikel fehlen"))?;
+    let rows = stmt
+        .query_map(params![from, to, employee], |r| {
+            Ok(ItemTotal {
+                id: r.get(0)?,
+                name: r.get(1)?,
+                quantity: r.get(2)?,
+                gross_cents: r.get(3)?,
+            })
+        })
+        .map_err(sql("Sonderartikel fehlen"))?;
+    rows.collect::<Result<_, _>>()
+        .map_err(sql("Sonderartikel fehlen"))
+}
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Currency {
+    pub code: String,
+    pub name: String,
+    pub rate: i64,
+    pub active: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForeignCash {
+    pub currency: String,
+    pub units: i64,
+    pub rate: i64,
+}
+
+const INVALID_CURRENCY: &str = "Währung, Betrag und Kurs prüfen.";
+
+fn valid_code(code: &str) -> bool {
+    code.len() == 3 && code != "EUR" && code.bytes().all(|c| c.is_ascii_uppercase())
+}
+
+pub(super) fn check_foreign(
+    fx: Option<&ForeignCash>,
+    method: PaymentMethod,
+    tendered: i64,
+) -> Result<(), String> {
+    if let Some(f) = fx {
+        // Kurs in Zehntausendstel Euro, beide Beträge in Hundertsteln.
+        if method != PaymentMethod::Cash
+            || !valid_code(&f.currency)
+            || !(1..=MAX_TOTAL_CENTS).contains(&f.units)
+            || !(1..=MAX_TOTAL_CENTS).contains(&f.rate)
+            || i128::from(f.units) * i128::from(f.rate) / 10000 != i128::from(tendered)
+        {
+            return Err(INVALID_CURRENCY.into());
+        }
+    }
+    Ok(())
+}
+
+pub(super) fn check_currency_settings(
+    db: &Connection,
+    payments: &[super::Payment],
+) -> Result<(), String> {
+    for f in payments.iter().filter_map(|p| p.foreign.as_ref()) {
+        let json: String = db
+            .query_row("SELECT value FROM settings WHERE key='register'", [], |r| {
+                r.get(0)
+            })
+            .map_err(|_| INVALID_CURRENCY)?;
+        let settings: Settings = serde_json::from_str(&json).map_err(|_| INVALID_CURRENCY)?;
+        if !settings
+            .currencies
+            .iter()
+            .any(|c| c.code == f.currency && c.active && c.rate == f.rate)
+        {
+            return Err(INVALID_CURRENCY.into());
+        }
+    }
+    Ok(())
+}
+
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct ForeignTotal {
+    pub units: i64,
+    pub euro_cents: i64,
+    pub counted_units: Option<i64>,
+}
+
+type Holdings = BTreeMap<String, ForeignTotal>;
+
+fn shift_holdings(db: &Connection, shift: i64, closed: bool) -> Result<Holdings, String> {
+    let mut stmt = db
+        .prepare(
+            "SELECT p.currency,SUM(p.foreign_units),SUM(p.tendered_cents)
+         FROM payments p JOIN journal_entries j ON j.sale_id=p.sale_id
+         WHERE j.kind='sale' AND j.shift_id=? AND p.currency IS NOT NULL GROUP BY p.currency",
+        )
+        .map_err(sql("Währungen fehlen"))?;
+    let mut result = stmt
+        .query_map([shift], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                ForeignTotal {
+                    units: r.get(1)?,
+                    euro_cents: r.get(2)?,
+                    counted_units: None,
+                },
+            ))
+        })
+        .map_err(sql("Währungen fehlen"))?
+        .collect::<Result<Holdings, _>>()
+        .map_err(sql("Währungen fehlen"))?;
+    let mut stmt = db.prepare("SELECT currency,expected_units,counted_units FROM shift_foreign_counts WHERE shift_id=?").map_err(sql("Fremdwährung fehlt"))?;
+    let rows = stmt
+        .query_map([shift], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, i64>(1)?,
+                r.get::<_, i64>(2)?,
+            ))
+        })
+        .map_err(sql("Fremdwährung fehlt"))?;
+    for row in rows {
+        let (code, expected, counted) = row.map_err(|_| INCONSISTENT)?;
+        let value = result.get_mut(&code).ok_or(INCONSISTENT)?;
+        if !closed || value.units != expected || !(0..=MAX_TOTAL_CENTS).contains(&counted) {
+            return Err(INCONSISTENT.into());
+        }
+        value.counted_units = Some(counted);
+    }
+    if result
+        .values()
+        .any(|v| !(1..=MAX_TOTAL_CENTS).contains(&v.units) || closed != v.counted_units.is_some())
+    {
+        return Err(INCONSISTENT.into());
+    }
+    Ok(result)
+}
+
+fn save_holdings(
+    db: &Connection,
+    req: &CloseShiftRequest,
+    expected: &Holdings,
+) -> Result<(), String> {
+    if expected.len() != req.foreign_counts.len() {
+        return Err(INVALID_CURRENCY.into());
+    }
+    for (code, v) in expected {
+        let counted = req.foreign_counts.get(code).ok_or(INVALID_CURRENCY)?;
+        check_amount(*counted, "Gezählter Fremdbetrag", true)?;
+        db.execute("INSERT INTO shift_foreign_counts(shift_id,currency,expected_units,counted_units) VALUES(?,?,?,?)", params![req.shift_id, code, v.units, counted]).map_err(sql("Fremdwährung konnte nicht gespeichert werden"))?;
+    }
+    Ok(())
+}

@@ -2,6 +2,8 @@
 
 Deutschsprachige Offline-Kasse für einen österreichischen Imbissstand.
 
+[Umsetzungsstand, Prüfungen und offene Abnahmen](docs/umsetzungsstand.md)
+
 ![Imbuss im Demomodus mit einer Beispielbestellung auf dem Touchscreen einer Registrierkasse](docs/kassenansicht.png)
 
 Die Kasse startet im Demomodus. Die [RKSV-Inbetriebnahme](#rksv-inbetriebnahme)
@@ -27,8 +29,8 @@ sowie die [Geräteabnahme](docs/geraeteabnahme.md) am realen Terminal stehen aus
 
 Die **Ersteinrichtung** startet auf einer neuen Desktop-Kasse automatisch.
 Unter **Schicht → Ersteinrichtung** fortsetzen oder unter **Schicht → Geräte**
-den Testbon und die Kassenlade prüfen. Die Belege laufen über den Druckdialog.
-Nach bestätigtem Gerätetest lässt sich die Lade nach einer Barbuchung mit
+den Testbon und die Kassenlade prüfen. Die Belege laufen standardmäßig über den Druckdialog.
+Nach bestätigtem Gerätetest lässt sich die Lade oben ohne Verkauf oder nach einer Barbuchung mit
 **Lade öffnen** einmal auslösen. Im Treiber jede automatische Öffnung deaktivieren.
 
 [Standhandbuch mit Störungs- und Wiederanlaufhilfe](docs/standhandbuch.md) ·
@@ -227,11 +229,14 @@ node --test tests/rksv/rksv-pruefung.test.mjs
    Die Pfeile neben dem Artikel verschieben die Taste innerhalb der Gruppe.
    Das Augensymbol blendet die Taste aus oder wieder ein.
 5. „Speichern“ übernimmt alle Änderungen zusammen. Die neue Taste lässt
-   sich sofort antippen. Am Stift der Bestellposition Mais wählen und
+   sich sofort antippen. Über „Extras“ an der Bestellposition Mais wählen und
    übernehmen. Die Summe beträgt 10,00 €.
 6. „Archivieren“ nimmt einen Artikel aus dem Verkauf. Unter „Archiv“ kann
    er wiederhergestellt werden. Auch archivierte Artikel belegen ihre Gruppe.
    Nur leere Gruppen lassen sich löschen.
+
+Eigenständige Beilagen als normale Artikel in der Warengruppe „Beilagen“ anlegen.
+Bei Artikeln ohne Extras öffnet der Stift die Positionsnotiz.
 
 Für ein eigenes Tastensymbol einen bestehenden oder neuen Artikel auswählen
 und neben der Vorschau „Symbol ändern“ antippen. Die 16 Illustrationen sind
@@ -261,7 +266,7 @@ Zugriff auf den lokalen Kassenspeicher.
    Mit „Schicht eröffnen“ bestätigen und den Dialog schließen. Eine offene
    Schicht bleibt beim Neustart erhalten. Neue Zahlungen und Stornos
    erfordern eine offene Schicht.
-3. Nach dem Kassieren „Beleg“ oder „Küchenbon“ wählen. „Drucken“ öffnet den
+3. Bei Ausgabe per Druckdialog nach dem Kassieren „Beleg“ oder „Küchenbon“ wählen. „Drucken“ öffnet den
    Systemdialog. Dort das passende Papier wählen (Layout für 80 mm) oder
    in eine PDF-Datei drucken. Der Küchenbon enthält Mengen, Extras und
    Hinweise, aber keine Preise. Erst den Ausdruck prüfen und „Ausdruck vollständig“
@@ -269,6 +274,8 @@ Zugriff auf den lokalen Kassenspeicher.
    Drucker prüfen. Der Druck ändert keine Buchung. Nach einem Neustart lässt
    sich der Beleg als Kopie ausgeben.
 4. Über „Verlauf“ nach Belegnummer, Stornonummer oder Wiener Datum suchen.
+   Betrag filtert auf die genaue Verkaufssumme. Von und Bis schließen beide
+   Minuten ein. Ohne Datumsangabe ergänzt die Kasse bei Uhrzeiten den heutigen Wiener Tag.
    Auch Referenzen wie „V-12“ oder „S-13“ aus der CSV sind möglich.
    Küchenbons aus dem Verlauf sind als „NACHDRUCK“ gekennzeichnet.
    Eine Stornonummer findet den verknüpften Originalverkauf. „Kopie“ und
@@ -276,6 +283,8 @@ Zugriff auf den lokalen Kassenspeicher.
 5. „Schicht“ → „Kassenbewegung“ erfasst Einlagen und Entnahmen mit Grund.
    Beim Kassensturz gilt Anfangsbestand plus Einlagen minus Entnahmen
    plus Baranteile der Verkäufe minus Barerstattungen plus Bartrinkgeldsaldo.
+   Für den Eurobestand zusätzlich den vollen Gegenwert der erhaltenen
+   Fremdwährung abziehen.
    Die Differenz ist
    der gezählte Betrag abzüglich Sollbestand. Nach Bestätigung bleibt
    der Abschluss unter „Frühere Abschlüsse“ abrufbar.
@@ -284,10 +293,10 @@ Zugriff auf den lokalen Kassenspeicher.
    Stornotag. Offene Kartenerstattungen bleiben in der Schichthistorie
    sichtbar. Bestätigungen erscheinen am Tag der Bestätigung, auch
    wenn das Storno früher stattfand. Sie ändern den Umsatz nicht erneut.
-   „Bargeld am Berichtstag“ zeigt die Veränderung der Lade ohne Anfangsbestand.
+   „Bargeld im Berichtszeitraum“ zeigt die Veränderung der Lade ohne Anfangsbestand.
    Die Tabelle darunter zeigt alle an diesem Tag eröffneten oder abgeschlossenen
    Schichten. Bei einer Schicht über Mitternacht gelten Soll und Ist für die
-   gesamte Schicht. Unter „Belege“ öffnet „Kopie“ den gespeicherten
+   gesamte Schicht. Im Dialogmodus öffnet „Kopie“ unter „Belege“ den gespeicherten
    Verkaufs- oder Stornobeleg mit dem damals gültigen Belegkopf. Nach dem
    Schließen der Vorschau bleibt der ausgewählte Bericht geöffnet.
 7. „CSV exportieren“ speichert den angezeigten Bericht im Unterordner
@@ -540,3 +549,107 @@ cargo fmt --check
 cargo clippy --locked --all-targets -- -D warnings
 cargo test --locked
 ```
+
+## Bildschirmtastatur
+
+Unter **Schicht → Einstellungen** gilt anfangs **Automatisch**. Finger und
+Stift öffnen beim Antippen eines Eingabefelds die Tastatur. **Immer** schließt
+Maus und Tastaturfokus ein, **Aus** deaktiviert die eingeblendete Tastatur.
+Die Auswahl liegt im Kassenbestand (Schema 11) und verändert keinen Gerätetest.
+Der Ziffernblock im Zahlungsdialog bleibt verfügbar. Bei **Bar + Karte** zuerst
+das gewünschte Feld antippen. Die Beschriftung über dem Block zeigt das Ziel.
+
+## Mitarbeiter und Übergabe
+
+Ohne Mitarbeiter bleibt die Bedienung anonym. Unter **Schicht → Mitarbeiter**
+zuerst eine Leitung anlegen. Die Leitung verwaltet das Team, das Sortiment,
+den Belegkopf und die Einstellungen. Mit einer optionalen PIN (4 bis 6 Ziffern)
+lässt sich die Auswahl absichern. Nach dem Start oben einen Namen wählen.
+Die Kasse speichert die Bedienung bei Verkauf, Storno, Kassenbewegung und
+Schichtbeginn bzw. -ende. Eine reservierte Zahlung behält ihre Zuordnung.
+**Schicht übergeben** übernimmt den gezählten Endbestand als Vorschlag.
+
+## Arbeitszeit
+
+Den eigenen Namen oben antippen und **Kommen**, **Pause**, **Pause Ende**
+oder **Gehen** wählen. Zeiterfassung und Kassenschicht sind unabhängig.
+Unter **Schicht → Mitarbeiter** lassen sich Zeiten für einen Zeitraum als
+CSV exportieren. Die Leitung kann Einträge mit Begründung korrigieren.
+
+## Kartenzahlung auswählen
+
+Die Taste **Karte** über **Kassieren** reserviert den Gesamtbetrag. Bei eingerichtetem
+Leser stehen die Taste mit dem Anbieternamen und **Karte manuell** zur Wahl.
+Auch unter **Kassieren → Karte** und **Bar + Karte** lässt sich der Weg wählen.
+Vor der Reservierung prüfen. Nur beim manuellen Weg den Betrag am externen
+Terminal eingeben und nach Erfolg bestätigen. Nach einem Neustart eine offene
+Zahlung abgleichen, nie ein zweites Mal anfordern. Bei Storno entscheidet der
+ursprüngliche Zahlungsweg über die Erstattung.
+
+## Direktdruck
+
+Unter Windows nach bestätigtem Gerätetest als Leitung **Schicht →
+Einstellungen → Bondruck** öffnen. Bei **Direkt** ist der Kundenbeleg
+bei jedem Verkauf voreingestellt. Alternativ nie automatisch, ab einem
+Betrag oder für ausgewählte Zahlungsarten drucken. Der automatische
+Küchenbon ist separat einschaltbar. Andere Systeme verwenden den Druckdialog.
+
+Bei Direktdruck lösen **Beleg**, **Küchenbon** und **Kopie** sofort einen
+Auftrag aus. Papier prüfen. Bei fehlender Ausgabe zuerst die Warteschlange
+prüfen. Die Kasse wiederholt den Auftrag nicht automatisch. Keine Zahlung
+wiederholen. Über den Verlauf bleibt der Nachdruck möglich.
+
+## Kassenbericht und Gruppenprüfung
+
+Unter **Schicht → Tagesbericht** ein Bezugsdatum und dann **Tag**, **Woche**
+(Montag bis Sonntag), **Monat**, **Jahr** oder **Zeitraum** wählen. Von und
+Bis schließen beide Wiener Kalendertage ein. Mehrtägige Berichte zeigen
+Summen. Die Kasse prüft trotzdem jeden Beleg. Für einzelne Kopien **Tag**
+wählen. Die Auswahl eines Bedieners beschränkt die Auswertung nach Prüfung
+des Gesamtzeitraums. Stornos zählen beim Bediener der Gegenbuchung.
+
+**Warengruppen** und **Artikel** zeigen Mengen und Bruttoumsatz nach Rabatt
+und Storno. Beim Upgrade werden frühere Positionen dem aktuellen Sortiment
+zugeordnet, fehlende Zuordnungen heißen „Ohne Warengruppe“. Danach bleibt
+die Zuordnung vom Verkauf erhalten. Kassenbericht, Gruppenprüfung und
+Schichtabschluss getrennt drucken. Der CSV-Export enthält die Summen.
+
+## Münzliste
+
+Zur Eröffnung und zum Abschluss die Summe direkt eingeben oder **Münzliste**
+wählen. Die Stückzahlen für Scheine und Münzen von 500 € bis 1 Cent eingeben,
+Gesamtbetrag prüfen und **Übernehmen** antippen. Eine direkte Änderung der
+Summe verwirft die Liste. Die gespeicherten Listen stehen im CSV und auf dem
+gedruckten Schichtabschluss.
+
+## Aktionen und freie Artikel
+
+Unter **Sortiment → Aktionen → + Aktion** Name, Taste, Warengruppe und
+Komponenten wählen. Den Bruttopreis eingeben. Die Aufteilung folgt den
+Listenpreisen, verbleibende Cent gehen an die größten Reste. Teilpreise
+bei Bedarf ändern. Jeder Anteil muss mindestens einen Cent betragen.
+**Übernehmen** und im Sortiment **Speichern** wählen. An der Kasse ändert
+eine Mengenänderung alle Teile derselben Aktion. Der Bericht weist Aktionen
+zusätzlich aus. Die Umsätze zählen bei den jeweiligen Komponenten.
+
+Für **Diverses** einen Artikel je Steuersatz ohne Extras anlegen und
+**Freier Preis und Text beim Verkauf** aktivieren. An der Kasse den
+passenden Steuersatz wählen, Text und Preis eingeben und übernehmen.
+Im Bericht unter **Freie Artikel** prüfen.
+
+## Fremdwährung
+
+Als Leitung unter **Schicht → Einstellungen** Code, Name und Eurokurs je
+Einheit mit vier Nachkommastellen eintragen und die Währung aktivieren.
+Die Umrechnung erfolgt offline mit dem eingetragenen Kurs. Nur Währungen
+mit zwei Nachkommastellen verwenden. Bei **Bar** und **Bar + Karte** die
+Währung auswählen und den erhaltenen Betrag eingeben. Die Kasse rundet
+den Gegenwert auf ganze Eurocent ab. Rückgeld und Storno immer in Euro
+auszahlen. Beleg, Umsatz und Steuer bleiben in Euro.
+
+Beim Kassensturz Euro und jede Fremdwährung getrennt zählen. Der vollständige
+Gegenwert der angenommenen Fremdwährung ist im Euro-Soll abgezogen.
+Auch nach einem Storno bleibt die Fremdwährung bis zum Abschluss in der
+Lade. Beim Abschluss alle Fremdwährungen entnehmen und nur Euro übergeben.
+Die Berichte und CSV zeigen je Währung die Beträge und den gebuchten
+Euro-Gegenwert.

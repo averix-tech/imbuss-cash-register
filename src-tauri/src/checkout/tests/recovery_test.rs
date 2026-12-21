@@ -187,6 +187,7 @@ fn crash_at_every_commit_boundary_of_card_sale_is_recovered_exactly_once() {
 fn crash_at_every_commit_boundary_of_reversal_keeps_one_reversal() {
     let base = Directory::new();
     let reversal = ReverseSaleRequest {
+        employee_id: None,
         request_id: "storno".into(),
         sale_id: 1,
         reason: "Retour".into(),
@@ -235,6 +236,9 @@ fn large_card_request(id: &str) -> SaleRequest {
     let product = catalog::product("bosna").unwrap();
     let lines: Vec<SaleLine> = (0..40)
         .map(|i| SaleLine {
+            bundle_id: None,
+            bundle_instance: None,
+            bundle_name: None,
             product_id: "bosna".into(),
             name: "Bosna".into(),
             unit_price_cents: product.unit_price_cents,
@@ -773,6 +777,8 @@ fn transferred_fiscal_stock_needs_last_receipt_before_booking() {
         copy.open_shift(
             &restored,
             OpenShiftRequest {
+                cash_counts: Default::default(),
+                employee_id: None,
                 request_id: "ersatz".into(),
                 opening_cents: 0
             }
@@ -868,6 +874,7 @@ fn transferred_fiscal_stock_needs_last_receipt_before_booking() {
     reg.reverse_sale(
         &live,
         ReverseSaleRequest {
+            employee_id: None,
             request_id: "storno-live".into(),
             sale_id: v2,
             reason: "Retour".into(),
@@ -928,6 +935,9 @@ fn park_bosna_and_ayran(register: &Register, dir: &Path) -> (ParkedOrder, Parked
         id: "park-ayran".into(),
         name: "Tisch Ayran".into(),
         lines: vec![SaleLine {
+            bundle_id: None,
+            bundle_instance: None,
+            bundle_name: None,
             product_id: "ayran".into(),
             name: ayran.name.clone(),
             unit_price_cents: ayran.unit_price_cents,

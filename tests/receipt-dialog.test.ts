@@ -4,7 +4,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import ReceiptDialog from '../app/components/receipts/ReceiptDialog.vue'
 import SpecialReceiptDialog from '../app/components/receipts/SpecialReceiptDialog.vue'
 import {
-  buildReceipt, formatReceiptTime, formatVatRate, normalizeReceiptReference, type ReceiptMode, type StoredSaleLine,
+  automaticJobs, receiptRows, buildReceipt, formatReceiptTime, formatVatRate, normalizeReceiptReference, type ReceiptMode, type StoredSaleLine,
 } from '../app/components/receipts/receipt'
 import type { SaleRecord } from '../app/components/register/types'
 
@@ -487,4 +487,33 @@ describe('Sonderbeleg drucken', () => {
     expect(wrapper.get('.receipt-error').text()).toContain('Der Beleg bleibt gespeichert')
     expect(wrapper.get('.receipt-print-button').text()).toBe('Erneut drucken')
   })
+})
+
+it('liefert lesbare Druckzeilen ohne QR-Nutzdaten und trennt Küche von Preisen', () => {
+  const record = { ...sale({ employeeName: 'Özlem' }), business: { ...business, name: 'Ä'.repeat(80) } }
+  const rows = receiptRows(record, 'copy')
+  for (const row of rows) {
+    if (row.type === 'text') expect(row.text.length).toBeLessThanOrEqual(row.double ? 24 : 48)
+    if (row.type === 'pair') expect(row.left.length + row.right.length).toBeLessThan(48)
+  }
+  for (const text of ['KOPIE', 'DEMO', 'Bediener: Özlem', 'Dürüm', 'Extra Käse', 'Rabatt', 'Rückgeld', 'Netto']) {
+    expect(JSON.stringify(rows)).toContain(text)
+  }
+  const kitchen = JSON.stringify(receiptRows(record, 'kitchen-copy'))
+  expect(kitchen).toContain('NACHDRUCK')
+  expect(kitchen).not.toContain('€')
+  expect(kitchen).toContain('ohne Zwiebel')
+  expect(() => receiptRows({ ...record, fiscal: {} as NonNullable<SaleRecord['fiscal']> }, 'original')).toThrow('Fiskalbeleg')
+})
+
+it('entscheidet pro Beleg und Zahlungsart genau einmal über den automatischen Druck', () => {
+  const settings = { keyboard: 'auto', receiptPrint: 'direct' } as const
+  expect(automaticJobs(settings, sale())).toEqual(['original'])
+  expect(automaticJobs({ ...settings, receiptPrint: 'dialog' }, sale())).toEqual([])
+  expect(automaticJobs({ ...settings, automatic: 'never', kitchen: 'always' }, sale())).toEqual(['kitchen'])
+  expect(automaticJobs({ ...settings, automatic: 'fromAmount', minCents: 1351 }, sale())).toEqual([])
+  expect(automaticJobs({ ...settings, automatic: 'fromAmount', minCents: 1350 }, sale())).toEqual(['original'])
+  expect(automaticJobs({ ...settings, automatic: 'byMethod', cash: true, card: true, kitchen: 'always' }, sale())).toEqual(['original', 'kitchen'])
+  expect(automaticJobs({ ...settings, automatic: 'byMethod', card: true }, sale({ payments: sale().payments.slice(0, 1) }))).toEqual([])
+  expect(automaticJobs({ ...settings, kitchen: 'always' }, sale({ isReversal: true }))).toEqual(['original'])
 })

@@ -2,7 +2,7 @@
 import { ref } from 'vue'
 import ContinuityGate from './components/recovery/ContinuityGate.vue'
 import { invoke, isTauri } from '@tauri-apps/api/core'
-import type { Checkout, SaleRequest, SaleResult } from './domain/register'
+import { createRequestId, type Checkout, type SaleRequest, type SaleResult } from './domain/register'
 import { terminal } from './components/payments/desktop'
 import { devices } from './components/devices/desktop'
 import { operations } from './components/operations/desktop'
@@ -17,10 +17,10 @@ const storage: RegisterStorage | undefined = isTauri() ? {
   searchSales: (query, beforeId) => invoke('search_sales', { query: { ...query, beforeId } }),
   maintainBackup: () => invoke('maintain_backup'),
   getCatalog: () => invoke('get_catalog'),
-  saveCatalog: catalog => invoke('save_catalog', { catalog }),
+  saveCatalog: catalog => invoke('save_catalog', { requestId: createRequestId(), catalog }),
   park: order => invoke('park_order', { order }),
   listParked: () => invoke('list_parked_orders'),
-  reserve: (request, previousId) => invoke('reserve_payment', { request, previousId }),
+  reserve: (request, previousId, cardMode) => invoke('reserve_payment', { request, previousId, cardMode }),
   confirmCard: requestId => invoke('confirm_card', { requestId }),
   release: requestId => invoke('release_payment', { requestId }),
   discard: id => invoke('discard_parked_order', { id }),

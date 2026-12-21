@@ -2,7 +2,7 @@ import { ref, shallowRef } from 'vue'
 import { inMemoryJournal, type MovementRequest } from './movementJournal'
 import { createRequestId } from '../../domain/register'
 import { dailyReportCsv, isIsoDate, reportChecks, reportFilename, viennaDate } from './operations'
-import type { CashMovementKind, DailyReport, OperationsStorage, Shift } from './types'
+import type { CashCounts, CashMovementKind, DailyReport, OperationsStorage, Shift } from './types'
 
 type ActionKind = 'open' | 'movement' | 'close'
 
@@ -25,6 +25,7 @@ export function useOperations(
   storage: OperationsStorage,
   onChanged: () => void,
   generateId: () => string = createRequestId,
+  employee: () => string | undefined = () => undefined,
 ) {
   const shift = ref<Shift | null>(null)
   const shiftLoaded = ref(false)
@@ -37,7 +38,7 @@ export function useOperations(
     if (!current || current.shiftId !== request.shiftId) throw new Error('Die Schicht stimmt nicht mit der Vormerkung überein.')
     const movement = current.movements.find(m => m.requestId === request.requestId)
     if (!movement) return false
-    if (movement.kind !== request.kind || movement.amountCents !== request.amountCents
+    if ((movement.employeeId ?? null) !== (request.employeeId ?? null) || movement.kind !== request.kind || movement.amountCents !== request.amountCents
       || movement.reason !== request.reason || movement.shiftId !== request.shiftId) {
       throw new Error('Die Kassenbewegung weicht von der Vormerkung ab. Bitte prüfen.')
     }
@@ -146,11 +147,16 @@ export function useOperations(
     }
   }
 
-  async function openShift(openingCents: number): Promise<boolean> {
+  function actorArgs(id?: string, counts?: CashCounts): [string?, CashCounts?] {
+    if (counts) return [id, counts]
+    return id ? [id] : []
+  }
+
+  async function openShift(openingCents: number, counts?: CashCounts): Promise<boolean> {
     const result = await book(
       'open',
-      String(openingCents),
-      id => storage.openShift(id, openingCents),
+      JSON.stringify([openingCents, counts, employee()]),
+      id => storage.openShift(id, openingCents, ...actorArgs(employee(), counts)),
       async (id) => {
         const current = await storage.getShift()
         shift.value = current
@@ -165,19 +171,19 @@ export function useOperations(
     return true
   }
 
-  async function cashMovement(kind: CashMovementKind, amountCents: number, reason: string): Promise<boolean> {
+  async function cashMovement(kind: CashMovementKind, amountCents: number, reason: string, employeeId = employee()): Promise<boolean> {
     const current = shift.value
     if (busy.value || !current || current.status !== 'open' || recovery.value || shiftError.value) return false
     const key = JSON.stringify([current.shiftId, kind, amountCents, reason])
     const requestId = requestIdFor('movement', key)
-    const request = { requestId, shiftId: current.shiftId, kind, amountCents, reason }
+    const request = { requestId, shiftId: current.shiftId, kind, amountCents, reason, ...(employeeId && { employeeId }) }
     busy.value = true
     error.value = notice.value = ''
     try {
       let result: Shift
       try {
         await movementJournal.prepare(request)
-        result = await storage.cashMovement(requestId, current.shiftId, kind, amountCents, reason)
+        result = await storage.cashMovement(requestId, current.shiftId, kind, amountCents, reason, ...(employeeId ? [employeeId] as const : []))
         if (!booked(result, request)) throw new Error('Bestätigung fehlt.')
       } catch (cause) {
         const fresh = await storage.getShift()
@@ -211,7 +217,7 @@ export function useOperations(
     if (retry && !saved) {
       recovery.value = null
       attempt.value = { action: 'movement', id: request.requestId, key: '', uncertain: true }
-      await cashMovement(request.kind, request.amountCents, request.reason)
+      await cashMovement(request.kind, request.amountCents, request.reason, request.employeeId ?? undefined)
       return
     }
     busy.value = true
@@ -228,13 +234,15 @@ export function useOperations(
     }
   }
 
-  async function closeShift(countedCents: number): Promise<boolean> {
+  async function closeShift(countedCents: number, counts?: CashCounts, foreignCounts?: Record<string, number>): Promise<boolean> {
     const current = shift.value
     if (!current || current.status !== 'open') return false
     const result = await book(
       'close',
-      JSON.stringify([current.shiftId, countedCents]),
-      id => storage.closeShift(id, current.shiftId, countedCents),
+      JSON.stringify([current.shiftId, countedCents, counts, foreignCounts, employee()]),
+      id => foreignCounts
+        ? storage.closeShift(id, current.shiftId, countedCents, employee(), counts, foreignCounts)
+        : storage.closeShift(id, current.shiftId, countedCents, ...actorArgs(employee(), counts)),
       async (id) => {
         const fresh = await storage.getShift()
         if (fresh?.shiftId === current.shiftId) {
@@ -257,7 +265,7 @@ export function useOperations(
   }
 
   let reportToken = 0
-  async function loadReport(date: string = reportDate.value): Promise<boolean> {
+  async function loadReport(date: string = reportDate.value, period?: import('./types').ReportPeriod): Promise<boolean> {
     if (!isIsoDate(date) || date > viennaDate()) {
       reportError.value = 'Bitte ein gültiges Datum wählen.'
       return false
@@ -268,7 +276,8 @@ export function useOperations(
     report.value = null
     notice.value = reportError.value = ''
     try {
-      const loaded = await storage.dailyReport(date)
+      const loaded = period && storage.periodReport ? await storage.periodReport(period) : await storage.dailyReport(date)
+      if (period && loaded.endDate !== period.to) throw new Error('Das Enddatum stimmt nicht mit der Auswahl überein.')
       if (token !== reportToken) return false
       if (loaded.date !== date) throw new Error('Das Berichtsdatum stimmt nicht mit der Auswahl überein.')
       report.value = loaded
@@ -294,7 +303,7 @@ export function useOperations(
     reportError.value = ''
     notice.value = ''
     try {
-      const saved = await storage.exportCsv(reportFilename(current.date), dailyReportCsv(current))
+      const saved = await storage.exportCsv(reportFilename(current.date, current.endDate), dailyReportCsv(current))
       notice.value = saved ? `CSV gespeichert: ${saved}` : 'Export abgebrochen.'
       return saved !== null
     } catch (cause) {
@@ -328,6 +337,7 @@ export function useOperations(
     openShift,
     cashMovement,
     closeShift,
+    periods: !!storage.periodReport,
     loadReport,
     exportReport,
   }

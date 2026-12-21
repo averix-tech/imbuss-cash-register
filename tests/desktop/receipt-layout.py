@@ -78,7 +78,7 @@ const line = (lineId: string, name: string, extra: boolean) => ({
   note: extra ? T.note : '', vatRate: 10, grossCents: 9000,
 })
 const sale = {
-  saleId: 1234567, requestId: 'layout', createdAt: '2026-12-19T11:30:05.000Z',
+  employeeName: 'W'.repeat(40), saleId: 1234567, requestId: 'layout', createdAt: '2026-12-19T11:30:05.000Z',
   lines: [line('l-1', T.item, true), line('l-2', 'Cola 0,5 l', false)],
   note: T.note, discountCents: 0,
   payments: [{ method: 'cash', amountCents: 18000, tenderedCents: 20000, confirmed: true, changeCents: 2000 }],

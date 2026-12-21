@@ -334,14 +334,20 @@ fn schema_nine_automatic_backup_stays_restorable_after_update() {
     assert_eq!(probe.sales, 2);
     assert_eq!(probe.parked, 0);
     assert!(probe.last_fiscal_receipt.is_some());
-    assert_eq!(schema_version(&probe_dir.join("demo.sqlite3")), 10);
+    assert_eq!(
+        schema_version(&probe_dir.join("demo.sqlite3")),
+        crate::store::SCHEMA_VERSION
+    );
     assert_eq!(set_files(&old), old_files);
     assert_eq!(schema_version(&old.join("demo.sqlite3")), 9);
 
     // Update: Die Live-Datei wird beim Start migriert, ohne neue Generation.
     let reg = Register::default();
     reg.recover(dir).unwrap();
-    assert_eq!(schema_version(&dir.join("demo.sqlite3")), 10);
+    assert_eq!(
+        schema_version(&dir.join("demo.sqlite3")),
+        crate::store::SCHEMA_VERSION
+    );
     assert_eq!(
         reg.backup_identity(dir).unwrap(),
         (token.clone(), generation)
@@ -375,7 +381,10 @@ fn schema_nine_automatic_backup_stays_restorable_after_update() {
     );
     let fresh = root.join(format!("stand-{}", stamp(later)));
     assert_eq!(verify_backup(&fresh).unwrap(), generation);
-    assert_eq!(schema_version(&fresh.join("demo.sqlite3")), 10);
+    assert_eq!(
+        schema_version(&fresh.join("demo.sqlite3")),
+        crate::store::SCHEMA_VERSION
+    );
     assert_eq!(set_files(&old), old_files);
     let status = maintain_at(&reg, dir, later + Duration::from_secs(1)).unwrap();
     assert!(!status.failed && !status.overdue && !status.cleanup_failed);
@@ -385,7 +394,10 @@ fn schema_nine_automatic_backup_stays_restorable_after_update() {
     restore_pair(&old, &target);
     let restored = Register::default();
     restored.recover(&target).unwrap();
-    assert_eq!(schema_version(&target.join("demo.sqlite3")), 10);
+    assert_eq!(
+        schema_version(&target.join("demo.sqlite3")),
+        crate::store::SCHEMA_VERSION
+    );
     let catalog = restored.get_catalog(&target).unwrap();
     assert_eq!(catalog, customized);
     assert!(catalog.products.iter().all(|p| p.button_art == "auto"));

@@ -11,13 +11,15 @@ export type DeviceConfig = {
  * reine Geräteaktionen und dürfen beliebig oft wiederholt werden.
  */
 export type DeviceStorage = {
+  printReport?: (rows: import('../receipts/receipt').PrintRow[]) => Promise<boolean>
+  printReceipt?: (saleId: number, mode: import('../receipts/receipt').ReceiptMode, rows: import('../receipts/receipt').PrintRow[]) => Promise<boolean>
   listPrinters(): Promise<string[]>
   getDeviceConfig(): Promise<DeviceConfig>
   saveDeviceConfig(config: DeviceConfig): Promise<void>
   testPrinter(): Promise<void>
   getDeviceTested(): Promise<boolean>
   setDeviceTested(config: DeviceConfig, tested: boolean): Promise<void>
-  openDrawer(test?: boolean): Promise<void>
+  openDrawer(test?: boolean, opening?: { requestId: string, saleId?: number, employeeId?: string }): Promise<void>
 }
 
 /** Ergebnis eines vom Personal ausdrücklich bestätigten Gerätetests. */

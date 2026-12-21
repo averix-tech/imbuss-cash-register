@@ -694,3 +694,45 @@ fn parallel_saves_and_confirmations_stay_consistent() {
         assert_eq!(read_tested(&dir.0), Some(current));
     }
 }
+
+#[test]
+fn document_is_one_safe_job_with_a_stored_qr() {
+    let spooler = FakeSpooler::ready();
+    let lock = AtomicBool::new(false);
+    let rows = vec![
+        escpos::Row::Text {
+            text: "Öl\u{1b}p".into(),
+            center: true,
+            bold: true,
+            double: true,
+        },
+        escpos::Row::Rule,
+        escpos::Row::Pair {
+            left: "Betrag".into(),
+            right: "5 €".into(),
+        },
+        escpos::Row::Feed,
+    ];
+    station(&spooler, &lock)
+        .print_document(&configured(true), &rows, Some("QR-TEST"))
+        .unwrap();
+    let jobs = spooler.submitted.borrow();
+    assert_eq!(jobs.len(), 1);
+    let bytes = &jobs[0].2;
+    assert!(!contains(bytes, &[0x1b, 0x70]));
+    assert!(contains(
+        bytes,
+        &escpos::text(&format!("Betrag{}5 €", " ".repeat(39)))
+    ));
+    assert!(contains(bytes, b"QR-TEST"));
+    assert!(bytes.ends_with(&[0x1d, 0x56, 0x42, 0]));
+    assert!(escpos::document(&rows, Some("a\nb")).is_err());
+    assert!(escpos::document(
+        &[escpos::Row::Pair {
+            left: "a".repeat(48),
+            right: "b".into()
+        }],
+        None
+    )
+    .is_err());
+}

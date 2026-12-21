@@ -1,6 +1,6 @@
 //! Schreibt Tagesberichte als CSV-Datei in den privaten Exportordner.
 //!
-//! Der Dateiname ist fest `tagesbericht-JJJJ-MM-TT.csv`; das Datum wird
+//! Der Dateiname enthält die Berichtsart und das Datum. Dieses wird
 //! vollständig geprüft, daher kann kein Pfadbestandteil eingeschleust werden.
 //! Vorhandene Dateien und Links werden nie überschrieben oder verfolgt
 //! (`create_new`), sondern mit `-1` bis `-9999` ausgewichen. Eine nicht
@@ -34,17 +34,33 @@ fn write_with(
     content: &str,
     write: impl Fn(&mut File, &[u8]) -> io::Result<()>,
 ) -> Result<PathBuf, String> {
+    let prefix = if filename.starts_with("kassenbericht-") {
+        "kassenbericht-"
+    } else if filename.starts_with("arbeitszeit-") {
+        "arbeitszeit-"
+    } else {
+        "tagesbericht-"
+    };
     let date = filename
-        .strip_prefix("tagesbericht-")
+        .strip_prefix(prefix)
         .and_then(|s| s.strip_suffix(".csv"))
         .ok_or(INVALID_NAME)?;
-    vienna_day_bounds(date).map_err(|_| INVALID_NAME)?;
+    if prefix == "kassenbericht-" {
+        let (from, to) = date.split_once("_").ok_or(INVALID_NAME)?;
+        if from > to {
+            return Err(INVALID_NAME.into());
+        }
+        vienna_day_bounds(from).map_err(|_| INVALID_NAME)?;
+        vienna_day_bounds(to).map_err(|_| INVALID_NAME)?;
+    } else {
+        vienna_day_bounds(date).map_err(|_| INVALID_NAME)?;
+    }
     private_directory(dir).map_err(|_| NO_DIRECTORY)?;
     for i in 0..=MAX_SUFFIX {
         let path = if i == 0 {
-            dir.join(format!("tagesbericht-{date}.csv"))
+            dir.join(format!("{prefix}{date}.csv"))
         } else {
-            dir.join(format!("tagesbericht-{date}-{i}.csv"))
+            dir.join(format!("{prefix}{date}-{i}.csv"))
         };
         let mut options = OpenOptions::new();
         options.create_new(true).write(true);

@@ -23,6 +23,7 @@ export type ProductCategory = {
 }
 
 export type Product = {
+  openPrice?: boolean
   productId: string
   name: string
   unitPriceCents: number
@@ -76,7 +77,14 @@ export type CatalogProduct = Product & {
  * Lokal gespeichertes Sortiment. Die Reihenfolge der Arrays bestimmt die
  * Position der Warengruppen und der Tasten innerhalb ihrer Warengruppe.
  */
+export type BundleItem = { productId: string, name: string, priceCents: number, vatRate: VatRate }
+export type Bundle = {
+  id: string, name: string, categoryId: string, buttonLabel: string, buttonColor: ButtonColor,
+  buttonArt: ButtonArt, visible: boolean, archived: boolean, priceCents: number, items: BundleItem[]
+}
+
 export type Catalog = {
+  bundles?: Bundle[]
   revision: number
   categories: ProductCategory[]
   products: CatalogProduct[]
@@ -181,12 +189,18 @@ export function cloneCatalog(catalog: Catalog): Catalog {
     revision: catalog.revision,
     categories: catalog.categories.map(category => ({ id: category.id, label: category.label })),
     products: catalog.products.map(cloneCatalogProduct),
+    ...(catalog.bundles?.length && { bundles: catalog.bundles.map(b => ({
+      id: b.id, name: b.name, categoryId: b.categoryId, buttonLabel: b.buttonLabel, buttonColor: b.buttonColor,
+      buttonArt: b.buttonArt, visible: b.visible, archived: b.archived, priceCents: b.priceCents,
+      items: b.items.map(i => ({ productId: i.productId, name: i.name, priceCents: i.priceCents, vatRate: i.vatRate })),
+    })) }),
   }
 }
 
 export function cloneCatalogProduct(product: CatalogProduct): CatalogProduct {
   return {
     productId: product.productId,
+    ...(product.openPrice && { openPrice: true }),
     name: product.name,
     unitPriceCents: product.unitPriceCents,
     categoryId: product.categoryId,
@@ -302,6 +316,7 @@ export function validateCatalog(catalog: Catalog, readingLegacy = false): Catalo
   const productIds = new Set<string>()
   for (const product of catalog.products) {
     const pid = String(product.productId)
+    if (product.openPrice && product.extras?.length) add(issueKey.product(pid, 'extras'), 'Freie Artikel erlauben keine Extras.')
     const idError = checkId(product.productId, 'Artikel-ID')
     add(issueKey.product(pid, 'id'), idError)
     if (!idError) {
@@ -359,6 +374,27 @@ export function validateCatalog(catalog: Catalog, readingLegacy = false): Catalo
       add(issueKey.extra(pid, eid, 'price'), checkPrice(extra.priceCents, 0, 'Aufpreis'))
     }
   }
+  for (const bundle of catalog.bundles ?? []) {
+    const key = 'bundle:' + bundle.id
+    add(key, checkId(bundle.id, 'Aktions-ID'))
+    add(key, checkName(bundle.name, 'Aktion', controls))
+    add(key, checkPrice(bundle.priceCents, 1, 'Aktionspreis'))
+    if (productIds.has(bundle.id) || !categoryIds.has(bundle.categoryId) || !BUTTON_COLORS.includes(bundle.buttonColor)
+      || !isButtonArt(bundle.buttonArt) || controls.test(bundle.buttonLabel) || utf8ByteLength(bundle.buttonLabel) > MAX_NAME_BYTES) {
+      add(key, 'Bitte die Aktionstaste prüfen.')
+    }
+    productIds.add(bundle.id)
+    if (bundle.items.length < 2 || bundle.items.length > 50 || bundle.items.reduce((sum, i) => sum + i.priceCents, 0) !== bundle.priceCents) {
+      add(key, 'Zwei bis 50 Komponenten müssen zusammen den Aktionspreis ergeben.')
+    }
+    for (const i of bundle.items) {
+      add(key, checkPrice(i.priceCents, 1, 'Komponentenpreis'))
+      const p = catalog.products.find(p => p.productId === i.productId)
+      if (!p || !isVatRate(i.vatRate) || (!bundle.archived && (p.archived || p.openPrice || p.name !== i.name || p.vatRate !== i.vatRate))) {
+        add(key, 'Komponente in „' + bundle.name + '“ prüfen.')
+      }
+    }
+  }
   return issues
 }
 
@@ -378,6 +414,10 @@ export function normalizeCatalog(catalog: Catalog, readingLegacy = false): Catal
     product.buttonLabel = trimVisibleText(product.buttonLabel) ?? ''
     for (const extra of product.extras) extra.name = extra.name.trim()
   }
+  for (const b of copy.bundles ?? []) {
+    b.name = b.name.trim()
+    b.buttonLabel = b.buttonLabel.trim()
+  }
   return copy
 }
 
@@ -385,6 +425,7 @@ export function normalizeCatalog(catalog: Catalog, readingLegacy = false): Catal
 export function toProduct(product: CatalogProduct): Product {
   return {
     productId: product.productId,
+    ...(product.openPrice && { openPrice: true }),
     name: product.name,
     unitPriceCents: product.unitPriceCents,
     categoryId: product.categoryId,
@@ -442,4 +483,17 @@ export function moveProductWithinCategory(
   next[own] = neighbour.entry
   next[neighbour.index] = product
   return next
+}
+
+/** Größte Reste, bei Gleichstand in Komponentenreihenfolge. */
+export function splitPrice(cents: number, weights: number[]) {
+  const total = weights.reduce((s, w) => s + BigInt(w), 0n)
+  if (total <= 0n) return []
+  const parts = weights.map((w, index) => {
+    const scaled = BigInt(cents) * BigInt(w)
+    return { index, cents: Number(scaled / total), remainder: Number(scaled % total) }
+  })
+  const rest = cents - parts.reduce((s, p) => s + p.cents, 0)
+  for (const p of [...parts].sort((a, b) => b.remainder - a.remainder).slice(0, rest)) p.cents++
+  return parts.map(p => p.cents)
 }

@@ -166,3 +166,42 @@ it('bucht „Stimmt so“ nur auf ausdrückliche Auswahl und setzt es bei Betrag
     { method: 'cash', amountCents: 950, tenderedCents: 1000, tipCents: 50, confirmed: false },
   ]]])
 })
+
+it.each([100, 200])('übernimmt einen %i-Euro-Schein', async amount => {
+  const dialog = mountDialog()
+  await dialog.get(`[aria-label="${amount} Euro gegeben"]`).trigger('click')
+  expect(dialog.get<HTMLInputElement>('#payment-cash-given').element.value).toBe(amount + ',00')
+})
+
+it('bedient beide Felder über den festen Ziffernblock', async () => {
+  const dialog = mountDialog()
+  const key = (label: string) => dialog.findAll('.num-pad button').find(b => b.text() === label)!.trigger('click')
+  await key('2')
+  await key('00')
+  const cash = dialog.get<HTMLInputElement>('#payment-cash-given')
+  expect(cash.element.value).toBe('200')
+  await dialog.get('[data-mode=split]').trigger('click')
+  const card = dialog.get<HTMLInputElement>('#payment-card-amount')
+  await card.trigger('focus')
+  await key('7')
+  await key(',')
+  await key('5')
+  expect(card.element.value).toBe('7,5')
+  expect(cash.element.value).toBe('200')
+})
+
+it.each(['cash', 'split'])('rechnet USD in %s abgerundet in Eurocent um', async mode => {
+  const wrapper = mountDialog({ currencies: [{ code: 'USD', name: 'Dollar', active: true, rate: 9123 }] })
+  if (mode === 'split') {
+    await wrapper.get('[data-mode=split]').trigger('click')
+    await wrapper.get('#payment-card-amount').setValue('10')
+  }
+  await wrapper.get('select[aria-label=Währung]').setValue('USD')
+  await wrapper.get('#payment-cash-given').setValue('40,01')
+  await wrapper.get('.confirm-button').trigger('click')
+  const payments = wrapper.emitted('reserve')?.[0]?.[0] as Payment[]
+  expect(payments[0]).toMatchObject({
+    amountCents: mode === 'cash' ? 2770 : 1770, tenderedCents: 3650,
+    foreign: { currency: 'USD', units: 4001, rate: 9123 },
+  })
+})

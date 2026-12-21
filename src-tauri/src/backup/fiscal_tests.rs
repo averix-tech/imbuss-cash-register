@@ -100,8 +100,12 @@ pub(crate) fn commission(reg: &Register, dir: &Path) -> String {
 pub(super) fn bosna(id: &str) -> SaleRequest {
     let product = crate::catalog::product("bosna").unwrap();
     SaleRequest {
+        employee_id: None,
         request_id: id.into(),
         lines: vec![SaleLine {
+            bundle_id: None,
+            bundle_instance: None,
+            bundle_name: None,
             product_id: "bosna".into(),
             name: "Bosna".into(),
             unit_price_cents: product.unit_price_cents,
@@ -114,6 +118,7 @@ pub(super) fn bosna(id: &str) -> SaleRequest {
         note: String::new(),
         discount_cents: 0,
         payments: vec![Payment {
+            foreign: None,
             method: PaymentMethod::Cash,
             amount_cents: product.unit_price_cents,
             tendered_cents: product.unit_price_cents,
@@ -131,6 +136,8 @@ pub(crate) fn sell(reg: &Register, dir: &Path, id: &str, previous: Option<&str>)
         reg.open_shift(
             dir,
             OpenShiftRequest {
+                cash_counts: Default::default(),
+                employee_id: None,
                 request_id: format!("schicht-{id}"),
                 opening_cents: 0,
             },

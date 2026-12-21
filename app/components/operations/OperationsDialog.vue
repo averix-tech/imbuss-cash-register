@@ -1,4 +1,9 @@
 <script setup lang="ts">
+import TimePanel from '../staff/TimePanel.vue'
+import CurrencySettings from './CurrencySettings.vue'
+import PrintSettings from '../receipts/PrintSettings.vue'
+import StaffPanel from '../staff/StaffPanel.vue'
+import { useStaff } from '../staff/staff'
 import RecoveryPanel from '../recovery/RecoveryPanel.vue'
 import FiscalPanel from '../fiscal/FiscalPanel.vue'
 import ReceiptDialog from '../receipts/ReceiptDialog.vue'
@@ -7,22 +12,25 @@ import type { RegisterStorage, SaleRecord } from '../register/types'
 import SpecialReceiptDialog from '../receipts/SpecialReceiptDialog.vue'
 import type { FiscalReceipt } from '../fiscal/types'
 import type { OpenDraft } from '../recovery/types'
-import { CreditCard, Printer, ListChecks, HardDriveDownload, ShieldCheck, ArrowLeftRight, Building2, ClipboardList, Store, Wallet, X } from '@lucide/vue'
+import { Users, Keyboard, CreditCard, Printer, ListChecks, HardDriveDownload, ShieldCheck, ArrowLeftRight, Building2, ClipboardList, Store, Wallet, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import DailyReportPanel from './DailyReportPanel.vue'
 import MovementPanel from './MovementPanel.vue'
-import { formatEuro } from '../../domain/register'
+import { createRequestId, formatEuro } from '../../domain/register'
 import { MOVEMENT_LABELS, ref as reference } from './operations'
 import ShiftPanel from './ShiftPanel.vue'
-import type { OperationsStorage, OperationsTab, ReportReceipt } from './types'
+import type { Settings, OperationsStorage, OperationsTab, ReportReceipt } from './types'
 import { errorText, useOperations } from './useOperations'
 
 const props = defineProps<{
+  settings?: Settings
   storage: OperationsStorage
   hasDevices?: boolean
   hasTerminal?: boolean
   initialTab?: OperationsTab
   getReceipt?: RegisterStorage['getReceipt']
+  printReport?: (rows: import('../receipts/receipt').PrintRow[]) => Promise<boolean>
+  directCopy?: (sale: SaleRecord & { business: ReceiptBusiness }) => Promise<boolean>
   draftOpen?: boolean
   /** Bestellung, die in einer externen Sicherung fehlen würde. */
   openDraft?: OpenDraft | null
@@ -30,6 +38,7 @@ const props = defineProps<{
 
 const emit = defineEmits<{
   close: []
+  settings: [settings: Settings]
   changed: []
   restored: []
   setup: []
@@ -39,7 +48,9 @@ const emit = defineEmits<{
   shiftState: [open: boolean]
 }>()
 
-const ops = useOperations(props.storage, () => emit('changed'))
+const staff = useStaff()
+const manager = computed(() => staff?.manager.value ?? true)
+const ops = useOperations(props.storage, () => emit('changed'), undefined, () => staff?.operator.value?.id)
 const { shift, busy, error, notice, report, shiftLoaded, shiftError, historyError, recovery } = ops
 
 watch([shift, ops.shiftLoaded], ([current, loaded]) => {
@@ -62,6 +73,27 @@ if (props.storage.business && props.storage.saveBusiness) {
 
 if (props.storage.fiscal) TABS.push({ id: 'fiscal', label: 'RKSV', icon: ShieldCheck })
 if (props.storage.recovery) TABS.push({ id: 'backup', label: 'Datensicherung', icon: HardDriveDownload })
+if (props.storage.settings) TABS.push({ id: 'settings', label: 'Einstellungen', icon: Keyboard })
+
+if (props.storage.staff) TABS.push({ id: 'staff', label: 'Mitarbeiter', icon: Users })
+
+const keyboardModes = { auto: 'Automatisch', always: 'Immer', off: 'Aus' }
+async function saveSettings(next: Settings) {
+  if (!props.storage.settings || locked.value) return
+  busy.value = true
+  error.value = notice.value = ''
+  try {
+    await props.storage.settings.save(createRequestId(), next)
+    emit('settings', next)
+    emit('changed')
+    notice.value = 'Einstellungen gespeichert.'
+  } catch (cause) {
+    error.value = errorText(cause, 'Einstellungen konnten nicht gespeichert werden.')
+  } finally {
+    busy.value = false
+  }
+}
+
 const recoveryBusy = ref(false)
 const fiscalBusy = ref(false)
 const printing = ref(false)
@@ -95,6 +127,10 @@ async function openCopy(row: ReportReceipt) {
       || receipt.cashCents !== row.cashCents || receipt.cardCents !== row.cardCents
       || receipt.tipCents !== row.tipCents) {
       throw new Error('Beleg weicht vom Tagesbericht ab. Bitte Bericht aktualisieren und Journal prüfen.')
+    }
+    if (await props.directCopy?.(sale)) {
+      notice.value = 'Kopie gesendet. Ausdruck prüfen.'
+      return
     }
     copy.value = sale
   } catch (cause) {
@@ -285,7 +321,21 @@ onUnmounted(() => {
           <button class="secondary-button retry-history" :disabled="busy" @click="ops.init">Abschlüsse erneut laden</button>
         </div>
         <!-- KeepAlive: Eingaben bleiben beim Wechsel der Bereiche erhalten. -->
-        <form v-if="tab === 'business'" class="card profile" @submit.prevent="saveProfile">
+        <StaffPanel v-if="tab === 'staff'" @busy="busy = $event" @changed="emit('changed')" />
+        <TimePanel v-if="tab === 'staff' && staff?.api?.time && staff.operator.value" :storage="storage"
+          @busy="busy = $event" @changed="emit('changed')" />
+        <p v-if="!manager && (tab === 'settings' || tab === 'business')">Bitte zuerst eine Leitung anmelden.</p>
+        <section v-if="tab === 'settings' && manager" class="card">
+          <h3>Bildschirmtastatur</h3>
+          <p>Automatisch öffnet die Tastatur bei Eingabe mit Finger oder Stift.</p>
+          <div class="keyboard-modes">
+            <button v-for="(label, key) in keyboardModes" :key="key" type="button" class="secondary-button"
+              :aria-pressed="(settings?.keyboard ?? 'auto') === key" :disabled="locked" @click="saveSettings({ ...settings, keyboard: key })">{{ label }}</button>
+          </div>
+        </section>
+        <CurrencySettings v-if="tab === 'settings' && manager && settings" :settings="settings" :busy="locked" @save="saveSettings" />
+        <PrintSettings v-if="tab === 'settings' && manager && settings" :settings="settings" :busy="locked" @save="saveSettings" />
+        <form v-if="tab === 'business' && manager" class="card profile" @submit.prevent="saveProfile">
           <h3>Betriebsdaten für neue Belege</h3>
           <p v-if="profileLocked" class="muted">Der Belegkopf ist seit dem RKSV-Startbeleg festgeschrieben.</p>
           <p v-else class="muted">Bereits gebuchte Belege behalten ihren bisherigen Belegkopf.</p>
@@ -301,13 +351,13 @@ onUnmounted(() => {
         <KeepAlive v-if="!(shiftError || recovery) || tab === 'report' || tab === 'business'">
           <ShiftPanel v-if="tab === 'shift'" :ops="ops" @movement="select('movement')" />
           <MovementPanel v-else-if="tab === 'movement'" :ops="ops" @open-shift="select('shift')" />
-          <DailyReportPanel v-else-if="tab === 'report'" :ops="ops" :can-read-receipts="!!getReceipt" @copy="openCopy" />
+          <DailyReportPanel v-else-if="tab === 'report'" :ops="ops" :print-report="printReport" :can-read-receipts="!!getReceipt" @copy="openCopy" />
         </KeepAlive>
       </div>
 
       <footer class="ops-actions">
-        <button v-if="hasTerminal" type="button" class="secondary-button open-terminal" :disabled="locked" @click="emit('terminal')"><CreditCard :size="20" /> Kartenterminal</button>
-        <template v-if="hasDevices">
+        <button v-if="hasTerminal && manager" type="button" class="secondary-button open-terminal" :disabled="locked" @click="emit('terminal')"><CreditCard :size="20" /> Kartenterminal</button>
+        <template v-if="hasDevices && manager">
           <button type="button" class="secondary-button open-guide" :disabled="locked" @click="emit('setup')"><ListChecks :size="20" /> Ersteinrichtung</button>
           <button type="button" class="secondary-button open-devices" :disabled="locked" @click="emit('devices')"><Printer :size="20" /> Geräte</button>
         </template>

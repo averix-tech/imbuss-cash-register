@@ -11,6 +11,7 @@ import {
 const props = defineProps<{
   lines: readonly SaleLine[]
   disabled?: boolean
+  extrasIds?: ReadonlySet<string>
   historicalIds?: ReadonlySet<string>
 }>()
 
@@ -118,12 +119,13 @@ watch(
 
   <ul v-else ref="list" class="order-lines" aria-label="Bestellpositionen">
     <li
-      v-for="line in lines"
+      v-for="(line, index) in lines"
       :key="lineKey(line)"
       class="order-line"
       :data-line-id="lineKey(line)"
       :data-product-id="line.productId"
     >
+      <strong v-if="line.bundleInstance && line.bundleInstance !== lines[index - 1]?.bundleInstance" class="bundle-title">{{ line.bundleName }}</strong>
       <div class="line-top">
         <div class="line-title">
           <strong>{{ line.name }}</strong>
@@ -176,10 +178,12 @@ watch(
             type="button"
             class="edit-button"
             :disabled="disabled"
-            :aria-label="`${lineLabel(line)} bearbeiten`"
+            :aria-label="!line.bundleId && extrasIds?.has(line.productId) && !historicalIds?.has(line.lineId)
+              ? `Extras für ${lineLabel(line)} bearbeiten` : `${lineLabel(line)} bearbeiten`"
             @click="emit('edit', lineKey(line))"
           >
-            <Pencil :size="18" />
+            <span v-if="!line.bundleId && extrasIds?.has(line.productId) && !historicalIds?.has(line.lineId)">Extras</span>
+            <Pencil v-else :size="18" />
           </button>
           <button
             type="button"
@@ -248,13 +252,17 @@ watch(
   margin: 0;
   list-style: none;
 }
-.order-line { padding: 14px 0; border-bottom: 1px solid var(--line, #dde4ed); }
+.order-line {
+  padding: clamp(7px, 2.5vh - 9px, 14px) 0;
+  border-bottom: 1px solid var(--line, #dde4ed);
+}
 .order-line:last-child { border: none; }
 .line-top, .line-bottom, .qty-controls {
   display: flex;
   align-items: center;
   gap: 10px;
 }
+.bundle-title { display: block; padding: 6px; background: #eaf2ff; color: #164eb2; border-radius: 6px; }
 .line-top {
   justify-content: space-between;
   align-items: baseline;
@@ -310,8 +318,9 @@ watch(
   overflow-wrap: anywhere;
 }
 .line-note svg { flex: none; margin-top: 1px; }
-.line-bottom { margin-top: 9px; }
-.unit-price { font-size: .95rem; color: var(--muted, #53687f); }
+.line-bottom { margin-top: 9px; flex-wrap: wrap; gap: 4px; }
+button.edit-button { min-width: 52px; min-height: 52px; font-weight: 700; font-size: .9rem; padding: 0 4px; }
+.unit-price { font-size: .86rem; color: var(--muted, #53687f); }
 .qty-controls { gap: 0; }
 .qty-controls strong { min-width: 36px; text-align: center; font-size: 1.1rem; }
 .line-actions {

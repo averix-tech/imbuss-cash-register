@@ -2,10 +2,8 @@
 //!
 //! Vorgesehenes Zielmodell: ESC/POS-kompatibler 80-mm-Thermodrucker
 //! (Referenz Epson TM-T20III) mit Kassenlade am DK-Anschluss, siehe
-//! `docs/geraeteabnahme.md`. Der Kundenbeleg wird weiterhin über den
-//! Druckdialog der WebView gedruckt. Dieses Modul sendet ausschließlich zwei
-//! feste RAW-Aufträge: einen deutlich als unverkäuflich markierten Testbon
-//! und den Öffnungsimpuls der Kassenlade.
+//! `docs/geraeteabnahme.md`.
+//! Testbon, Dokumente und Ladenimpuls laufen als getrennte RAW-Aufträge.
 //!
 //! Grundsätze:
 //! - Nichts hier bucht, ändert oder liest Verkaufsdaten. Die Geräteauswahl
@@ -243,10 +241,10 @@ pub mod escpos {
     /// Inhalt des QR-Codes auf dem Testbon. Kein Belegformat, nichts Verwertbares.
     pub const QR_CONTENT: &[u8] = b"IMBUSS GERAETETEST - KEIN BELEG";
 
-    /// QR-Code Modell 2, Modulgröße 6, Fehlerkorrektur M (GS ( k).
-    fn qr(out: &mut Vec<u8>, content: &[u8]) {
+    /// QR-Code Modell 2, variable Modulgröße, Fehlerkorrektur M (GS ( k).
+    fn qr(out: &mut Vec<u8>, content: &[u8], size: u8) {
         out.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x04, 0x00, 0x31, 0x41, 0x32, 0x00]);
-        out.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, 0x06]);
+        out.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x43, size]);
         out.extend_from_slice(&[0x1D, 0x28, 0x6B, 0x03, 0x00, 0x31, 0x45, 0x31]);
         let len = (content.len() + 3) as u16;
         out.extend_from_slice(&[0x1D, 0x28, 0x6B]);
@@ -281,6 +279,97 @@ pub mod escpos {
         out.push(b'\n');
     }
 
+    #[derive(serde::Deserialize)]
+    #[serde(tag = "type", rename_all = "camelCase", deny_unknown_fields)]
+    pub enum Row {
+        Text {
+            text: String,
+            #[serde(default)]
+            center: bool,
+            #[serde(default)]
+            bold: bool,
+            #[serde(default)]
+            double: bool,
+        },
+        Pair {
+            left: String,
+            right: String,
+        },
+        Rule,
+        Feed,
+    }
+
+    /// Die IPC-Nutzdaten enthalten weder Rohbefehle noch einen QR-Code.
+    pub fn document(rows: &[Row], payload: Option<&str>) -> Result<Vec<u8>, String> {
+        const INVALID: &str = "Ungültiger Druckauftrag.";
+        if rows.is_empty() || rows.len() > 10000 {
+            return Err(INVALID.into());
+        }
+        let mut out = [INIT.as_slice(), CODEPAGE_1252.as_slice()].concat();
+        for row in rows {
+            match row {
+                Row::Rule => line(&mut out, &"-".repeat(COLUMNS)),
+                Row::Feed => out.push(b'\n'),
+                Row::Text {
+                    text: value,
+                    center,
+                    bold,
+                    double,
+                } => {
+                    let bytes = text(value);
+                    let width = if *double { COLUMNS / 2 } else { COLUMNS };
+                    if bytes.len() > width {
+                        return Err(INVALID.into());
+                    }
+                    if *center {
+                        out.extend_from_slice(&CENTER);
+                    }
+                    if *bold {
+                        out.extend_from_slice(&BOLD_ON);
+                    }
+                    if *double {
+                        out.extend_from_slice(&DOUBLE);
+                    }
+                    out.extend(bytes);
+                    out.push(b'\n');
+                    if *double {
+                        out.extend_from_slice(&NORMAL);
+                    }
+                    if *bold {
+                        out.extend_from_slice(&BOLD_OFF);
+                    }
+                    if *center {
+                        out.extend_from_slice(&LEFT);
+                    }
+                }
+                Row::Pair { left, right } => {
+                    let mut a = text(left);
+                    let b = text(right);
+                    if a.len() + b.len() >= COLUMNS {
+                        return Err(INVALID.into());
+                    }
+                    a.resize(COLUMNS - b.len(), b' ');
+                    out.extend(a);
+                    out.extend(b);
+                    out.push(b'\n');
+                }
+            }
+        }
+        if let Some(code) = payload {
+            if code.is_empty() || code.len() > 1000 || code.chars().any(char::is_control) {
+                return Err(INVALID.into());
+            }
+            out.extend_from_slice(&CENTER);
+            out.push(b'\n');
+            qr(&mut out, code.as_bytes(), 4);
+            out.push(b'\n');
+            out.extend_from_slice(&LEFT);
+        }
+        out.extend_from_slice(&FEED);
+        out.extend_from_slice(&CUT);
+        Ok(out)
+    }
+
     /// Testbon: deutlich als Gerätetest ohne Verkauf gekennzeichnet, ohne Ladenimpuls.
     pub fn test_ticket(printer: &str, time: &str) -> Vec<u8> {
         let mut out = Vec::with_capacity(512);
@@ -305,7 +394,7 @@ pub mod escpos {
         line(&mut out, "Zeilen vollständig, QR-Code scanbar,");
         line(&mut out, "Bon sauber geschnitten.");
         out.extend_from_slice(&CENTER);
-        qr(&mut out, QR_CONTENT);
+        qr(&mut out, QR_CONTENT, 6);
         out.push(b'\n');
         out.extend_from_slice(&BOLD_ON);
         line(&mut out, "Nicht an Gäste ausgeben.");
@@ -608,6 +697,18 @@ pub struct Station<'a> {
 }
 
 impl Station<'_> {
+    fn print_document(
+        &self,
+        config: &DeviceConfig,
+        rows: &[escpos::Row],
+        payload: Option<&str>,
+    ) -> Result<(), String> {
+        let printer = config.printer.as_deref().ok_or(NO_PRINTER)?;
+        let _guard = Exclusive::acquire(self.lock)?;
+        let bytes = escpos::document(rows, payload)?;
+        deliver(self.transport, printer, "Imbuss", &bytes, self.patience).map_err(|e| e.to_string())
+    }
+
     /// Druckt genau einen Testbon. Bucht nichts und öffnet keine Lade.
     pub fn print_test(&self, config: &DeviceConfig, time: &str) -> Result<(), String> {
         let printer = config.printer.as_deref().ok_or(NO_PRINTER)?;
@@ -704,7 +805,6 @@ pub fn get_device_config(app: tauri::AppHandle) -> Result<DeviceConfig, String> 
     load_config(&config_dir(&app)?)
 }
 
-#[tauri::command(async)]
 pub fn save_device_config(app: tauri::AppHandle, config: DeviceConfig) -> Result<(), String> {
     let _guard = Exclusive::acquire(&ACTIVE)?;
     store_config(&config_dir(&app)?, &config)
@@ -742,7 +842,6 @@ pub async fn test_printer(app: tauri::AppHandle) -> Result<(), String> {
     .map_err(|_| format!("{QUEUE_UNCLEAR}Testdruck abgebrochen."))?
 }
 
-#[tauri::command]
 pub async fn open_drawer(app: tauri::AppHandle, test: bool) -> Result<(), String> {
     let dir = config_dir(&app)?;
     tauri::async_runtime::spawn_blocking(move || {
@@ -764,4 +863,31 @@ pub async fn open_drawer(app: tauri::AppHandle, test: bool) -> Result<(), String
     })
     .await
     .map_err(|_| format!("{QUEUE_UNCLEAR}Ladenöffnung abgebrochen."))?
+}
+
+pub async fn print_document(
+    app: tauri::AppHandle,
+    rows: Vec<escpos::Row>,
+    payload: Option<String>,
+) -> Result<bool, String> {
+    if !cfg!(windows) {
+        return Ok(false);
+    }
+    let dir = config_dir(&app)?;
+    tauri::async_runtime::spawn_blocking(move || {
+        let config = load_config(&dir)?;
+        if !load_tested(&dir)? {
+            return Err("Bitte zuerst den Gerätetest bestätigen.".into());
+        }
+        let transport = transport();
+        let station = Station {
+            transport: transport.as_ref(),
+            patience: PRINT_PATIENCE,
+            lock: &ACTIVE,
+        };
+        station.print_document(&config, &rows, payload.as_deref())?;
+        Ok(true)
+    })
+    .await
+    .map_err(|_| format!("{QUEUE_UNCLEAR}Druckauftrag abgebrochen."))?
 }

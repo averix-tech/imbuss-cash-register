@@ -371,7 +371,7 @@ def settle(proc, twice=False):
 def cash_payment(proc, home, amount):
     tap(190, 680, ready=True)
     wait_screen(proc, lambda rgb: rgb.count(FOOD) < 1000, "Zahlungsdialog fehlt")
-    tap(160, 452)
+    tap(86, 454)
     reserve(proc, home, "cash", amount)
 
 
@@ -572,7 +572,7 @@ def double_tap():
                         [(11710, 11700, -10)])
             expect_rows(proc, conn, "SELECT kind, amount_cents, cash_cents FROM journal_entries ORDER BY id",
                         [("shift_open", 10000, 0), ("sale", 1710, 1710), ("shift_close", 11700, 0)])
-        tap(445, 105)
+        tap(350, 105)
         tap(878, 202, ready=True)
         def exported():
             files = list((home / APP_ID / "Exporte").glob("tagesbericht-*.csv"))
@@ -929,7 +929,7 @@ def parked_split_and_reversal():
         enter(proc, 354, 427, "gut durch")
         tap(690, 651)
         tap(692, 538, ready=True)  # Cola
-        tap(132, 563)
+        tap(132, 505)  # Notiz und Rabatt
         enter(proc, 325, 255, "Abholung")
         tap(510, 405)
         tap(353, 451)  # 10 %
@@ -957,9 +957,9 @@ def parked_split_and_reversal():
         tap(692, button_y(proc, 687, 330, 440, bytes.fromhex("edf4ff")))
         tap(180, 682, ready=True)
         step("Parken: geteilte Zahlung")
-        tap(479, 254)  # Bar + Karte
-        enter(proc, 164, 311, "2,56")
-        tap(244, 495)  # 10 Euro gegeben
+        tap(345, 251)  # Bar + Karte
+        enter(proc, 164, 281, "2,56")
+        tap(188, 490)  # 10 Euro gegeben
         reserve(proc, home, "card", 256)
         before = quiet(proc)
         click(662, 591)  # ohne Kartenbestätigung gesperrt
@@ -1001,7 +1001,7 @@ def parked_split_and_reversal():
         tap(664, 32, ready=True)
         tap(616, button_y(proc, 536, 365, 510, bytes.fromhex("edf4ff")))
         tap(184, 680, ready=True)
-        tap(326, 265)  # Karte
+        tap(217, 260)  # Karte
         reserve(proc, home, "card", 490)
         confirm_card(proc, home, 435)
         with closing(sqlite3.connect(home / APP_ID / "checkout.sqlite3")) as journal:
@@ -1122,7 +1122,7 @@ def interrupted_payment():
             tap(690, 160)
             if method == "card":
                 tap(190, 680, ready=True)
-                tap(325, 265)
+                tap(217, 260)
                 reserve(proc, home, method, 490)
                 confirm_card(proc, home, 436)
                 key("Escape")

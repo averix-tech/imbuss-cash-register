@@ -43,6 +43,9 @@ impl Drop for TempDb {
 fn product_line(product_id: &str, line_id: &str, quantity: i64) -> SaleLine {
     let product = catalog::product(product_id).expect("Testprodukt fehlt im Katalog");
     SaleLine {
+        bundle_id: None,
+        bundle_instance: None,
+        bundle_name: None,
         product_id: product.product_id,
         name: product.name,
         unit_price_cents: product.unit_price_cents,
@@ -56,6 +59,7 @@ fn product_line(product_id: &str, line_id: &str, quantity: i64) -> SaleLine {
 
 fn cash(amount_cents: i64, tendered_cents: i64) -> Payment {
     Payment {
+        foreign: None,
         method: PaymentMethod::Cash,
         amount_cents,
         tendered_cents,
@@ -66,6 +70,7 @@ fn cash(amount_cents: i64, tendered_cents: i64) -> Payment {
 
 fn card(amount_cents: i64) -> Payment {
     Payment {
+        foreign: None,
         method: PaymentMethod::Card,
         amount_cents,
         tendered_cents: amount_cents,
@@ -76,6 +81,7 @@ fn card(amount_cents: i64) -> Payment {
 
 fn request(request_id: &str, lines: Vec<SaleLine>) -> SaleRequest {
     SaleRequest {
+        employee_id: None,
         request_id: request_id.to_string(),
         lines,
         note: String::new(),
@@ -281,6 +287,9 @@ fn rejects_empty_and_invalid_requests() {
         .save_demo_sale(request("overflow-line", vec![expensive]))
         .is_err());
     let huge1 = SaleLine {
+        bundle_id: None,
+        bundle_instance: None,
+        bundle_name: None,
         product_id: "bosna".into(),
         name: "Bosna".into(),
         unit_price_cents: i64::MAX / 2,
@@ -339,6 +348,7 @@ fn validates_discount_and_payments_strictly() {
         (
             "card-unconfirmed",
             vec![Payment {
+                foreign: None,
                 method: PaymentMethod::Card,
                 amount_cents: total,
                 tendered_cents: total,
@@ -349,6 +359,7 @@ fn validates_discount_and_payments_strictly() {
         (
             "card-tendered-too-high",
             vec![Payment {
+                foreign: None,
                 method: PaymentMethod::Card,
                 amount_cents: total,
                 tendered_cents: total + 1,
@@ -657,6 +668,9 @@ fn parks_multiple_named_orders_and_resumes_after_restart() {
     let db = TempDb::new("parked");
     let extra_product = catalog::product("bosna").unwrap();
     let mut extra_line = SaleLine {
+        bundle_id: None,
+        bundle_instance: None,
+        bundle_name: None,
         product_id: extra_product.product_id,
         name: extra_product.name,
         unit_price_cents: extra_product.unit_price_cents,
@@ -782,6 +796,9 @@ fn mixed_vat_and_discount_remainder_are_cent_accurate() {
     // Reine Rechenprüfung unabhängig vom aktuellen Kataloginhalt.
     let lines = vec![
         SaleLine {
+            bundle_id: None,
+            bundle_instance: None,
+            bundle_name: None,
             product_id: "a".into(),
             name: "A".into(),
             unit_price_cents: 100,
@@ -792,6 +809,9 @@ fn mixed_vat_and_discount_remainder_are_cent_accurate() {
             vat_rate: 100,
         },
         SaleLine {
+            bundle_id: None,
+            bundle_instance: None,
+            bundle_name: None,
             product_id: "b".into(),
             name: "B".into(),
             unit_price_cents: 100,
@@ -802,6 +822,9 @@ fn mixed_vat_and_discount_remainder_are_cent_accurate() {
             vat_rate: 200,
         },
         SaleLine {
+            bundle_id: None,
+            bundle_instance: None,
+            bundle_name: None,
             product_id: "c".into(),
             name: "C".into(),
             unit_price_cents: 100,
@@ -926,6 +949,7 @@ fn reversal_creates_linked_negative_booking_and_preserves_original() {
     let original = &before[0];
 
     let reverse_request = ReverseSaleRequest {
+        employee_id: None,
         request_id: "rev-1".into(),
         sale_id: sale.sale_id,
         reason: "Kunde hat reklamiert".into(),
@@ -986,6 +1010,7 @@ fn reversal_creates_linked_negative_booking_and_preserves_original() {
     assert_eq!(store.reverse_sale(&reverse_request).unwrap(), reversal);
     // Andere Buchungs-ID für denselben Verkauf wird abgelehnt.
     let second = ReverseSaleRequest {
+        employee_id: None,
         request_id: "rev-2".into(),
         sale_id: sale.sale_id,
         reason: "nochmal".into(),
@@ -993,6 +1018,7 @@ fn reversal_creates_linked_negative_booking_and_preserves_original() {
     assert!(store.reverse_sale(&second).is_err());
     // Ein Storno kann nicht storniert werden.
     let reverse_reversal = ReverseSaleRequest {
+        employee_id: None,
         request_id: "rev-3".into(),
         sale_id: reversal.sale_id,
         reason: "falsch".into(),
@@ -1000,6 +1026,7 @@ fn reversal_creates_linked_negative_booking_and_preserves_original() {
     assert!(store.reverse_sale(&reverse_reversal).is_err());
     // Fremde Buchungs-ID darf nicht als Storno wiederverwendet werden.
     let conflicting = ReverseSaleRequest {
+        employee_id: None,
         request_id: "sale-1".into(),
         sale_id: sale.sale_id,
         reason: "anderer Grund".into(),
@@ -1008,6 +1035,7 @@ fn reversal_creates_linked_negative_booking_and_preserves_original() {
     // Unbekannter Verkauf und leere Begründung werden abgelehnt.
     assert!(store
         .reverse_sale(&ReverseSaleRequest {
+            employee_id: None,
             request_id: "rev-unknown".into(),
             sale_id: 999,
             reason: "test".into(),
@@ -1015,6 +1043,7 @@ fn reversal_creates_linked_negative_booking_and_preserves_original() {
         .is_err());
     assert!(store
         .reverse_sale(&ReverseSaleRequest {
+            employee_id: None,
             request_id: "rev-empty".into(),
             sale_id: sale.sale_id,
             reason: "   ".into(),
@@ -1142,6 +1171,7 @@ fn every_positive_sale_is_flagged_as_tax_cash_sale_independent_of_payment() {
     // Auch die negative Gegenbuchung gehört zum steuerlichen Barumsatz.
     let reversal = store
         .reverse_sale(&ReverseSaleRequest {
+            employee_id: None,
             request_id: "rev-card".into(),
             sale_id: sales[1].sale_id,
             reason: "Fehlbon".into(),
@@ -1248,6 +1278,7 @@ fn recovery_and_reversal_lock_inconsistent_stored_details() {
         );
         let error = store
             .reverse_sale(&ReverseSaleRequest {
+                employee_id: None,
                 request_id: format!("rev-{name}"),
                 sale_id: 1,
                 reason: "Prüfung".into(),
@@ -1307,6 +1338,7 @@ fn historical_sales_are_verified_with_stored_prices_and_rates() {
         assert!(store.list_sales().is_err());
         assert!(store
             .reverse_sale(&ReverseSaleRequest {
+                employee_id: None,
                 request_id: "rev-mismatch".into(),
                 sale_id: 1,
                 reason: "Reklamation".into(),
@@ -1319,6 +1351,7 @@ fn historical_sales_are_verified_with_stored_prices_and_rates() {
     let store = Store::open(&db.path).unwrap();
     let rev = store
         .reverse_sale(&ReverseSaleRequest {
+            employee_id: None,
             request_id: "rev-historic".into(),
             sale_id: 1,
             reason: "Reklamation".into(),
@@ -1344,6 +1377,7 @@ fn card_reversal_records_open_refund_until_confirmed() {
     let cash_part = total / 3;
     let card_part = total - cash_part;
     let reversal_request = ReverseSaleRequest {
+        employee_id: None,
         request_id: "rev-split".into(),
         sale_id: 1,
         reason: "Falsche Bestellung".into(),
@@ -1444,6 +1478,7 @@ fn card_reversal_records_open_refund_until_confirmed() {
     store.save_demo_sale(sample_request("cash-only")).unwrap();
     let cash_rev = store
         .reverse_sale(&ReverseSaleRequest {
+            employee_id: None,
             request_id: "rev-cash".into(),
             sale_id: 3,
             reason: "Irrtum".into(),
@@ -1469,6 +1504,7 @@ fn build_phase_two_database(db: &TempDb) -> (i64, i64) {
         store.save_demo_sale(split_request("p2-split")).unwrap();
         store
             .reverse_sale(&ReverseSaleRequest {
+                employee_id: None,
                 request_id: "p2-rev".into(),
                 sale_id: 3,
                 reason: "Alt-Storno".into(),
@@ -1609,6 +1645,7 @@ fn park_names_and_reversal_reasons_need_visible_text() {
         assert!(
             store
                 .reverse_sale(&ReverseSaleRequest {
+                    employee_id: None,
                     request_id: "rev-invisible".into(),
                     sale_id: 1,
                     reason: value.into(),
@@ -1628,6 +1665,7 @@ fn park_names_and_reversal_reasons_need_visible_text() {
         .unwrap();
     store
         .reverse_sale(&ReverseSaleRequest {
+            employee_id: None,
             request_id: "rev-ok".into(),
             sale_id: 1,
             reason: "  Kunde storniert  ".into(),
@@ -1691,6 +1729,7 @@ fn sales_page_is_bounded_stable_and_resolves_reversals() {
     // Storno des ältesten Verkaufs (Seite 3) und eines neuen (Seite 1).
     let old_rev = store
         .reverse_sale(&ReverseSaleRequest {
+            employee_id: None,
             request_id: "rev-old".into(),
             sale_id: 1,
             reason: "Alt".into(),
@@ -1698,6 +1737,7 @@ fn sales_page_is_bounded_stable_and_resolves_reversals() {
         .unwrap();
     store
         .reverse_sale(&ReverseSaleRequest {
+            employee_id: None,
             request_id: "rev-new".into(),
             sale_id: 65,
             reason: "Neu".into(),
@@ -1850,6 +1890,7 @@ fn interrupted_reversal_preserves_original_and_retries_once() {
     ] {
         let db = TempDb::new(name);
         let request = ReverseSaleRequest {
+            employee_id: None,
             request_id: "rev".into(),
             sale_id: 1,
             reason: "Abbruchtest".into(),
@@ -1911,6 +1952,7 @@ fn takeaway_vat_and_ayran_are_exact_through_discount_and_reversal() {
         let sale = store.save_demo_sale(order.clone()).unwrap();
         store
             .reverse_sale(&ReverseSaleRequest {
+                employee_id: None,
                 request_id: format!("reverse-{discount}"),
                 sale_id: sale.sale_id,
                 reason: "Retour".into(),
@@ -1951,6 +1993,7 @@ fn find<'a>(catalog: &'a mut catalog::Catalog, id: &str) -> &'a mut catalog::Cat
 
 fn langos() -> catalog::CatalogProduct {
     catalog::CatalogProduct {
+        open_price: false,
         product_id: "langos".into(),
         name: "Lángos".into(),
         unit_price_cents: 550,
@@ -1987,6 +2030,9 @@ fn catalog_line(product: &catalog::CatalogProduct, line_id: &str, extras: &[usiz
         })
         .collect();
     SaleLine {
+        bundle_id: None,
+        bundle_instance: None,
+        bundle_name: None,
         product_id: product.product_id.clone(),
         name: product.name.clone(),
         unit_price_cents: product.unit_price_cents,
@@ -2101,7 +2147,12 @@ fn phase_two_database_gets_catalog_without_touching_history() {
     }
     exec(
         &db,
-        "DROP TABLE catalog_extras; DROP TABLE catalog_products; DROP TABLE catalog_categories; \
+        "DROP TABLE catalog_bundle_items; DROP TABLE catalog_bundles;
+         ALTER TABLE sale_lines DROP COLUMN bundle_id; ALTER TABLE sale_lines DROP COLUMN bundle_instance;
+         ALTER TABLE sale_lines DROP COLUMN bundle_name; ALTER TABLE sale_lines DROP COLUMN open_price;
+         ALTER TABLE parked_order_lines DROP COLUMN bundle_id; ALTER TABLE parked_order_lines DROP COLUMN bundle_instance;
+         ALTER TABLE parked_order_lines DROP COLUMN bundle_name;
+         DROP TABLE catalog_extras; DROP TABLE catalog_products; DROP TABLE catalog_categories; \
          DROP TABLE catalog_meta; PRAGMA user_version = 4;",
     );
     let before = count(&db, "SELECT SUM(total_cents) FROM sales");
@@ -2123,7 +2174,12 @@ fn failed_catalog_migration_keeps_previous_schema() {
     }
     exec(
         &db,
-        "DROP TABLE catalog_extras; DROP TABLE catalog_products; DROP TABLE catalog_categories; \
+        "DROP TABLE catalog_bundle_items; DROP TABLE catalog_bundles;
+         ALTER TABLE sale_lines DROP COLUMN bundle_id; ALTER TABLE sale_lines DROP COLUMN bundle_instance;
+         ALTER TABLE sale_lines DROP COLUMN bundle_name; ALTER TABLE sale_lines DROP COLUMN open_price;
+         ALTER TABLE parked_order_lines DROP COLUMN bundle_id; ALTER TABLE parked_order_lines DROP COLUMN bundle_instance;
+         ALTER TABLE parked_order_lines DROP COLUMN bundle_name;
+         DROP TABLE catalog_extras; DROP TABLE catalog_products; DROP TABLE catalog_categories; \
          DROP TABLE catalog_meta; PRAGMA user_version = 4; \
          CREATE TABLE catalog_extras (sabotage INTEGER);",
     );
@@ -2329,6 +2385,7 @@ fn history_reversal_and_retries_ignore_later_catalog_changes() {
     assert_eq!(store.status(&request).unwrap(), Some(sale.clone()));
     assert_eq!(store.save_demo_sale(request).unwrap(), sale);
     let reversal = ReverseSaleRequest {
+        employee_id: None,
         request_id: "hist-rev".into(),
         sale_id: sale.sale_id,
         reason: "Reklamation".into(),
@@ -2465,6 +2522,7 @@ fn every_durable_change_advances_ledger_generation_once() {
     assert_eq!(generation(&db), 4, "idempotente Wiederholung");
 
     let reversal = ReverseSaleRequest {
+        employee_id: None,
         request_id: "g-rev".into(),
         sale_id: sale.sale_id,
         reason: "Retour".into(),
@@ -2863,7 +2921,7 @@ fn schema_nine_catalog_migrates_to_automatic_button_art() {
 
     let store = Store::open(&db.path).unwrap();
     assert_eq!(count(&db, "PRAGMA user_version"), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 10);
+
     let migrated = store.get_catalog().unwrap();
     // Gleiche Daten, Reihenfolge und Revision; jedes Symbol auf Automatik.
     assert_eq!(migrated, customized);
@@ -3186,4 +3244,172 @@ fn interrupted_migration_from_schema_nine_keeps_previous_state() {
         );
     }
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn schema_ten_settings_migration_and_replay() {
+    let db = TempDb::new("einstellungen");
+    drop(Store::open(&db.path).unwrap());
+    exec(&db, include_str!("store/v10_fixture.sql"));
+    let before = generation(&db);
+    let store = Store::open(&db.path).unwrap();
+    assert_eq!(generation(&db), before);
+    assert_eq!(store.get_settings().unwrap(), Settings::default());
+    let custom = serde_json::from_str(r#"{"keyboard":"always"}"#).unwrap();
+    store.save_settings("a", &custom).unwrap();
+    store.save_settings("b", &Settings::default()).unwrap();
+    drop(store);
+    let store = Store::open(&db.path).unwrap();
+    assert!(store.settings_saved("a", &custom).unwrap());
+    store.save_settings("a", &custom).unwrap();
+    assert_eq!(store.get_settings().unwrap(), Settings::default());
+    assert!(store.save_settings("a", &Settings::default()).is_err());
+    assert_eq!(generation(&db), before + 2);
+}
+
+#[test]
+fn schema_ten_employees_migration_preserves_generation() {
+    let db = TempDb::new("personal");
+    drop(Store::open(&db.path).unwrap());
+    exec(&db, include_str!("store/v10_fixture.sql"));
+    let before = generation(&db);
+    let store = Store::open(&db.path).unwrap();
+    assert!(store.employees().unwrap().is_empty());
+    assert_eq!(generation(&db), before);
+    assert_eq!(count(&db, "PRAGMA user_version"), SCHEMA_VERSION);
+}
+
+#[test]
+fn schema_ten_time_entries_append_only_and_sequence() {
+    let db = TempDb::new("zeiten");
+    drop(Store::open(&db.path).unwrap());
+    exec(&db, include_str!("store/v10_fixture.sql"));
+    let store = Store::open(&db.path).unwrap();
+    store.save_employee(&serde_json::from_value(serde_json::json!({"requestId":"admin","id":"a","active":true,"role":"leitung","name":"Anna"})).unwrap()).unwrap();
+    let record = |id: &str, kind: &str| {
+        store.record_time(
+            &serde_json::from_value(
+                serde_json::json!({"requestId":id,"recordedById":"a","employeeId":"a","kind":kind}),
+            )
+            .unwrap(),
+        )
+    };
+    assert!(record("p", "break_start").is_err());
+    record("a1", "in").unwrap();
+    record("a1", "in").unwrap();
+    assert!(record("double", "in").is_err());
+    record("p", "break_start").unwrap();
+    assert!(record("a2", "out").is_err());
+    record("pe", "break_end").unwrap();
+    record("a2", "out").unwrap();
+    let correction = |note: &str| {
+        store.record_time(&serde_json::from_value(serde_json::json!({"requestId":"fix","employeeId":"a","recordedById":"a","kind":"in","replacesId":1,"at":"2025-03-29T22:00:00.000Z","note":note})).unwrap())
+    };
+    assert!(correction("").is_err());
+    correction("Nachtrag").unwrap();
+    assert_eq!(store.time_entries("a").unwrap().len(), 4);
+    assert_eq!(count(&db, "SELECT COUNT(*) FROM time_entries"), 5);
+    let conn = Connection::open(&db.path).unwrap();
+    assert!(conn
+        .execute("UPDATE time_entries SET note='x'", [])
+        .is_err());
+    assert!(conn.execute("DELETE FROM time_entries", []).is_err());
+}
+
+#[test]
+fn schema_ten_offers_preserve_parked_prices_and_reject_partial_bundles() {
+    let db = TempDb::new("aktionen");
+    drop(Store::open(&db.path).unwrap());
+    exec(&db, include_str!("store/v10_fixture.sql"));
+    let store = Store::open(&db.path).unwrap();
+    let mut cat = store.get_catalog().unwrap();
+    let product = find(&mut cat, "bosna");
+    product.open_price = true;
+    product.extras.clear();
+    let mut free = product_line("bosna", "free", 1);
+    free.name = "Sonderwunsch".into();
+    free.unit_price_cents = 313;
+    let mut order = parked("combo", "Menü");
+    order.note.clear();
+    order.discount_cents = 0;
+    let mut items = vec![];
+    for l in &mut order.lines {
+        l.bundle_id = Some("aktion".into());
+        l.bundle_instance = Some("eins".into());
+        l.bundle_name = Some("Menü".into());
+        l.quantity = 1;
+        l.unit_price_cents = 200;
+        l.extras.clear();
+        items.push(catalog::BundleItem {
+            product_id: l.product_id.clone(),
+            name: l.name.clone(),
+            price_cents: l.unit_price_cents,
+            vat_rate: l.vat_rate,
+        });
+    }
+    cat.bundles.push(catalog::Bundle {
+        id: "aktion".into(),
+        name: "Menü".into(),
+        button_label: "".into(),
+        category_id: cat.categories[0].id.clone(),
+        button_color: "auto".into(),
+        button_art: "auto".into(),
+        visible: true,
+        archived: false,
+        price_cents: 400,
+        items,
+    });
+    let mut cat = store.save_catalog(cat).unwrap();
+    assert_eq!(cat, store.get_catalog().unwrap());
+    store
+        .save_demo_sale(payable_request("free", vec![free.clone()]))
+        .unwrap();
+    free.vat_rate = 200;
+    assert!(store
+        .save_demo_sale(payable_request("fake", vec![free]))
+        .is_err());
+    store.park_order(&order).unwrap();
+    assert_eq!(
+        store.get_parked_order("combo").unwrap().unwrap().lines,
+        order.lines
+    );
+    let mut partial = order.lines.clone();
+    partial.pop();
+    assert!(store
+        .save_demo_sale(payable_request("partial", partial))
+        .is_err());
+    cat.bundles[0].archived = true;
+    store.save_catalog(cat).unwrap();
+    let mut sale = payable_request("sale", order.lines);
+    assert!(store.save_demo_sale(sale.clone()).is_err());
+    sale.parked_order_id = Some("combo".into());
+    store.save_demo_sale(sale.clone()).unwrap();
+    let mut changed = sale.clone();
+    changed.lines[0].bundle_instance = Some("zwei".into());
+    assert!(store.status(&changed).is_err());
+    let report = store
+        .daily_report("2000-01-01T00:00:00Z", "2099-01-01T00:00:00Z")
+        .unwrap();
+    assert_eq!(report.bundles[0].quantity, 1);
+    assert_eq!(report.bundles[0].gross_cents, 400);
+    assert_eq!(report.open_prices[0].gross_cents, 313);
+}
+
+#[test]
+fn catalog_replay_keeps_newer_revision() {
+    let db = TempDb::new("catalog-replay");
+    let store = Store::open(&db.path).unwrap();
+    let request = store.get_catalog().unwrap();
+    let first = store
+        .save_catalog_once("catalog-1", request.clone())
+        .unwrap();
+    let next = store.save_catalog_once("catalog-2", first.clone()).unwrap();
+    let before = generation(&db);
+    assert_eq!(
+        store.save_catalog_once("catalog-1", request).unwrap(),
+        first
+    );
+    assert!(store.save_catalog_once("catalog-1", next.clone()).is_err());
+    assert_eq!(store.get_catalog().unwrap(), next);
+    assert_eq!(generation(&db), before);
 }

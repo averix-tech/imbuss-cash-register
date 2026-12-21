@@ -51,7 +51,11 @@ h2 { font-size: 1.3rem; letter-spacing: -.03em; }
 }
 .shift-state--open { background: #e3f6ea; color: #17603a; }
 .shift-state--closed { background: #fff1d6; color: #7a4100; }
+.keyboard-modes { display: flex; gap: 8px; margin-top: 16px; }
+.keyboard-modes button { min-height: 52px; }
+.keyboard-modes [aria-pressed=true] { background: #175cd3; color: white; }
 .ops-tabs {
+  overflow-x: auto;
   flex: 0 0 auto;
   display: flex;
   gap: 6px;
@@ -351,3 +355,9 @@ ul.movement-list { list-style: none; padding: 0; display: flex; flex-direction: 
 
 .cash-summary.tipped { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .movement-recovery { overflow-wrap: anywhere; }
+
+@media (max-width: 1120px) {
+  .ops-tab { font-size: .9rem; }
+  .ops-tab svg { display: none; }
+  .ops-tabs:has(.ops-tab--staff) { gap: 4px; padding-inline: 12px; }
+}

@@ -6,10 +6,12 @@ import type { PaymentMethod, VatRate } from '../../domain/register'
 export type CashMovementKind = 'deposit' | 'withdrawal'
 
 /** Bereiche des Kassenbetriebsdialogs. */
-export type OperationsTab = 'shift' | 'movement' | 'report' | 'business' | 'fiscal' | 'backup'
+export type OperationsTab = 'staff' | 'settings' | 'shift' | 'movement' | 'report' | 'business' | 'fiscal' | 'backup'
 
 /** Gespeicherte Einlage oder Entnahme. Beträge sind immer positive ganze Cent. */
 export type CashMovement = {
+  employeeId?: string | null
+  employeeName?: string | null
   movementId: number
   /** Buchungs-ID der Anfrage, mit der die Bewegung gespeichert wurde. */
   requestId: string
@@ -28,6 +30,7 @@ export type CashMovement = {
  *                 + cashSalesCents − cashRefundCents + tipCents
  */
 export type ShiftTotals = {
+  foreignCents?: number
   tipCents: number
   openingCents: number
   depositCents: number
@@ -42,7 +45,16 @@ export type ShiftTotals = {
 export type ShiftStatus = 'open' | 'closed'
 
 /** Schicht mit Kassensturzdaten. Bei offener Schicht sind die Abschlussfelder null. */
+export type CashCounts = Record<number, number>
 export type Shift = {
+  foreign?: import('../../domain/currency').Holdings
+  openingCounts?: CashCounts
+  closingCounts?: CashCounts
+  drawer?: DrawerCounts
+  openedById?: string | null
+  openedByName?: string | null
+  closedById?: string | null
+  closedByName?: string | null
   openCardRefundCents: number
   openCardRefundCount: number
   openRequestId: string
@@ -132,7 +144,21 @@ export type JournalEntry = {
 }
 
 /** Tagesbericht für einen Kalendertag in Europe/Vienna. */
+export type ReportPeriod = { from: string, to: string, employeeId?: string, detail: boolean }
+export type ItemTotal = { id: string | null, name: string, quantity: number, grossCents: number }
 export type DailyReport = {
+  foreign?: import('../../domain/currency').Holdings
+  endDate?: string
+  employeeName?: string | null
+  detail?: boolean
+  checkedReceipts?: number
+  journalGross?: number
+  groups?: ItemTotal[]
+  articles?: ItemTotal[]
+  bundles?: ItemTotal[]
+  openPrices?: ItemTotal[]
+  operators?: { employeeId: string, name: string, sales: number, revenue: number, reversals: number, reversalCents: number }[]
+  drawer?: DrawerCounts
   fiscal?: boolean
   openCardRefundCents: number
   cardRefundsConfirmedCents: number
@@ -158,6 +184,17 @@ export type DailyReport = {
   journal: JournalEntry[]
 }
 
+export type Settings = {
+  currencies?: import('../../domain/currency').Currency[]
+  keyboard: 'auto' | 'always' | 'off'
+  receiptPrint?: 'dialog' | 'direct'
+  automatic?: 'always' | 'never' | 'byMethod' | 'fromAmount'
+  cash?: boolean
+  card?: boolean
+  minCents?: number
+  kitchen?: 'always' | 'never'
+}
+
 /**
  * Adapter für Schichten, Kassenbewegungen und Tagesberichte. Die Oberfläche
  * greift ausschließlich über diese Schnittstelle auf Speicher und Dateien zu.
@@ -165,6 +202,11 @@ export type DailyReport = {
  * doppelt buchen und liefern das bereits gespeicherte Ergebnis.
  */
 export type OperationsStorage = {
+  staff?: import('../staff/staff').StaffStorage
+  settings?: {
+    get: () => Promise<Settings>
+    save: (requestId: string, settings: Settings) => Promise<void>
+  }
   recovery?: import('../recovery/types').RecoveryStorage
   fiscal?: import('../fiscal/types').FiscalStorage
   movementJournal?: MovementJournal
@@ -174,7 +216,7 @@ export type OperationsStorage = {
   getShift: () => Promise<Shift | null>
   /** Abgeschlossene Schichten, neueste zuerst. */
   listShifts: () => Promise<Shift[]>
-  openShift: (requestId: string, openingCents: number) => Promise<Shift>
+  openShift: (requestId: string, openingCents: number, employeeId?: string, cashCounts?: CashCounts) => Promise<Shift>
   /** Liefert die aktualisierte offene Schicht. amountCents ist immer positiv. */
   cashMovement: (
     requestId: string,
@@ -182,11 +224,15 @@ export type OperationsStorage = {
     kind: CashMovementKind,
     amountCents: number,
     reason: string,
+    employeeId?: string,
   ) => Promise<Shift>
   /** Liefert die abgeschlossene Schicht mit festgeschriebenem Soll, Ist und Differenz. */
-  closeShift: (requestId: string, shiftId: number, countedCents: number) => Promise<Shift>
+  closeShift: (requestId: string, shiftId: number, countedCents: number, employeeId?: string, cashCounts?: CashCounts, foreignCounts?: Record<string, number>) => Promise<Shift>
   /** date: YYYY-MM-DD in Europe/Vienna. */
+  periodReport?: (period: ReportPeriod) => Promise<DailyReport>
   dailyReport: (date: string) => Promise<DailyReport>
   /** Speichert die CSV-Datei. Liefert den Speicherort oder null bei Abbruch. */
   exportCsv: (filename: string, content: string) => Promise<string | null>
 }
+
+export type DrawerCounts = { total: number, withSale: number, manual: number }

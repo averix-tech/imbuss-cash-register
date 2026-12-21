@@ -2,35 +2,39 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { ChefHat, Store, Clock3, History, KeyRound, LayoutGrid, PauseCircle, ReceiptText, ShieldAlert, StickyNote, Trash2, Wallet } from '@lucide/vue'
 import '@fontsource-variable/dm-sans'
-import { createDefaultCatalog, normalizeCatalog, type Catalog } from '../domain/catalog'
+import { createDefaultCatalog, normalizeCatalog, type Product, type Catalog } from '../domain/catalog'
 import SetupGuide, { type SetupTarget } from './setup/SetupGuide.vue'
 import { useSetup } from './setup/progress'
 import { deviceErrorText, DEVICE_TIMEOUT_TEXT, DEVICE_TIMEOUTS, isQueueUnclear, withTimeout } from './devices/types'
 import DevicesPanel from './devices/DevicesPanel.vue'
 import CatalogManager from './catalog/CatalogManager.vue'
 import {
-  addProduct, calculateOrderSummary, calculateTotalCents, countItems, createOrderDraft, createParkedOrder, createRequestId,
+  addBundle, matchesBundle, addProduct, calculateOrderSummary, calculateTotalCents, countItems, createOrderDraft, createParkedOrder, createRequestId,
   createSaleRequest, createSaleResult, formatEuro, incrementLine, matchesProduct, removeLine, rateForSelection,
   type Checkout, type OrderDraft, type ParkedOrder, type Payment, type SaleLine,
   type SaleRequest, type SaleResult,
 } from '../domain/register'
-import type { LineUpdate, OrderOptionsValue, RegisterStorage, SaleRecord, SaleHistoryEntry, StornoPayload } from './register/types'
+import type { CardMode, LineUpdate, OrderOptionsValue, RegisterStorage, SaleRecord, SaleHistoryEntry, StornoPayload } from './register/types'
 import { historyEntries } from './register/history'
+import OpenPrice from './register/OpenPrice.vue'
 import OrderList from './register/OrderList.vue'
 import ProductGrid from './register/ProductGrid.vue'
 import LineEditor from './register/LineEditor.vue'
 import OrderOptions from './register/OrderOptions.vue'
 import ParkedOrders from './register/ParkedOrders.vue'
 import SettlementDialog from './register/SettlementDialog.vue'
-import { automaticRefund, type TerminalState } from './payments/types'
+import { automaticRefund, providerLabels, type Provider, type TerminalState } from './payments/types'
 import TerminalSettings from './payments/TerminalSettings.vue'
 import PaymentDialog from './register/PaymentDialog.vue'
 import OperationsDialog from './operations/OperationsDialog.vue'
 import ReceiptDialog from './receipts/ReceiptDialog.vue'
-import { formatReceiptTime, type HistorySearch, type ReceiptBusiness, type ReceiptMode } from './receipts/receipt'
+import { automaticJobs, receiptRows, formatReceiptTime, type HistorySearch, type ReceiptBusiness, type ReceiptMode } from './receipts/receipt'
 import { cardPinMissing } from './fiscal/fiscal'
 import type { FiscalOutage } from './fiscal/types'
-import type { OperationsTab } from './operations/types'
+import OperatorSwitch from './staff/OperatorSwitch.vue'
+import { provideStaff } from './staff/staff'
+import TouchInputHost from './touch/TouchInputHost.vue'
+import type { Settings, OperationsTab } from './operations/types'
 import SalesHistory from './register/SalesHistory.vue'
 import type { OpenDraft } from './recovery/types'
 
@@ -41,6 +45,7 @@ const props = defineProps<{
   saveSale: (request: SaleRequest, previousId: string | null) => Promise<SaleResult>
 }>()
 
+const staff = provideStaff(props.storage?.operations?.staff)
 const setup = useSetup(props.storage?.devices)
 const deviceBusy = ref(false)
 const devicePending = ref(false)
@@ -83,17 +88,19 @@ function openTool(target: 'setup' | 'devices' | 'terminal') {
 
 // Ein bewusster Impuls nach einer neuen Barbuchung, nie beim Wiederanlauf
 // oder aus dem Belegdruck. Auch bei unklarer Rückmeldung nicht erneut senden.
-async function openDrawer() {
+async function openDrawer(manual = false) {
   const devices = props.storage?.devices
-  if (!devices || !drawerAvailable.value || locked.value || !setup.tested.value || !setup.config.value?.drawerEnabled) return
+  if (!devices || (!manual && !drawerAvailable.value) || staff.required.value || locked.value || !setup.tested.value || !setup.config.value?.drawerEnabled) return
   drawerAvailable.value = false
   busy.value = true
   drawerNotice.value = 'Lade wird geöffnet …'
   try {
-    await withTimeout(devices.openDrawer(), DEVICE_TIMEOUTS.drawer, DEVICE_TIMEOUT_TEXT.drawer)
+    await withTimeout(devices.openDrawer(false, {
+      requestId: createRequestId(), saleId: manual ? undefined : lastReceipt.value?.saleId, employeeId: staff.operator.value?.id,
+    }), DEVICE_TIMEOUTS.drawer, DEVICE_TIMEOUT_TEXT.drawer)
     drawerNotice.value = 'Öffnung der Lade prüfen.'
   } catch (problem) {
-    drawerNotice.value = 'Bereits gebucht. ' + deviceErrorText(problem)
+    drawerNotice.value = (manual ? '' : 'Bereits gebucht. ') + deviceErrorText(problem)
     if (isQueueUnclear(problem)) {
       setup.confirmed.value = false
       setup.mark('queue', 'drawer')
@@ -110,7 +117,9 @@ async function openDrawer() {
 const clock = new Intl.DateTimeFormat('de-AT', {
   timeZone: 'Europe/Vienna', hour: '2-digit', minute: '2-digit',
 })
-const time = ref(clock.format())
+const calendar = new Intl.DateTimeFormat('de-AT', {
+  timeZone: 'Europe/Vienna', weekday: 'short', day: '2-digit', month: '2-digit', year: 'numeric',
+})
 let timer: ReturnType<typeof setInterval>
 let backupTimer: ReturnType<typeof setInterval>
 const mode = ref('Demomodus')
@@ -200,6 +209,7 @@ async function afterBooking(): Promise<void> {
   await updateFiscal()
 }
 
+const settings = ref<Settings>({ keyboard: 'auto' })
 const opsTab = ref<OperationsTab>()
 const fiscalAlertLocked = computed(() => busy.value || !!modal.value || phase.value === 'saving' || phase.value === 'checking')
 function openFiscal(): void {
@@ -243,7 +253,7 @@ async function checkBackup() {
   }
 }
 onMounted(() => {
-  timer = setInterval(() => { time.value = clock.format(); currentTime.value = Date.now() }, 1000)
+  timer = setInterval(() => { currentTime.value = Date.now() }, 1000)
   void setup.loadDevices()
   void recover()
   backupTimer = setInterval(() => { void checkBackup() }, 300000)
@@ -251,6 +261,23 @@ onMounted(() => {
 onUnmounted(() => { clearInterval(timer); clearInterval(backupTimer) })
 
 const catalog = shallowRef(createDefaultCatalog())
+const openProduct = ref<Product>()
+const gridProducts = computed(() => [
+  ...catalog.value.products,
+  ...(catalog.value.bundles ?? []).map(b => ({ ...b, productId: b.id, unitPriceCents: b.priceCents,
+    vatRate: b.items[0]!.vatRate, extras: [] })),
+])
+function selectProduct(product: Product) {
+  const bundle = catalog.value.bundles?.find(b => b.id === product.productId)
+  if (bundle) return edit(() => addBundle(draft.value.lines, bundle))
+  if (product.openPrice) {
+    openProduct.value = product
+    modal.value = 'price'
+    return
+  }
+  edit(() => addProduct(draft.value.lines, product))
+}
+const extrasIds = computed(() => new Set(catalog.value.products.filter(p => p.extras.length).map(p => p.productId)))
 const productsById = computed(() => new Map(catalog.value.products.map(p => [p.productId, p])))
 const draft = ref<OrderDraft>(createOrderDraft([]))
 // Ein Zwischenstand ohne gültige Gesamtsumme hat weder Zahlbetrag noch USt-Aufteilung.
@@ -277,7 +304,7 @@ const sales = ref<SaleHistoryEntry[]>([])
 const phase = ref<'checking' | 'blocked' | 'editing' | 'saving' | 'pending' | 'confirmed'>(
   props.recoverCheckout || props.storage?.getCatalog ? 'checking' : 'editing',
 )
-const modal = ref<'setup' | 'devices' | 'terminal' | 'operations' | 'catalog' | 'park' | 'history' | 'options' | 'line' | 'payment' | 'settlement' | null>(null)
+const modal = ref<'price' | 'setup' | 'devices' | 'terminal' | 'operations' | 'catalog' | 'park' | 'history' | 'options' | 'line' | 'payment' | 'settlement' | null>(null)
 const shiftOpen = ref(false)
 const historyQuery = ref<HistorySearch>({ number: '', date: '' })
 const lastReceipt = ref<{ saleId: number, mode: 'original' | 'copy', kitchen: boolean }>()
@@ -286,7 +313,9 @@ const busy = ref(false)
 const locked = computed(() => phase.value !== 'editing' || busy.value || !!modal.value)
 const selectedLine = ref<SaleLine>()
 const historicalIds = computed(() => new Set(draft.value.lines
-  .filter(line => !matchesProduct(line, productsById.value.get(line.productId)))
+  .filter(line => line.bundleInstance
+    ? !matchesBundle(draft.value.lines, catalog.value.bundles, line)
+    : !matchesProduct(line, productsById.value.get(line.productId)))
   .map(line => line.lineId)))
 const selectedProduct = computed(() => {
   const line = selectedLine.value
@@ -298,6 +327,16 @@ const reservation = shallowRef<SaleRequest>()
 const recovered = ref(false)
 /** Bestätigte Buchung wurde erst beim Wiederanlauf erkannt. */
 const recoveredSale = ref(false)
+const provider = ref<Provider>()
+async function loadProvider() {
+  try {
+    provider.value = (await props.storage?.terminal?.config())?.provider
+  } catch {
+    provider.value = undefined
+  }
+}
+onMounted(loadProvider)
+watch(modal, (_, old) => { if (old === 'terminal') void loadProvider() })
 const terminalState = shallowRef<TerminalState>()
 async function readTerminal(request: SaleRequest) {
   const api = props.storage?.terminal
@@ -433,7 +472,8 @@ function edit(change: () => SaleLine[], options?: OrderOptionsValue) {
 }
 
 function matchesParkedLine(line: SaleLine, original: SaleLine) {
-  return line.productId === original.productId && line.name === original.name
+  return line.bundleId === original.bundleId && line.bundleInstance === original.bundleInstance && line.bundleName === original.bundleName
+    && line.productId === original.productId && line.name === original.name
     && line.unitPriceCents === original.unitPriceCents && line.vatRate === original.vatRate
     && line.quantity <= original.quantity && line.extras.length === original.extras.length
     && line.extras.every((extra, i) => {
@@ -488,7 +528,7 @@ function saveCatalog(next: Catalog) {
     if (!store.saveCatalog || !store.getCatalog) throw new Error('Sortiment kann nicht gespeichert werden.')
     const updated = new Map(next.products.map(p => [p.productId, p]))
     for (const line of draft.value.lines) {
-      if (matchesProduct(line, updated.get(line.productId))) continue
+      if (line.bundleId ? matchesBundle(draft.value.lines, next.bundles, line) : matchesProduct(line, updated.get(line.productId))) continue
       const original = parked.value?.lines.find(l => l.lineId === line.lineId)
       if (!original || !matchesParkedLine(line, original)) {
         throw new Error('„' + line.name + '“ ist in der offenen Bestellung. Bitte zuerst parken oder kassieren.')
@@ -515,7 +555,7 @@ function updateLine(update: LineUpdate) {
   edit(() => draft.value.lines.map(line => {
     if (line.lineId !== update.lineId) return line
     const product = selectedProduct.value
-    if (!product) return { ...line, note: update.note }
+    if (!product || line.bundleId) return { ...line, note: update.note }
     return { ...line, ...update, vatRate: rateForSelection(product, update.extras) }
   }))
 }
@@ -636,6 +676,57 @@ function showHistory(ids: number[] = [], query = historyQuery.value) {
   void run(store => loadPage(store, ids, query))
 }
 
+type Printable = SaleRecord & { business: ReceiptBusiness }
+const printNotice = ref('')
+const printing = ref(0)
+let printQueue = Promise.resolve()
+
+async function directPrint(sale: Printable, mode: ReceiptMode) {
+  const devices = props.storage?.devices
+  if (settings.value.receiptPrint !== 'direct' || !devices?.printReceipt) return false
+  const sent = await sendPrint(() => devices.printReceipt!(sale.saleId, mode, receiptRows(sale, mode)))
+  if (sent && mode === 'original' && lastReceipt.value?.saleId === sale.saleId) lastReceipt.value.mode = 'copy'
+  return sent
+}
+
+async function printReport(rows: import('./receipts/receipt').PrintRow[]) {
+  const send = props.storage?.devices?.printReport
+  return settings.value.receiptPrint === 'direct' && send ? sendPrint(() => send(rows)) : false
+}
+
+async function sendPrint(send: () => Promise<boolean>) {
+  const devices = props.storage?.devices
+  if (!devices) return false
+  if (setup.queue.value) throw new Error('Zuerst die Windows-Warteschlange unter Geräte prüfen.')
+  try {
+    return await withTimeout(send(), DEVICE_TIMEOUTS.print, 'Druckergebnis unklar. Warteschlange prüfen.')
+  } catch (problem) {
+    if (isQueueUnclear(problem)) {
+      setup.confirmed.value = false
+      setup.mark('queue', 'print')
+      if (setup.config.value) void devices.setDeviceTested(setup.config.value, false).catch(() => undefined)
+    }
+    throw new Error(deviceErrorText(problem) || 'Druck fehlgeschlagen. Bitte Gerät prüfen.', { cause: problem })
+  }
+}
+
+// Nur nach einer neuen Bestätigung. Der nächste Verkauf wartet nie auf den Druck.
+function printAfterBooking(saleId: number) {
+  const get = props.storage?.getReceipt
+  if (!get || settings.value.receiptPrint !== 'direct' || !props.storage?.devices?.printReceipt) return
+  const rules = { ...settings.value }
+  printing.value++
+  printQueue = printQueue.then(async () => {
+    const sale = await bounded(get(saleId))
+    if (sale.saleId !== saleId) throw new Error('Falscher Beleg geladen.')
+    for (const mode of automaticJobs(rules, sale)) {
+      if (!await directPrint(sale, mode)) break
+    }
+  }).catch(problem => {
+    printNotice.value = 'Druck für Nr. ' + saleId + ' prüfen. ' + detail(problem)
+  }).finally(() => { printing.value-- })
+}
+
 async function showReceipt({ saleId, mode }: { saleId: number, mode: ReceiptMode }) {
   if (busy.value || !props.storage?.getReceipt) return
   busy.value = true
@@ -643,6 +734,10 @@ async function showReceipt({ saleId, mode }: { saleId: number, mode: ReceiptMode
   try {
     const sale = await bounded(props.storage.getReceipt(saleId))
     if (sale.saleId !== saleId || !sale.business) throw new Error('Der geladene Beleg stimmt nicht überein.')
+    if (await directPrint(sale, mode)) {
+      printNotice.value = 'Druckauftrag gesendet. Ausdruck prüfen.'
+      return
+    }
     preview.value = { sale, mode }
   } catch (problem) {
     error.value = detail(problem)
@@ -687,6 +782,8 @@ function refund(id: number) {
 
 const reversals = new Map<number, { id: string, reason: string, uncertain: boolean }>()
 function reverse(payload: StornoPayload) {
+  if (staff.required.value) return
+  if (staff.operator.value) payload = { ...payload, employeeId: staff.operator.value.id }
   void run(async store => {
     const original = sales.value.find(sale => sale.saleId === payload.saleId)
     if (!original || original.reversed) throw new Error('Verkauf nicht verfügbar.')
@@ -717,6 +814,7 @@ function reverse(payload: StornoPayload) {
     closeDialog()
     void afterBooking()
     lastReceipt.value = { saleId: result.saleId, mode: 'original', kitchen: false }
+    printAfterBooking(result.saleId)
     drawerNotice.value = ''
     drawerAvailable.value = original.payments.some(p => p.method === 'cash')
     success.value = 'Verkauf Nr. ' + payload.saleId + ' storniert · Gegenbuchung Nr. ' + result.saleId
@@ -760,6 +858,7 @@ function confirmSale(request: SaleRequest, result: SaleResult, recovered: boolea
   lastReceipt.value = { saleId: result.saleId, mode: recovered ? 'copy' : 'original', kitchen: !reversal }
   drawerNotice.value = ''
   drawerAvailable.value = !recovered && request.payments.some(p => p.method === 'cash')
+  if (!recovered) printAfterBooking(result.saleId)
   recoveredSale.value = recovered
   phase.value = recovered ? 'confirmed' : 'editing'
   void afterBooking()
@@ -836,6 +935,8 @@ async function recover() {
     const current = props.recoverCheckout ? await props.recoverCheckout() : null
     if (props.storage?.getCatalog) catalog.value = normalizeCatalog(await bounded(props.storage.getCatalog()), true)
     if (props.storage?.operations) shiftOpen.value = !!(await props.storage.operations.getShift())
+    if (staff.api) await bounded(staff.load())
+    if (props.storage?.operations?.settings) settings.value = await bounded(props.storage.operations.settings.get())
     if (props.storage?.operations?.fiscal) await updateFiscal()
     if (token !== recoverToken) return
     void checkBackup()
@@ -859,7 +960,7 @@ async function recover() {
     if (current?.reserved) {
       if (current.result) throw new Error('Zahlung ist zugleich reserviert und bestätigt. Bitte Speicher prüfen.')
       const raw = current.request
-      const request = createSaleRequest(raw, raw.requestId, raw.payments.map(p => ({ ...p, confirmed: true })), raw.parkedOrderId ?? undefined)
+      const request = createSaleRequest(raw, raw.requestId, raw.payments.map(p => ({ ...p, confirmed: true })), raw.parkedOrderId ?? undefined, raw.employeeId)
       if (active && JSON.stringify(active) !== JSON.stringify(request)) throw new Error('Abweichende Reservierung.')
       const order = await paidParkedOrder(request)
       const terminal = await readTerminal(request)
@@ -897,7 +998,7 @@ async function recover() {
     }
     const raw = current.request
     // Beide Seiten mit gleicher Feldreihenfolge und ohne optionale Nullwerte vergleichen.
-    const request = createSaleRequest(raw, raw.requestId, raw.payments, raw.parkedOrderId ?? undefined)
+    const request = createSaleRequest(raw, raw.requestId, raw.payments, raw.parkedOrderId ?? undefined, raw.employeeId)
     if (active && JSON.stringify(request) !== JSON.stringify(active)) {
       if (!current.result || request.requestId === active.requestId || current.result.requestId !== request.requestId) {
         throw new Error('Abweichender offener Vorgang. Die aktuelle Bestellung bleibt erhalten. Bitte Speicher prüfen.')
@@ -975,14 +1076,14 @@ function journal(action: (store: RegisterStorage) => Promise<void>) {
   })
 }
 
-function reserve(payments: Payment[]) {
+function reserve(payments: Payment[], cardMode?: CardMode) {
   if (phase.value !== 'editing' || busy.value || unresolvedPark || modal.value !== 'payment' || preview.value || orderBlocked.value) return
   journal(async store => {
     const request = createSaleRequest(draft.value, active?.requestId ?? createRequestId(),
-      payments.map(p => ({ ...p, confirmed: true })), parked.value?.id)
+      payments.map(p => ({ ...p, confirmed: true })), parked.value?.id, staff.operator.value?.id)
     active = request
     paymentSubmitted = false
-    const id = await store.reserve({ ...request, payments }, previousId)
+    const id = await store.reserve({ ...request, payments }, previousId, ...(cardMode ? [cardMode] as const : []))
     if (id !== request.requestId) throw new Error('Abweichende Zahlungsreservierung.')
     terminalState.value = await readTerminal(request)
     showReservation(request, false, false)
@@ -1025,7 +1126,13 @@ function settle() {
   void save(order)
 }
 
-function checkout() {
+function payment(direct?: CardMode) {
+  modal.value = 'payment'
+  const total = summary.value.totalCents
+  if (direct && total) reserve([{ method: 'card', amountCents: total, tenderedCents: total, confirmed: false }], direct)
+}
+
+function checkout(direct?: CardMode) {
   // Aus der Druckansicht heraus wird nie gebucht.
   if (preview.value || busy.value) return
   if (phase.value === 'confirmed') {
@@ -1037,6 +1144,10 @@ function checkout() {
     void save(active)
   } else if (!locked.value) {
     error.value = ''
+    if (staff.required.value) {
+      error.value = 'Bitte oben einen Bediener wählen.'
+      return
+    }
     if (fiscalBlocked.value) {
       error.value = hint.value
       modal.value = 'operations'
@@ -1052,14 +1163,16 @@ function checkout() {
       // Änderungen sichern, bevor eine externe Zahlung angefordert wird.
       void run(async store => {
         await persistDraft(store, order.name)
-        modal.value = 'payment'
+      }).then(() => {
+        if (!error.value && !changedSincePark.value && !locked.value) payment(direct)
       })
-    } else modal.value = 'payment'
+    } else payment(direct)
   }
 }
 </script>
 
 <template>
+  <TouchInputHost :mode="settings.keyboard" />
   <div class="register-screen" :inert="!!preview" :aria-busy="busy || phase === 'saving' || phase === 'checking'">
     <div v-if="tapGuard" class="tap-shield" aria-hidden="true" />
     <div v-if="modal === 'setup'" class="setup-layer" @keydown.esc="closeDialog">
@@ -1081,21 +1194,29 @@ function checkout() {
           @reset="setup.confirmed.value = false" @tested="setup.confirmed.value = true" />
       </div>
     </div>
-    <header class="topbar" :inert="!!modal">
+    <header class="topbar" :class="{ staffed: staff.people.value.length || (setup.tested.value && setup.config.value?.drawerEnabled) }" :inert="!!modal">
+      <OperatorSwitch :disabled="locked" />
       <img src="/stand.svg" width="40" height="40" alt="">
       <h1>Imbuss</h1>
       <span class="mode-badge" :class="{ active: mode === 'RKSV aktiv', failure: mode === 'Signaturausfall' || mode === 'Karten-PIN fehlt' }" aria-live="polite">{{ mode }}</span>
       <button v-if="storage?.operations" class="nav-button operations" :disabled="locked" @click="error = ''; modal = 'operations'">
         <Store :size="19" /> Schicht<span class="shift-dot" :class="{ opened: shiftOpen }" :aria-label="shiftOpen ? 'offen' : 'geschlossen'" />
       </button>
-      <button class="nav-button catalog" :disabled="locked" @click="error = ''; modal = 'catalog'">
+      <button class="nav-button catalog" :disabled="locked || !staff.manager.value" @click="error = ''; modal = 'catalog'">
         <LayoutGrid :size="19" /> Sortiment
       </button>
       <button class="nav-button park" :disabled="locked" @click="showParked"><PauseCircle :size="19" /> Parken & öffnen</button>
+      <button v-if="setup.tested.value && setup.config.value?.drawerEnabled" type="button" class="nav-button manual-drawer"
+        :disabled="locked || staff.required.value" @click="openDrawer(true)">Lade öffnen</button>
       <button class="nav-button history" :disabled="locked" @click="showHistory([], { number: '', date: '' })"><History :size="19" /> Verlauf</button>
-      <time><Clock3 :size="18" /> {{ time }}</time>
+      <time :datetime="new Date(currentTime).toISOString()">
+        <Clock3 :size="18" /> <span>{{ calendar.format(currentTime) }}</span> <b>·</b> {{ clock.format(currentTime) }}
+      </time>
     </header>
 
+    <div v-if="printNotice" class="backup-warning" role="status" :inert="!!modal">
+      {{ printNotice }} <button type="button" @click="printNotice = ''">Schließen</button>
+    </div>
     <div v-if="backupWarning" class="backup-warning" role="alert" :inert="!!modal">
       {{ backupWarning }}
       <button :disabled="checkingBackup" @click="checkBackup">{{ checkingBackup ? 'Prüfung läuft …' : 'Sicherung prüfen' }}</button>
@@ -1168,6 +1289,7 @@ function checkout() {
         <OrderList
           :lines="draft.lines"
           :historical-ids="historicalIds"
+          :extras-ids="extrasIds"
           :disabled="phase !== 'editing' || busy"
           @increment="id => edit(() => incrementLine(draft.lines, id))"
           @decrement="id => edit(() => incrementLine(draft.lines, id, -1))"
@@ -1196,20 +1318,20 @@ function checkout() {
               <strong v-else-if="bookingFiscal === 'unknown'" class="sale-fiscal"> · RKSV-Status nicht bestätigt. Bitte unter Schicht → RKSV prüfen.</strong>
             </p>
             <div v-if="success && lastReceipt && storage?.getReceipt" class="receipt-tools">
-              <button type="button" class="options" :disabled="busy || !!modal" @click="showReceipt(lastReceipt)">
+              <button type="button" class="options" :disabled="busy || !!modal || printing > 0" @click="showReceipt(lastReceipt)">
                 <ReceiptText :size="18" /> {{ lastReceipt.mode === 'copy' ? 'Kopie' : 'Beleg' }}
               </button>
-              <button v-if="lastReceipt.kitchen" type="button" class="options" :disabled="busy || !!modal"
+              <button v-if="lastReceipt.kitchen" type="button" class="options" :disabled="busy || !!modal || printing > 0"
                 @click="showReceipt({ saleId: lastReceipt.saleId, mode: 'kitchen' })">
                 <ChefHat :size="18" /> Küchenbon
               </button>
             </div>
             <button v-if="success && drawerAvailable && setup.tested.value && setup.config.value?.drawerEnabled"
-              type="button" class="options open-drawer" :disabled="locked" @click="openDrawer">Lade öffnen</button>
+              type="button" class="options open-drawer" :disabled="locked" @click="openDrawer()">Lade öffnen</button>
             <p v-if="success && drawerAvailable && setup.config.value?.drawerEnabled && !setup.tested.value" class="notice notice--warning">
               Lade gesperrt. Unter Schicht → Geräte {{ setup.queue.value ? 'Warteschlange und Gerät prüfen.' : 'Testbon und Lade bestätigen.' }}
             </p>
-            <p v-if="success && drawerNotice" class="notice notice--info" role="status">{{ drawerNotice }}</p>
+            <p v-if="drawerNotice" class="notice notice--info" role="status">{{ drawerNotice }}</p>
             <p v-if="error && !modal" class="notice notice--error" role="alert">{{ error }}</p>
             <p v-if="recoveryHelp" class="notice notice--info recovery-help">{{ recoveryHelp }}</p>
             <button v-if="summary.itemCount" class="options" :disabled="locked" @click="error = ''; modal = 'options'">
@@ -1223,29 +1345,38 @@ function checkout() {
             <strong v-if="summary.totalCents === null" class="total-value total-value--open">Rabatt prüfen</strong>
             <strong v-else class="total-value">{{ formatEuro(summary.totalCents) }}</strong>
           </div>
-          <button
-            type="button"
-            class="checkout-button"
-            :disabled="busy || !!modal || phase === 'saving' || (orderBlocked && !pinMissing && phase !== 'confirmed' && (!storage?.operations || shiftOpen))"
-            @click="checkout"
-          >
-            <Wallet :size="26" />
-            <span v-if="phase === 'confirmed'">Neue Bestellung</span>
-            <span v-else-if="phase === 'pending'">Verkauf fortsetzen</span>
-            <span v-else-if="closed">RKSV-Archiv öffnen</span>
-            <span v-else-if="pinMissing && phase === 'editing'">Karten-PIN eingeben</span>
-            <span v-else-if="phase === 'editing' && storage?.operations && !shiftOpen">Schicht eröffnen</span>
-            <span v-else>{{ phase === 'saving' ? 'Wird gespeichert …' : 'Kassieren' }}</span>
-          </button>
+          <div class="checkout-actions">
+            <template v-if="provider && phase === 'editing' && (!storage?.operations || shiftOpen) && !fiscalBlocked && !orderBlocked">
+              <button v-if="provider !== 'manual'" type="button" class="direct-card card-terminal" :disabled="locked"
+                @click="checkout('terminal')">{{ providerLabels[provider] }}</button>
+              <button type="button" class="direct-card card-manual" :disabled="locked" @click="checkout('manual')">
+                {{ provider === 'manual' ? 'Karte' : 'Karte manuell' }}
+              </button>
+            </template>
+            <button
+              type="button"
+              class="checkout-button"
+              :disabled="busy || !!modal || phase === 'saving' || (orderBlocked && !pinMissing && phase !== 'confirmed' && (!storage?.operations || shiftOpen))"
+              @click="checkout()"
+            >
+              <Wallet :size="26" />
+              <span v-if="phase === 'confirmed'">Neue Bestellung</span>
+              <span v-else-if="phase === 'pending'">Verkauf fortsetzen</span>
+              <span v-else-if="closed">RKSV-Archiv öffnen</span>
+              <span v-else-if="pinMissing && phase === 'editing'">Karten-PIN eingeben</span>
+              <span v-else-if="phase === 'editing' && storage?.operations && !shiftOpen">Schicht eröffnen</span>
+              <span v-else>{{ phase === 'saving' ? 'Wird gespeichert …' : 'Kassieren' }}</span>
+            </button>
+          </div>
           <p class="demo-hint">{{ hint }}</p>
         </footer>
       </section>
 
       <ProductGrid
-        :products="catalog.products"
+        :products="gridProducts"
         :categories="catalog.categories"
         :disabled="closed || locked || tapGuard === 'sale'"
-        @select="product => edit(() => addProduct(draft.lines, product))"
+        @select="selectProduct"
       />
     </main>
     <div v-if="uncertainCatalog" class="catalog-recovery">
@@ -1257,7 +1388,9 @@ function checkout() {
     <CatalogManager v-if="modal === 'catalog'" :catalog="catalog" :busy="busy || !!uncertainCatalog"
       :inert="!!uncertainCatalog" :blocked-product-ids="blockedProductIds" :error="error"
       @save="saveCatalog" @cancel="closeDialog" />
-    <LineEditor v-if="modal === 'line' && selectedLine" :line="selectedLine" :available-extras="selectedProduct?.extras"
+    <OpenPrice v-if="modal === 'price' && openProduct" :product="openProduct" @close="closeDialog"
+      @confirm="product => edit(() => addProduct(draft.lines, product, { lineId: createRequestId() }))" />
+    <LineEditor v-if="modal === 'line' && selectedLine" :line="selectedLine" :available-extras="selectedLine.bundleId ? [] : selectedProduct?.extras"
       :historical="!selectedProduct" :product="selectedProduct"
       :error="error" @save="updateLine" @cancel="closeDialog" />
     <OrderOptions v-if="modal === 'options'" :note="draft.note" :discount-cents="draft.discountCents"
@@ -1266,12 +1399,13 @@ function checkout() {
       :blocked-reason="discountWarning"
       :busy="busy" :error="error" @park="park" @resume="resume" @discard="discard" @close="closeDialog" />
     <PaymentDialog v-if="modal === 'payment' && summary.totalCents !== null" :total-cents="summary.totalCents" :vat-groups="summary.vatGroups"
-      :api="storage?.terminal" :busy="busy" :error="error" @reserve="reserve" @cancel="closeDialog" />
+      :currencies="settings.currencies" :api="storage?.terminal" :busy="busy" :error="error" @reserve="reserve" @cancel="closeDialog" />
     <SettlementDialog v-if="modal === 'settlement' && reservation" :request="reservation" :recovered="recovered"
       :busy="busy || phase === 'saving'" :card-confirmed="cardConfirmed"
       :api="storage?.terminal" :terminal="terminalState" @approved="approveTerminal"
       @card="confirmCard" @release="release" @settle="settle" />
-    <OperationsDialog v-if="modal === 'operations' && storage?.operations" :storage="storage.operations" :get-receipt="storage.getReceipt" :initial-tab="opsTab ?? (fiscalBlocked ? 'fiscal' : undefined)"
+    <OperationsDialog v-if="modal === 'operations' && storage?.operations" :storage="storage.operations" :print-report="printReport" :get-receipt="storage.getReceipt" :direct-copy="sale => directPrint(sale, 'copy')" :initial-tab="opsTab ?? (fiscalBlocked ? 'fiscal' : undefined)"
+      :settings="settings" @settings="settings = $event"
       :has-terminal="!!storage.terminal" @terminal="openTool('terminal')"
       :has-devices="!!storage.devices" @setup="openTool('setup')" @devices="openTool('devices')" @completed="setup.mark($event)"
       :draft-open="!!draft.lines.length || !!parked" :open-draft="openDraft" @restored="emit('restored')"
@@ -1280,7 +1414,7 @@ function checkout() {
       @printed="markPrinted" @close="closeReceipt" />
     <SalesHistory v-if="modal === 'history'" :commissioned="commissioned" :closed="closed" :key="cursors.length" :sales="sales" :busy="busy" :error="error"
       :shift-closed="!!storage?.operations && !shiftOpen"
-      :search-number="historyQuery.number" :search-date="historyQuery.date" @search="showHistory([], $event)" @receipt="showReceipt"
+      :filters="historyQuery" :search-number="historyQuery.number" :operator-required="staff.required.value" :search-date="historyQuery.date" @search="showHistory([], $event)" @receipt="showReceipt"
       :has-more="hasMore" :has-previous="!!cursors.length" @next-page="nextPage"
       @previous-page="showHistory(cursors.slice(0, -1))" @confirm-refund="refund" @check-refund="checkRefund"
       @reverse="reverse" @close="closeDialog" />
@@ -1428,7 +1562,7 @@ h1 { font-size: 1.5rem; letter-spacing: -.04em; font-weight: 800; }
 button.nav-button {
   background: #203d5c;
   border: 1px solid #47617e;
-  min-height: 44px;
+  min-height: 52px;
   padding: 0 14px;
   border-radius: 10px;
   font-weight: 650;
@@ -1481,6 +1615,23 @@ time {
   font-weight: 650;
 }
 
+@media (max-width: 1200px) {
+  .topbar time { flex-direction: column; white-space: nowrap; gap: 0; }
+  time span { font-size: .85rem; }
+  time b, time svg { display: none; }
+}
+@media (max-width: 1000px) {
+  .topbar > img { display: none; }
+}
+@media (max-width: 1100px) {
+  .staffed:has(.manual-drawer) .operator { max-width: 130px; }
+  .staffed:has(.manual-drawer) .nav-button { font-size: .9rem; }
+}
+@media (max-width: 1240px) {
+  .staffed > img, .staffed > h1, .staffed .nav-button svg { display: none; }
+  .staffed { gap: 6px; }
+  .staffed button.nav-button { padding-inline: 8px; }
+}
 .workspace {
   flex: 1;
   min-height: 0;
@@ -1577,6 +1728,29 @@ p.notice {
   color: #7a4100;
 }
 
+.checkout-actions {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 9px;
+}
+.checkout-actions .direct-card {
+  min-height: 52px;
+  padding: 8px 0;
+  border: 1px solid #b5c6db;
+  border-radius: 12px;
+  background: #eaf2ff;
+  color: #164eb2;
+  font-size: .9375rem;
+  font-weight: 700;
+  line-height: 1.2;
+  white-space: nowrap;
+}
+.checkout-actions .card-manual:first-child,
+.checkout-actions .checkout-button { grid-column: 1 / -1; }
+.checkout-actions .direct-card + .checkout-button {
+  min-height: 58px;
+  font-size: 1.25rem;
+}
 button.checkout-button {
   justify-content: center;
   width: 100%;

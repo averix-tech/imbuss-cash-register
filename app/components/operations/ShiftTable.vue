@@ -23,11 +23,12 @@ defineProps<{ shifts: readonly Shift[] }>()
       <tbody>
         <tr v-for="entry in shifts" :key="entry.shiftId" :data-shift-id="entry.shiftId">
           <th scope="row">{{ reference.shift(entry.shiftId) }}
+            <template v-if="entry.drawer?.total"><br><small>Lade {{ entry.drawer.total }} · mit Beleg {{ entry.drawer.withSale }} · ohne Beleg {{ entry.drawer.manual }}</small></template>
             <template v-if="entry.openCardRefundCount"><br><small class="neg">Karte offen {{ formatEuro(entry.openCardRefundCents) }}</small></template>
             <template v-if="entry.totals.tipCents"><br><small>Trinkgeld {{ formatSignedEuro(entry.totals.tipCents) }}</small></template>
           </th>
-          <td>{{ formatViennaDateTime(entry.openedAt) }}</td>
-          <td>{{ entry.closedAt ? formatViennaDateTime(entry.closedAt) : 'offen' }}</td>
+          <td>{{ formatViennaDateTime(entry.openedAt) }}<div>{{ entry.openedByName }}</div></td>
+          <td>{{ entry.closedAt ? formatViennaDateTime(entry.closedAt) : 'offen' }}<div>{{ entry.closedByName }}</div></td>
           <td class="num">{{ formatEuro(entry.openingCents) }}</td>
           <td class="num">{{ formatEuro(entry.expectedCents ?? entry.totals.expectedCents) }}</td>
           <td class="num">{{ entry.countedCents === null ? '–' : formatEuro(entry.countedCents) }}</td>

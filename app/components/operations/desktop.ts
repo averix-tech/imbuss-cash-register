@@ -17,6 +17,7 @@ function shift(row: StoredShift): Shift {
     ...row,
     status: row.isOpen ? 'open' : 'closed',
     totals: {
+      foreignCents: Object.values(row.foreign ?? {}).reduce((sum, h) => sum + h.euroCents, 0),
       tipCents: row.tipCents,
       openingCents: row.openingCents,
       depositCents: row.depositsCents,
@@ -30,7 +31,7 @@ function shift(row: StoredShift): Shift {
 
 type Gross = { count: number, grossCents: number }
 type StoredReport = Pick<DailyReport,
-  'fiscal' | 'cardRefundsConfirmedCents' | 'confirmedCardRefunds' | 'tipCents' | 'journal' | 'receipts' | 'vat' | 'openCardRefundCents' | 'depositsCents' | 'withdrawalsCents' | 'cashFlowCents'> & {
+  'foreign' | 'drawer' | 'fiscal' | 'cardRefundsConfirmedCents' | 'confirmedCardRefunds' | 'tipCents' | 'journal' | 'receipts' | 'vat' | 'openCardRefundCents' | 'depositsCents' | 'withdrawalsCents' | 'cashFlowCents'> & {
   sales: Gross
   reversals: Gross
   total: Gross
@@ -44,6 +45,19 @@ function book(command: string, request: object) {
 }
 
 export const operations: OperationsStorage = {
+  staff: {
+    time: {
+      entries: employeeId => invoke('time_entries', { employeeId }),
+      record: request => invoke('record_time', { request }),
+    },
+    list: () => invoke('list_employees'),
+    save: request => invoke('save_employee', { request }),
+    verify: (id, pin) => invoke('verify_employee_pin', { id, pin }),
+  },
+  settings: {
+    get: () => invoke('get_settings'),
+    save: (requestId, settings) => invoke('save_settings', { requestId, settings }),
+  },
   fiscal,
   recovery: {
     exportProtected: (destination, password) => invoke('export_protected', { destination, password }),
@@ -69,15 +83,16 @@ export const operations: OperationsStorage = {
       if (!page.hasMore) return result
     }
   },
-  openShift: (requestId, openingCents) => book('open_shift', { requestId, openingCents }),
-  cashMovement: (requestId, shiftId, kind, amountCents, reason) =>
-    book('cash_movement', { requestId, shiftId, kind, amountCents, reason }),
-  closeShift: (requestId, shiftId, countedCents) => book('close_shift', { requestId, shiftId, countedCents }),
-  async dailyReport(date) {
-    const row = await invoke<StoredReport>('daily_report', { date })
+  openShift: (requestId, openingCents, employeeId, cashCounts) => book('open_shift', { requestId, openingCents, employeeId, cashCounts }),
+  cashMovement: (requestId, shiftId, kind, amountCents, reason, employeeId) =>
+    book('cash_movement', { requestId, shiftId, kind, amountCents, reason, employeeId }),
+  closeShift: (requestId, shiftId, countedCents, employeeId, cashCounts, foreignCounts) => book('close_shift', { requestId, shiftId, countedCents, employeeId, cashCounts, foreignCounts }),
+  dailyReport: date => operations.periodReport!({ from: date, to: date, detail: true }),
+  async periodReport({ from: date, to, employeeId, detail }) {
+    const row = await invoke<StoredReport>('daily_report', { from: date, to, employeeId, detail })
     return {
       ...row,
-      date,
+      date, endDate: to,
       fiscal: row.fiscal,
       generatedAt: new Date().toISOString(),
       sales: { count: row.sales.count, amountCents: row.sales.grossCents },

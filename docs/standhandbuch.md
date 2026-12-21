@@ -163,7 +163,7 @@ Stornos sind nur mit offener Schicht möglich.
 - **Artikel antippen** fügt ihn zur Bestellung hinzu. Mehrere Artikel dürfen
   rasch hintereinander getippt werden.
 - **+** und **−** ändern die Menge, **×** entfernt die Position sofort.
-- **Stift** öffnet „Position bearbeiten“: **Extras** wählen, die
+- Über **Extras** die gewünschten Zusätze wählen, die
   „Neue Positionssumme“ prüfen, **Übernehmen**.
 - **Notiz und Rabatt**: Notiz (z. B. „Abholung 12:45“), dann **Rabatt in
   Prozent** (ganze Zahl bis 99) oder **Rabatt in Euro**. „Neue Gesamtsumme“
@@ -207,7 +207,7 @@ Umsatzsteuer je Satz.
 
 ### Bar
 
-1. Reiter **Bar**. Gegebenes Geld eintragen oder **Passend**, **10 €**, **20 €**, **50 €**.
+1. Reiter **Bar**. Gegebenes Geld eintragen oder **Passend**, **10 €**, **20 €**, **50 €**, **100 €** oder **200 €**.
 2. **Zahlung vorbereiten**. „Zahlung abschließen“ zeigt Baranteil, Bargeld und Rückgeld.
 3. Geld nehmen, **Bargeld erhalten & buchen**, **Lade öffnen**, Rückgeld geben.
 
@@ -215,13 +215,13 @@ Beispiel: 15,70 €, Gast gibt 20,00 € → Rückgeld **4,30 €**.
 
 ### Karte mit Anbindung
 
-Unter **Schicht → Kartenterminal** die [Einrichtung und Kompatibilität](kartenterminals.md) prüfen. **Karte → Zahlung vorbereiten** übermittelt den Betrag. Den Gast am Gerät bezahlen lassen. Die Kasse bucht nach Bestätigung automatisch. Bei unklarem Ergebnis **Status prüfen** und den Vorgang abgleichen. Keine zweite Zahlung starten.
+Unter **Schicht → Kartenterminal** die [Einrichtung und Kompatibilität](kartenterminals.md) prüfen. **Karte → Anbieter wählen → Terminal starten** übermittelt den Betrag. Den Gast am Gerät bezahlen lassen. Die Kasse bucht nach Bestätigung automatisch. Bei unklarem Ergebnis **Status prüfen** und den Vorgang abgleichen. Keine zweite Zahlung starten.
 
 ### Karte (manuelles externes Terminal)
 
-Die Kasse ist nicht mit dem Kartenterminal verbunden und speichert keine Kartendaten.
+Beim manuellen Weg den Betrag am externen Gerät eingeben. Die Kasse speichert keine Kartendaten.
 
-1. Reiter **Karte** → **Zahlung vorbereiten**.
+1. **Karte manuell** direkt wählen oder im Reiter **Karte** den manuellen Weg und **Zahlung vorbereiten** antippen.
 2. Den Betrag am Terminal kassieren.
 3. **Nur bei Erfolg** am Terminal das Häkchen „Zahlung am externen Terminal
    erfolgreich“ setzen → **Verkauf buchen**.
@@ -258,6 +258,8 @@ Terminal bezahlte Beträge vorher am Terminal erstatten.
 
 Nach dem Buchen zeigt die Kasse z. B. „Verkauf Nr. 1 · € 15,70 · Bar · Rückgeld € 4,30“
 mit den Knöpfen **Beleg** und **Küchenbon**.
+
+Im Dialogmodus gilt folgender Ablauf. Für Direktdruck siehe [Direktdruck](#direktdruck).
 
 1. **Beleg** öffnet die Vorschau. **Beleg drucken** öffnet den Windows-Druckdialog.
 2. Im Druckdialog den Bondrucker wählen (80 mm, Ränder „Keine“, ohne Kopf-
@@ -322,7 +324,7 @@ Schicht lässt sich erst danach schließen.
 1. Offene Parkbestellungen kassieren oder löschen. Offene Kartenerstattungen bestätigen.
 2. **Schicht** → Reiter **Schicht** zeigt den Kassenstand:
    Anfangsbestand + Einlagen − Entnahmen + Barverkäufe − Barerstattungen (Storno)
-   (+ Bartrinkgeld) = **Sollbestand**.
+   + Bartrinkgeldsaldo − Gegenwert der erhaltenen Fremdwährungen = **Euro-Sollbestand**.
 3. **Schicht abschließen** → Bargeld zählen → „Gezählter Istbestand in €“ eintragen.
 4. Die Kasse zeigt **Kasse stimmt**, **Fehlbetrag** oder **Überschuss**.
    Bei Differenz zuerst nachzählen. Die Differenz wird dauerhaft gespeichert.
@@ -388,6 +390,12 @@ Vor jedem neuen Versuch die Windows-Warteschlange und die Papierausgabe prüfen.
 Prüfen: Im **Verlauf** steht der Verkauf genau einmal.
 
 ### 15.3 Kassenlade geht nicht auf
+
+Nach bestätigtem Gerätetest ist **Lade öffnen** oben auch ohne Verkauf
+verfügbar. Bei Barbuchungen die Taste bei der Bestätigung verwenden.
+Die Schicht und der Tagesbericht zählen jeden Versuch, auch wenn die Lade
+geschlossen bleibt. Der Gerätetest zählt nicht. Es erfolgt keine automatische
+Wiederholung. Ein Versuch ohne Schicht erscheint nur im Tagesbericht.
 
 1. Bei bestätigter Buchung nicht erneut kassieren. Druckwarteschlange prüfen, ausstehende Ladenaufträge abbrechen.
 2. Lade mit dem Schlüssel oder der Notöffnung unter der Lade öffnen.
@@ -547,3 +555,152 @@ Nur bei tatsächlicher Außerbetriebnahme der Kasse, nicht bei Gerätetausch:
 
 Danach sind keine Verkäufe oder Stornos mehr möglich. Nachdruck und Export
 bleiben verfügbar. Die Kassendaten sieben Jahre aufbewahren.
+
+## Anzeige und Belegsuche
+
+Oben stehen Wochentag, Datum und Uhrzeit für Wien. Bei Barzahlung lassen
+sich auch 100 € und 200 € direkt auswählen. Für einzelne Beilagen normale
+Artikel in der Warengruppe „Beilagen“ anlegen. Ohne Extras öffnet der Stift
+die Notiz. Die Kassenbewegungen zeigen den Anfangsbestand der Schicht
+auch im Tagesbericht am Eröffnungstag. Er zählt nicht als Einlage.
+
+Im Verlauf nach dem genauen Verkaufsbetrag in Euro und nach Uhrzeit suchen.
+Die Uhrzeit gilt für Verkauf oder Storno am gewählten Wiener Tag (Vorgabe
+heute), einschließlich der Endminute. Bei der Umstellung auf Winterzeit
+werden beide Vorkommen derselben Uhrzeit durchsucht.
+
+## Eingabe am Touchscreen
+
+**Schicht → Einstellungen → Bildschirmtastatur** speichert die Auswahl sofort.
+**Automatisch** reagiert auf Finger und Stift. Wenn der Bildschirm Berührungen
+als Mausklick übermittelt, **Immer** wählen. Mit externer Tastatur ist auch
+**Aus** möglich. Vor der Kassenfreigabe gilt die Automatik. Die Geräteauswahl
+und ein bestätigter Test bleiben erhalten.
+
+Betragsfelder öffnen den Ziffernblock. **C** leert das Feld, **←** entfernt
+das Zeichen vor der Einfügemarke. **Umschalt** gilt für den nächsten Buchstaben.
+**123 ?!** öffnet die Zeichenansicht, **ABC** wechselt zurück. **Enter** fügt in
+einer Notiz eine neue Zeile ein. **Fertig** schließt die Tastatur. Datum als TTMMJJJJ und Uhrzeit als HHMM eingeben und mit **Fertig** übernehmen. Passwörter
+und PINs bei der Eingabe vor fremden Blicken schützen.
+
+Im Zahlungsdialog bleibt der Ziffernblock sichtbar. Bei geteilter Zahlung das
+Feld für den Kartenanteil antippen und eingeben, danach auf Bargeld wechseln.
+Ziel über dem Ziffernblock und beide Beträge vor der Freigabe prüfen.
+
+## Mitarbeiter und Schichtwechsel
+
+1. **Schicht → Mitarbeiter → + Mitarbeiter** wählen. Die erste Person erhält
+   die Rolle Leitung. Mindestens eine Leitung muss aktiv bleiben. Für die
+   Leitung eine PIN setzen, sonst kann jeder am Gerät diese Rolle auswählen.
+2. Unter **Bediener wählen** den eigenen Namen und gegebenenfalls die PIN
+   eingeben. Nach fünf Fehlversuchen ist die Person 30 Sekunden gesperrt.
+   Nach jedem Neustart erneut anmelden. Eine bereits vorgemerkte Zahlung
+   unter dem ursprünglichen Namen abgleichen und abschließen.
+3. Als Leitung weitere Personen anlegen, bearbeiten oder über **Aktiv**
+   deaktivieren. Ein leeres PIN-Feld behält die bisherige PIN. Zum Entfernen
+   **PIN entfernen** wählen. Nach Änderung des eigenen Eintrags erneut anmelden.
+   Bei Bedienerwechsel den neuen Namen oben kontrollieren.
+4. Zum Wechsel den Bestand zählen und die Schicht abschließen. **Schicht
+   übergeben** wählen und die nächste Person anmelden. Den vorgeschlagenen
+   Anfangsbestand mit dem übergebenen Bargeld vergleichen, gegebenenfalls
+   korrigieren und die Schicht eröffnen. Der Tagesbericht kann später folgen.
+
+Verlauf und Kundenbeleg zeigen den bei Buchung gespeicherten Namen. Frühere
+Abschlüsse nennen die Personen bei Eröffnung und Abschluss. Alte Buchungen
+ohne Mitarbeiterzuordnung bleiben unverändert.
+
+## Arbeitszeit und Pausen
+
+Nach der Anmeldung nochmals auf den Namen tippen. Mit **Kommen** beginnt die
+Arbeitszeit. **Pause** und **Pause Ende** markieren die Unterbrechung. Am
+Dienstende **Gehen** antippen. Beim Schichtwechsel erscheinen Erinnerungen.
+Die Schicht lässt sich auch ohne Zeitbuchung eröffnen und schließen.
+
+Unter **Schicht → Mitarbeiter** stehen die eigenen Zeiten. Die Leitung kann
+andere Personen auswählen. Von und Bis gelten jeweils für den ganzen Wiener
+Kalendertag. Die Anzeige in Stunden und Minuten berücksichtigt laufende
+Dienste bis zum aktuellen Zeitpunkt und grenzt über Mitternacht laufende
+Dienste am Periodenrand ab. **CSV exportieren** speichert Zeiten und Summen.
+
+Für eine falsche Uhrzeit als Leitung **Korrigieren** antippen. Datum und
+Wiener Uhrzeit wählen. Bei der doppelten Herbststunde Sommer- oder Winterzeit
+auswählen. Die ausgelassene Frühlingsstunde ist ungültig. Grund angeben und
+speichern. Das Original bleibt erhalten. Die Auswertung zählt die Korrektur.
+
+## Kartenzahlung auswählen
+
+Die Taste **Karte** über **Kassieren** reserviert den Gesamtbetrag. Bei eingerichtetem
+Leser stehen die Taste mit dem Anbieternamen und **Karte manuell** zur Wahl.
+Auch unter **Kassieren → Karte** und **Bar + Karte** lässt sich der Weg wählen.
+Vor der Reservierung prüfen. Nur beim manuellen Weg den Betrag am externen
+Terminal eingeben und nach Erfolg bestätigen. Nach einem Neustart eine offene
+Zahlung abgleichen, nie ein zweites Mal anfordern. Bei Storno entscheidet der
+ursprüngliche Zahlungsweg über die Erstattung.
+
+## Direktdruck
+
+Unter Windows nach bestätigtem Gerätetest als Leitung **Schicht →
+Einstellungen → Bondruck** öffnen. Bei **Direkt** ist der Kundenbeleg
+bei jedem Verkauf voreingestellt. Alternativ nie automatisch, ab einem
+Betrag oder für ausgewählte Zahlungsarten drucken. Der automatische
+Küchenbon ist separat einschaltbar. Andere Systeme verwenden den Druckdialog.
+
+Bei Direktdruck lösen **Beleg**, **Küchenbon** und **Kopie** sofort einen
+Auftrag aus. Papier prüfen. Bei fehlender Ausgabe zuerst die Warteschlange
+prüfen. Die Kasse wiederholt den Auftrag nicht automatisch. Keine Zahlung
+wiederholen. Über den Verlauf bleibt der Nachdruck möglich.
+
+## Kassenbericht und Gruppenprüfung
+
+Unter **Schicht → Tagesbericht** ein Bezugsdatum und dann **Tag**, **Woche**
+(Montag bis Sonntag), **Monat**, **Jahr** oder **Zeitraum** wählen. Von und
+Bis schließen beide Wiener Kalendertage ein. Mehrtägige Berichte zeigen
+Summen. Die Kasse prüft trotzdem jeden Beleg. Für einzelne Kopien **Tag**
+wählen. Die Auswahl eines Bedieners beschränkt die Auswertung nach Prüfung
+des Gesamtzeitraums. Stornos zählen beim Bediener der Gegenbuchung.
+
+**Warengruppen** und **Artikel** zeigen Mengen und Bruttoumsatz nach Rabatt
+und Storno. Beim Upgrade werden frühere Positionen dem aktuellen Sortiment
+zugeordnet, fehlende Zuordnungen heißen „Ohne Warengruppe“. Danach bleibt
+die Zuordnung vom Verkauf erhalten. Kassenbericht, Gruppenprüfung und
+Schichtabschluss getrennt drucken. Der CSV-Export enthält die Summen.
+
+## Münzliste
+
+Zur Eröffnung und zum Abschluss die Summe direkt eingeben oder **Münzliste**
+wählen. Die Stückzahlen für Scheine und Münzen von 500 € bis 1 Cent eingeben,
+Gesamtbetrag prüfen und **Übernehmen** antippen. Eine direkte Änderung der
+Summe verwirft die Liste. Die gespeicherten Listen stehen im CSV und auf dem
+gedruckten Schichtabschluss.
+
+## Aktionen und freie Artikel
+
+Unter **Sortiment → Aktionen → + Aktion** Name, Taste, Warengruppe und
+Komponenten wählen. Den Bruttopreis eingeben. Die Aufteilung folgt den
+Listenpreisen, verbleibende Cent gehen an die größten Reste. Teilpreise
+bei Bedarf ändern. Jeder Anteil muss mindestens einen Cent betragen.
+**Übernehmen** und im Sortiment **Speichern** wählen. An der Kasse ändert
+eine Mengenänderung alle Teile derselben Aktion. Der Bericht weist Aktionen
+zusätzlich aus. Die Umsätze zählen bei den jeweiligen Komponenten.
+
+Für **Diverses** einen Artikel je Steuersatz ohne Extras anlegen und
+**Freier Preis und Text beim Verkauf** aktivieren. An der Kasse den
+passenden Steuersatz wählen, Text und Preis eingeben und übernehmen.
+Im Bericht unter **Freie Artikel** prüfen.
+
+## Fremdwährung
+
+Als Leitung unter **Schicht → Einstellungen** Code, Name und Eurokurs je
+Einheit mit vier Nachkommastellen eintragen und die Währung aktivieren.
+Die Umrechnung erfolgt offline mit dem eingetragenen Kurs. Nur Währungen
+mit zwei Nachkommastellen verwenden. Bei **Bar** und **Bar + Karte** die
+Währung auswählen und den erhaltenen Betrag eingeben. Die Kasse rundet
+den Gegenwert auf ganze Eurocent ab. Rückgeld und Storno immer in Euro
+auszahlen. Beleg, Umsatz und Steuer bleiben in Euro.
+
+Beim Kassensturz Euro und jede Fremdwährung getrennt zählen. Der vollständige
+Gegenwert der angenommenen Fremdwährung ist im Euro-Soll abgezogen.
+Auch nach einem Storno bleibt die Fremdwährung bis zum Abschluss in der
+Lade. Beim Abschluss alle Fremdwährungen entnehmen und nur Euro übergeben.
+Die Berichte und CSV zeigen je Währung die Beträge und den gebuchten
+Euro-Gegenwert.

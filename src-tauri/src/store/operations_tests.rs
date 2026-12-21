@@ -53,6 +53,9 @@ impl Drop for TempDb {
 fn line(product_id: &str, quantity: i64) -> SaleLine {
     let product = catalog::product(product_id).unwrap();
     SaleLine {
+        bundle_id: None,
+        bundle_instance: None,
+        bundle_name: None,
         product_id: product.product_id,
         name: product.name,
         unit_price_cents: product.unit_price_cents,
@@ -74,6 +77,7 @@ fn sale_request(id: &str, cash: i64, tendered: i64) -> SaleRequest {
     let mut payments = Vec::new();
     if cash > 0 {
         payments.push(Payment {
+            foreign: None,
             method: PaymentMethod::Cash,
             amount_cents: cash,
             tendered_cents: tendered,
@@ -83,6 +87,7 @@ fn sale_request(id: &str, cash: i64, tendered: i64) -> SaleRequest {
     }
     if total > cash {
         payments.push(Payment {
+            foreign: None,
             method: PaymentMethod::Card,
             amount_cents: total - cash,
             tendered_cents: total - cash,
@@ -91,6 +96,7 @@ fn sale_request(id: &str, cash: i64, tendered: i64) -> SaleRequest {
         });
     }
     SaleRequest {
+        employee_id: None,
         request_id: id.into(),
         lines: vec![line("kaesekrainer", 1), line("radler", 1)],
         note: String::new(),
@@ -112,6 +118,7 @@ fn cash_sale(store: &Store, id: &str) -> SaleResult {
 
 fn reverse(store: &Store, id: &str, sale_id: i64) -> Result<SaleResult, String> {
     store.reverse_sale(&ReverseSaleRequest {
+        employee_id: None,
         request_id: id.into(),
         sale_id,
         reason: "Retour".into(),
@@ -121,6 +128,8 @@ fn reverse(store: &Store, id: &str, sale_id: i64) -> Result<SaleResult, String> 
 fn open(store: &Store, id: &str, opening: i64) -> Shift {
     store
         .open_shift(&OpenShiftRequest {
+            cash_counts: Default::default(),
+            employee_id: None,
             request_id: id.into(),
             opening_cents: opening,
         })
@@ -129,6 +138,7 @@ fn open(store: &Store, id: &str, opening: i64) -> Shift {
 
 fn movement(id: &str, kind: CashMovementKind, amount: i64) -> CashMovementRequest {
     CashMovementRequest {
+        employee_id: None,
         shift_id: 1,
         request_id: id.into(),
         kind,
@@ -139,6 +149,9 @@ fn movement(id: &str, kind: CashMovementKind, amount: i64) -> CashMovementReques
 
 fn close(id: &str, shift_id: i64, counted: i64) -> CloseShiftRequest {
     CloseShiftRequest {
+        foreign_counts: Default::default(),
+        cash_counts: Default::default(),
+        employee_id: None,
         request_id: id.into(),
         shift_id,
         counted_cents: counted,
@@ -190,6 +203,8 @@ fn legacy_sales_reversals_and_refunds_are_journaled_exactly_once() {
     // Stand vor Phase 4: ohne Journal und Schichten.
     db.exec(
         "DROP TABLE journal_entries; DROP TABLE cash_movements; DROP TABLE shifts; \
+             ALTER TABLE sales DROP COLUMN employee_id; ALTER TABLE sales DROP COLUMN employee_name; \
+             DROP TABLE employee_requests; DROP TABLE employees; \
          PRAGMA user_version = 6;",
     );
     let journal = || {
@@ -303,6 +318,8 @@ fn shift_lifecycle_reconciles_split_sales_movements_and_difference() {
     assert_eq!(generation(&db), g0 + 1);
     assert!(store
         .open_shift(&OpenShiftRequest {
+            cash_counts: Default::default(),
+            employee_id: None,
             request_id: "s1".into(),
             opening_cents: 1
         })
@@ -310,6 +327,8 @@ fn shift_lifecycle_reconciles_split_sales_movements_and_difference() {
     assert_eq!(
         store
             .open_shift(&OpenShiftRequest {
+                cash_counts: Default::default(),
+                employee_id: None,
                 request_id: "s-zweite".into(),
                 opening_cents: 0
             })
@@ -929,6 +948,8 @@ fn parallel_identical_requests_book_once() {
     let g0 = generation(&db);
     let shift = all_same(|| {
         store.open_shift(&OpenShiftRequest {
+            cash_counts: Default::default(),
+            employee_id: None,
             request_id: "auf".into(),
             opening_cents: 5_000,
         })
@@ -949,6 +970,8 @@ fn parallel_identical_requests_book_once() {
     store.save_business(&business).unwrap();
     store
         .open_shift(&OpenShiftRequest {
+            cash_counts: Default::default(),
+            employee_id: None,
             request_id: "auf".into(),
             opening_cents: 5_000,
         })
@@ -1023,4 +1046,270 @@ fn tip_is_separate_from_vat_and_reversed_only_once() {
         store.current_shift().unwrap().unwrap().expected_cents,
         10000
     );
+}
+
+#[test]
+fn search_by_amount_and_local_minute_across_dst() {
+    let db = TempDb::new("zeitfilter");
+    let store = Store::open(&db.path).unwrap();
+    for i in 1..=4 {
+        cash_sale(&store, &format!("zeit{i}"));
+    }
+    db.exec(
+        "UPDATE sales SET created_at=CASE id
+      WHEN 1 THEN '2026-10-25T00:15:59.999Z'
+      WHEN 2 THEN '2026-10-25T01:15:00.000Z'
+      WHEN 3 THEN '2026-10-25T00:16:00.000Z'
+      ELSE '2026-03-29T01:15:00.000Z' END; DROP TRIGGER journal_entries_no_update;
+      UPDATE journal_entries SET created_at=(SELECT created_at FROM sales WHERE id=sale_id) WHERE sale_id IS NOT NULL;",
+    );
+    let mut q = SalesQuery {
+        time_from: Some("02:15".into()),
+        time_to: Some("02:15".into()),
+        amount_cents: Some(total()),
+        ..Default::default()
+    };
+    assert!(store.search_sales(&q).is_err());
+    q.date = Some("2026-10-25".into());
+    assert_eq!(store.search_sales(&q).unwrap().sales.len(), 2);
+    q.amount_cents = Some(total() + 1);
+    assert!(store.search_sales(&q).unwrap().sales.is_empty());
+    q.amount_cents = None;
+    q.date = Some("2026-03-29".into());
+    assert!(store.search_sales(&q).unwrap().sales.is_empty());
+    q.time_to = Some("03:15".into());
+    assert_eq!(store.search_sales(&q).unwrap().sales.len(), 1);
+    q.time_from = Some("24:00".into());
+    assert!(store.search_sales(&q).is_err());
+}
+
+#[test]
+fn schema_ten_drawer_attempts_are_never_repeated() {
+    let db = TempDb::new("lade");
+    drop(Store::open(&db.path).unwrap());
+    db.exec(include_str!("v10_fixture.sql"));
+    let store = Store::open(&db.path).unwrap();
+    assert!(store.start_drawer("manual", None, None).unwrap());
+    assert!(!store.start_drawer("manual", None, None).unwrap());
+    store.finish_drawer("manual", "failed").unwrap();
+    store.finish_drawer("manual", "failed").unwrap();
+    assert!(store.finish_drawer("manual", "sent").is_err());
+    open(&store, "start", 100);
+    let sale = cash_sale(&store, "sale");
+    assert!(store
+        .start_drawer("cash", Some(sale.sale_id), None)
+        .unwrap());
+    assert!(!store
+        .start_drawer("cash", Some(sale.sale_id), None)
+        .unwrap());
+    assert!(store
+        .start_drawer("cash2", Some(sale.sale_id), None)
+        .is_err());
+    store.finish_drawer("cash", "sent").unwrap();
+    assert!(store.start_drawer("free", None, None).unwrap());
+    let shift = store.current_shift().unwrap().unwrap();
+    assert_eq!(
+        shift.drawer,
+        DrawerCounts {
+            total: 2,
+            manual: 1,
+            with_sale: 1
+        }
+    );
+    assert_eq!(shift.expected_cents, 100 + total());
+    let (a, b) = now_bounds(&db);
+    let daily = store.daily_report(&a, &b).unwrap();
+    assert_eq!(daily.drawer.total, 3);
+    assert_eq!(daily.total.gross_cents, total());
+}
+
+#[test]
+fn schema_ten_report_groups_and_filtered_validation() {
+    let db = TempDb::new("gruppen");
+    let store = Store::open(&db.path).unwrap();
+    cash_sale(&store, "alt");
+    drop(store);
+    db.exec(include_str!("v10_fixture.sql"));
+    let store = Store::open(&db.path).unwrap();
+    let (from, to) = now_bounds(&db);
+    let first = store.daily_report(&from, &to).unwrap();
+    assert_eq!(first.groups.len(), 2);
+    db.exec("UPDATE catalog_categories SET label='Neu' || label");
+    reverse(&store, "storno", 1).unwrap();
+    let report = store.period(&from, &to, None, false).unwrap();
+    assert!(report.receipts.is_empty() && report.journal.is_empty());
+    assert_eq!(report.groups.len(), 2);
+    assert!(report
+        .groups
+        .iter()
+        .all(|row| row.quantity == 0 && row.gross_cents == 0));
+    db.exec("INSERT INTO employees(id,name,role,active,created_at) VALUES('a','Anna','leitung',1,CURRENT_TIMESTAMP)");
+    let mut sale = sale_request("personal", total(), total());
+    sale.employee_id = Some("a".into());
+    store.save_demo_sale(sale).unwrap();
+    let person = store.period(&from, &to, Some("a"), false).unwrap();
+    assert_eq!(person.operators[0].revenue, total());
+    assert_eq!(person.checked_receipts, 1);
+    db.exec("UPDATE payments SET amount_cents=5 WHERE sale_id=1");
+    assert!(store.period(&from, &to, Some("a"), false).is_err());
+}
+
+#[test]
+#[ignore = "Zeitmessung mit 50 000 Barverkäufen"]
+fn annual_report_50000() {
+    let db = TempDb::new("jahr");
+    let store = Store::open(&db.path).unwrap();
+    cash_sale(&store, "template");
+    let conn = Connection::open(&db.path).unwrap();
+    conn.execute_batch("BEGIN; CREATE TEMP TABLE fixture AS
+    WITH RECURSIVE seq(n) AS (SELECT 2 UNION ALL SELECT n+1 FROM seq WHERE n<50001)
+    SELECT n,strftime('%Y-%m-%dT%H:%M:%fZ','2025-01-01',printf('+%d seconds',n*620)) AS stamp FROM seq;").unwrap();
+    for table in [
+        "sales",
+        "sale_lines",
+        "payments",
+        "sale_vat",
+        "journal_entries",
+    ] {
+        let mut stmt = conn
+            .prepare(&format!("SELECT name FROM pragma_table_info('{table}')"))
+            .unwrap();
+        let columns = stmt
+            .query_map([], |r| r.get::<_, String>(0))
+            .unwrap()
+            .collect::<Result<Vec<_>, _>>()
+            .unwrap();
+        let values = columns
+            .iter()
+            .map(|name| match name.as_str() {
+                "id" if table == "sales" => "n".to_string(),
+                "id" => "NULL".to_string(),
+                "sale_id" => "n".to_string(),
+                "created_at" => "stamp".to_string(),
+                "request_id" => "'fixture-'||n".to_string(),
+                _ => format!("original.{name}"),
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        conn.execute_batch(&format!(
+            "INSERT INTO {table} SELECT {values} FROM {table} original CROSS JOIN fixture"
+        ))
+        .unwrap();
+    }
+    conn.execute_batch("COMMIT").unwrap();
+    drop(conn);
+    let from = vienna_day_bounds("2025-01-01").unwrap().0;
+    let to = vienna_day_bounds("2025-12-31").unwrap().1;
+    let start = std::time::Instant::now();
+    let report = store.period(&from, &to, None, false).unwrap();
+    println!("50 000 Verkäufe: {:?}", start.elapsed());
+    assert_eq!(report.checked_receipts, 50000);
+    assert_eq!(report.total.gross_cents, 50000 * total());
+    assert!(report.receipts.is_empty() && report.journal.is_empty());
+}
+
+#[test]
+fn schema_ten_optional_cash_counts_are_atomic() {
+    let db = TempDb::new("liste");
+    drop(Store::open(&db.path).unwrap());
+    db.exec(include_str!("v10_fixture.sql"));
+    let store = Store::open(&db.path).unwrap();
+    let mut req = OpenShiftRequest {
+        cash_counts: BTreeMap::from([(500, 2), (1, 3)]),
+        employee_id: None,
+        request_id: "open".into(),
+        opening_cents: 1000,
+    };
+    assert!(store.open_shift(&req).is_err());
+    assert!(store.current_shift().unwrap().is_none());
+    req.opening_cents = 1003;
+    let shift = store.open_shift(&req).unwrap();
+    assert_eq!(shift.opening_counts, req.cash_counts);
+    req.cash_counts = BTreeMap::from([(1, 1003)]);
+    assert!(store.open_shift(&req).is_err());
+    let mut close = CloseShiftRequest {
+        foreign_counts: Default::default(),
+        cash_counts: BTreeMap::from([(2, i64::MAX)]),
+        employee_id: None,
+        request_id: "close".into(),
+        shift_id: shift.shift_id,
+        counted_cents: 1003,
+        note: String::new(),
+    };
+    assert!(store.close_shift(&close).is_err());
+    close.cash_counts = req.cash_counts;
+    assert_eq!(
+        store.close_shift(&close).unwrap().closing_counts,
+        close.cash_counts
+    );
+    assert_eq!(db.count("SELECT COUNT(*) FROM shift_cash_counts"), 3);
+}
+
+#[test]
+fn schema_ten_foreign_and_mixed_shifts_reconcile_eur_change_and_refunds() {
+    let db = TempDb::new("devisen");
+    drop(Store::open(&db.path).unwrap());
+    db.exec(include_str!("v10_fixture.sql"));
+    let store = Store::open(&db.path).unwrap();
+    let settings = Settings {
+        currencies: vec![Currency {
+            code: "USD".into(),
+            name: "Dollar".into(),
+            rate: 9123,
+            active: true,
+        }],
+        ..Default::default()
+    };
+    store.save_settings("kurs", &settings).unwrap();
+    let eur = open(&store, "start", 2000);
+    cash_sale(&store, "eur");
+    let eur_balance = 2000 + total();
+    let first = store
+        .close_shift(&close("end", eur.shift_id, eur_balance))
+        .unwrap();
+    assert_eq!(first.expected_cents, eur_balance);
+    assert!(first.foreign.is_empty());
+    let mut fx = sale_request("usd", total(), 912);
+    fx.payments[0].foreign = Some(ForeignCash {
+        currency: "USD".into(),
+        units: 1000,
+        rate: 9123,
+    });
+    let shift = open(&store, "start2", eur_balance);
+    let mut invalid = fx.clone();
+    invalid.payments[0].tendered_cents = 913;
+    assert!(store.save_demo_sale(invalid).is_err());
+    let sale = store.save_demo_sale(fx.clone()).unwrap();
+    let mut altered = fx.clone();
+    altered.payments[0].foreign.as_mut().unwrap().rate = 9124;
+    assert!(store.status(&altered).is_err());
+    let expected = eur_balance + total() - 912;
+    assert_eq!(
+        store.current_shift().unwrap().unwrap().expected_cents,
+        expected
+    );
+    let mut req = close("end2", shift.shift_id, expected);
+    assert!(store.close_shift(&req).is_err());
+    req.foreign_counts.insert("USD".into(), 999);
+    let closed = store.close_shift(&req).unwrap();
+    assert_eq!(closed.foreign["USD"].counted_units, Some(999));
+    assert_eq!(closed.foreign["USD"].units, 1000);
+    let third = open(&store, "start3", expected);
+    assert!(third.foreign.is_empty());
+    cash_sale(&store, "eur2");
+    fx.request_id = "usd2".into();
+    store.save_demo_sale(fx).unwrap();
+    let reversal = reverse(&store, "reverse", sale.sale_id).unwrap();
+    assert!(store.get_receipt(reversal.sale_id).unwrap().payments[0]
+        .foreign
+        .is_none());
+    let mut mixed = close("end3", third.shift_id, expected + total() - 912);
+    mixed.foreign_counts.insert("USD".into(), 1000);
+    let closed = store.close_shift(&mixed).unwrap();
+    assert_eq!(closed.difference_cents, Some(0));
+    let (a, b) = now_bounds(&db);
+    let report = store.daily_report(&a, &b).unwrap();
+    assert_eq!(report.foreign["USD"].units, 2000);
+    assert_eq!(report.foreign["USD"].euro_cents, 1824);
+    Store::verify_journal(&Connection::open(&db.path).unwrap()).unwrap();
 }

@@ -160,7 +160,12 @@ window.addEventListener('load', async () => {
     const sales = await get('.kpi-sales', node => euro(node.textContent) === '14,70')
     await get('.report-panel .check--ok')
     if (!sales) throw new Error('Tagesbericht')
-    await get('.report-panel .movements-table', el => el.querySelectorAll('tbody tr').length === 2)
+    await get('.report-panel .movements-table', el => {
+      const rows = el.querySelectorAll('tbody tr')
+      return rows.length === 3 && rows[0].textContent.includes('Anfangsbestand')
+        && euro(rows[0].querySelector('.num').textContent) === '100,00'
+        && rows[1].textContent.includes('Einlage') && rows[2].textContent.includes('Entnahme')
+    })
     const copies = document.querySelectorAll('.report-copy')
     if (copies.length !== 3) throw new Error('Falsche Beleganzahl')
     await tap('.receipts-table tbody tr:first-child .report-copy')

@@ -66,8 +66,9 @@ fn save_catalog(
     app: tauri::AppHandle,
     register: State<'_, Register>,
     catalog: Catalog,
+    request_id: String,
 ) -> Result<Catalog, String> {
-    register.save_catalog(&data_dir(&app)?, catalog)
+    register.save_catalog_once(&data_dir(&app)?, &request_id, catalog)
 }
 
 #[tauri::command(async)]
@@ -102,8 +103,9 @@ fn reserve_payment(
     register: State<'_, Register>,
     request: SaleRequest,
     previous_id: Option<String>,
+    card_mode: Option<checkout::CardMode>,
 ) -> Result<String, String> {
-    register.reserve(&data_dir(&app)?, request, previous_id)
+    register.reserve_payment(&data_dir(&app)?, request, previous_id, card_mode)
 }
 
 #[tauri::command(async)]
@@ -149,10 +151,12 @@ fn reverse_sale(
     request_id: String,
     sale_id: i64,
     reason: String,
+    employee_id: Option<String>,
 ) -> Result<SaleResult, String> {
     register.reverse_sale(
         &data_dir(&app)?,
         ReverseSaleRequest {
+            employee_id,
             request_id,
             sale_id,
             reason,
@@ -175,6 +179,147 @@ fn list_shifts(
     before_id: Option<i64>,
 ) -> Result<store::ShiftsPage, String> {
     register.list_shifts(&data_dir(&app)?, before_id)
+}
+
+#[tauri::command(async)]
+fn time_entries(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    employee_id: String,
+) -> Result<Vec<store::time::Entry>, String> {
+    register.time_entries(&data_dir(&app)?, &employee_id)
+}
+#[tauri::command(async)]
+fn record_time(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    request: store::time::Request,
+) -> Result<(), String> {
+    register.record_time(&data_dir(&app)?, request)
+}
+#[tauri::command(async)]
+fn list_employees(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+) -> Result<Vec<store::staff::Employee>, String> {
+    register.list_employees(&data_dir(&app)?)
+}
+#[tauri::command(async)]
+fn save_employee(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    request: store::staff::EmployeeRequest,
+) -> Result<(), String> {
+    register.save_employee(&data_dir(&app)?, request)
+}
+#[tauri::command(async)]
+fn verify_employee_pin(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    id: String,
+    pin: String,
+) -> Result<(), String> {
+    register.verify_employee_pin(&data_dir(&app)?, &id, &zeroize::Zeroizing::new(pin))
+}
+#[tauri::command(async)]
+async fn open_drawer(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    test: bool,
+    request_id: Option<String>,
+    sale_id: Option<i64>,
+    employee_id: Option<String>,
+) -> Result<(), String> {
+    let dir = data_dir(&app)?;
+    if test {
+        register.require_manager(&dir)?;
+        return devices::open_drawer(app, true).await;
+    }
+    let id = request_id.ok_or("Buchungs-ID fehlt.")?;
+    if !register.start_drawer(&dir, &id, sale_id, employee_id.as_deref())? {
+        return Err(format!(
+            "{}Ladenöffnung bereits angefordert. Bitte prüfen.",
+            devices::QUEUE_UNCLEAR
+        ));
+    }
+    let result = devices::open_drawer(app, false).await;
+    let outcome = match &result {
+        Ok(()) => "sent",
+        Err(message) if message.starts_with(devices::QUEUE_UNCLEAR) => "unclear",
+        Err(_) => "failed",
+    };
+    register.finish_drawer(&dir, &id, outcome).map_err(|_| {
+        format!(
+            "{}Rückmeldung der Lade fehlt. Lade und Warteschlange prüfen.",
+            devices::QUEUE_UNCLEAR
+        )
+    })?;
+    result
+}
+
+#[tauri::command]
+async fn print_report(
+    app: tauri::AppHandle,
+    rows: Vec<devices::escpos::Row>,
+) -> Result<bool, String> {
+    if !matches!(rows.first(),Some(devices::escpos::Row::Text{text,..}) if text=="KASSENBERICHT – KEIN BELEG")
+    {
+        return Err("Berichtskopf fehlt.".into());
+    }
+    devices::print_document(app, rows, None).await
+}
+
+#[tauri::command]
+async fn print_receipt(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    sale_id: i64,
+    mode: String,
+    rows: Vec<devices::escpos::Row>,
+) -> Result<bool, String> {
+    let sale = register.get_receipt(&data_dir(&app)?, sale_id)?;
+    let payload = match mode.as_str() {
+        "original" | "copy" => sale
+            .fiscal
+            .map(|f| {
+                f["qrPayload"]
+                    .as_str()
+                    .map(str::to_owned)
+                    .ok_or("Fiskalcode fehlt.")
+            })
+            .transpose()?,
+        "kitchen" | "kitchen-copy" => None,
+        _ => return Err("Ungültige Belegart.".into()),
+    };
+    devices::print_document(app, rows, payload).await
+}
+
+#[tauri::command(async)]
+fn save_device_config(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    config: devices::DeviceConfig,
+) -> Result<(), String> {
+    register.require_manager(&data_dir(&app)?)?;
+    devices::save_device_config(app, config)
+}
+
+#[tauri::command(async)]
+fn get_settings(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+) -> Result<store::Settings, String> {
+    register.get_settings(&data_dir(&app)?)
+}
+
+#[tauri::command(async)]
+fn save_settings(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    request_id: String,
+    settings: store::Settings,
+) -> Result<(), String> {
+    register.save_settings(&data_dir(&app)?, &request_id, settings)
 }
 
 #[tauri::command(async)]
@@ -309,10 +454,26 @@ fn save_business(
 fn daily_report(
     app: tauri::AppHandle,
     register: State<'_, Register>,
-    date: String,
+    date: Option<String>,
+    from: Option<String>,
+    to: Option<String>,
+    employee_id: Option<String>,
+    detail: Option<bool>,
 ) -> Result<store::DailyReport, String> {
-    let (from, to) = store::vienna_day_bounds(&date)?;
-    register.daily_report(&data_dir(&app)?, &from, &to)
+    let start = from.or(date).ok_or("Berichtsdatum fehlt.")?;
+    let (from, _) = store::vienna_day_bounds(&start)?;
+    let (_, to) = store::vienna_day_bounds(to.as_deref().unwrap_or(&start))?;
+    if employee_id.is_none() && detail.unwrap_or(true) {
+        register.daily_report(&data_dir(&app)?, &from, &to)
+    } else {
+        register.report_period(
+            &data_dir(&app)?,
+            &from,
+            &to,
+            employee_id.as_deref(),
+            detail.unwrap_or(true),
+        )
+    }
 }
 
 #[tauri::command(async)]
@@ -479,9 +640,11 @@ fn main() {
             devices::get_device_config,
             devices::get_device_tested,
             devices::set_device_tested,
-            devices::save_device_config,
+            print_report,
+            print_receipt,
+            save_device_config,
             devices::test_printer,
-            devices::open_drawer,
+            open_drawer,
             recover_checkout,
             save_demo_sale,
             park_order,
@@ -496,6 +659,13 @@ fn main() {
             reverse_sale,
             get_shift,
             list_shifts,
+            time_entries,
+            record_time,
+            list_employees,
+            save_employee,
+            verify_employee_pin,
+            get_settings,
+            save_settings,
             open_shift,
             pending_movement,
             prepare_movement,

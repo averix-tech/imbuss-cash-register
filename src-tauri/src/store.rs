@@ -23,20 +23,22 @@ const MIGRATION_0006: &str = include_str!("../migrations/0006_integrity.sql");
 const MIGRATION_0007: &str = include_str!("../migrations/0007_operations.sql");
 const MIGRATION_0010: &str = include_str!("../migrations/0010_button_art.sql");
 /// Aktuelle Schemaversion (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 18;
 
 mod fiscal;
 pub(crate) use fiscal::CardPinStatus;
 #[cfg(test)]
 pub(crate) use fiscal::{test_card, test_card_activity, test_time, test_without_pin};
 mod operations;
+pub mod staff;
+pub mod time;
 pub(crate) use operations::check_journal_complete;
 #[cfg(test)]
 pub use operations::CashMovementKind;
 use operations::JournalKind;
 pub use operations::{
     vienna_day_bounds, CashMovementRequest, CloseShiftRequest, DailyReport, OpenShiftRequest,
-    ReceiptBusiness, SalesQuery, Shift, ShiftsPage, NO_OPEN_SHIFT,
+    ReceiptBusiness, SalesQuery, Settings, Shift, ShiftsPage, NO_OPEN_SHIFT,
 };
 
 /// Meldung für Datenbanken einer neueren Programmversion. Solche Dateien
@@ -59,6 +61,14 @@ pub(crate) fn ensure_known_schema(conn: &Connection) -> Result<i64, String> {
                 || !table_has_column(conn, "fiscal_receipts", "receipt")?
                 || !table_has_column(conn, "fiscal_events", "event")?
                 || !table_has_column(conn, "payments", "tip_cents")?))
+        || (version >= 18 && !table_has_column(conn, "payments", "currency")?)
+        || (version >= 17 && !table_has_column(conn, "sale_lines", "bundle_instance")?)
+        || (version >= 16 && !table_has_column(conn, "shift_cash_counts", "quantity")?)
+        || (version >= 15 && !table_has_column(conn, "sale_lines", "category_label")?)
+        || (version >= 14 && !table_has_column(conn, "drawer_openings", "outcome")?)
+        || (version >= 13 && !table_has_column(conn, "time_entries", "at")?)
+        || (version >= 12 && !table_has_column(conn, "sales", "employee_id")?)
+        || (version >= 11 && !table_has_column(conn, "settings", "value")?)
         || (version >= 10 && !table_has_column(conn, "catalog_products", "button_art")?)
     {
         return Err(NEWER_SCHEMA.into());
@@ -144,6 +154,13 @@ pub struct LineExtra {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaleLine {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_name: Option<String>,
+
     pub product_id: String,
     pub name: String,
     pub unit_price_cents: i64,
@@ -190,6 +207,8 @@ pub struct ParkedOrder {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Payment {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreign: Option<operations::ForeignCash>,
     pub method: PaymentMethod,
     pub amount_cents: i64,
     pub tendered_cents: i64,
@@ -202,6 +221,8 @@ pub struct Payment {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaleRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_id: Option<String>,
     pub request_id: String,
     #[serde(default)]
     pub lines: Vec<SaleLine>,
@@ -229,6 +250,8 @@ pub struct SaleResult {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct ReverseSaleRequest {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub employee_id: Option<String>,
     pub request_id: String,
     pub sale_id: i64,
     pub reason: String,
@@ -249,6 +272,13 @@ pub struct VatBreakdown {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaleLineRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_id: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_instance: Option<String>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub bundle_name: Option<String>,
+
     pub line_id: String,
     pub product_id: String,
     pub name: String,
@@ -267,6 +297,8 @@ pub struct SaleLineRecord {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct PaymentRecord {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub foreign: Option<operations::ForeignCash>,
     pub method: PaymentMethod,
     pub amount_cents: i64,
     pub tendered_cents: i64,
@@ -305,6 +337,8 @@ pub struct SalesPage {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SaleRecord {
+    pub employee_id: Option<String>,
+    pub employee_name: Option<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub terminal: Option<crate::payments::State>,
     pub fiscal: Option<serde_json::Value>,
@@ -475,14 +509,16 @@ impl Store {
                 .iter()
                 .zip(&validated.payments)
                 .all(|(stored, current)| {
-                    stored.method == current.method
+                    stored.foreign == current.foreign
+                        && stored.method == current.method
                         && stored.amount_cents == current.amount_cents
                         && stored.tendered_cents == current.tendered_cents
                         && stored.tip_cents == current.tip_cents
                         && stored.confirmed == current.confirmed
                 });
 
-        if lines_match
+        if staff::sale_employee(conn, stored.id)?.0 == validated.employee_id
+            && lines_match
             && payments_match
             && verified.vat == validated.order.vat_breakdown
             && stored.note == validated.order.note
@@ -506,6 +542,7 @@ impl Store {
     /// ursprünglichen Konditionen. Bereits gebuchte Verkäufe werden vorher
     /// über [`Store::lookup`] unabhängig vom Katalog erkannt.
     fn check_catalog(conn: &Connection, validated: &ValidatedSale) -> Result<(), String> {
+        operations::check_currency_settings(conn, &validated.payments)?;
         let snapshot = match &validated.parked_order_id {
             Some(id) => load_parked_lines(conn, id)?,
             None => Vec::new(),
@@ -546,22 +583,77 @@ impl Store {
 
     /// Speichert den vollständigen Katalog atomar mit Revisionsprüfung.
     /// Verkäufe, Zahlungen und Parkbestellungen bleiben unverändert.
+    #[cfg(test)]
     pub fn save_catalog(&self, catalog: catalog::Catalog) -> Result<catalog::Catalog, String> {
-        let mut conn = self
-            .conn
-            .lock()
-            .map_err(|_| "Datenbanksperre ist beschädigt".to_string())?;
-        let tx = conn
-            .transaction_with_behavior(TransactionBehavior::Immediate)
-            .map_err(|e| format!("Transaktion konnte nicht gestartet werden: {e}"))?;
-        // Eine inzwischen neuere Schemaversion darf nicht ersetzt werden.
-        if ensure_known_schema(&tx)? != SCHEMA_VERSION {
-            return Err(NEWER_SCHEMA.into());
+        self.save_catalog_once(&uuid::Uuid::new_v4().to_string(), catalog)
+    }
+
+    fn catalog_replay(
+        db: &Connection,
+        id: &str,
+        payload: &str,
+    ) -> Result<Option<catalog::Catalog>, String> {
+        validate_request_id(id)?;
+        let stored: Option<(String, String)> = db
+            .query_row(
+                "SELECT payload,result FROM catalog_requests WHERE request_id=?",
+                [id],
+                |r| Ok((r.get(0)?, r.get(1)?)),
+            )
+            .optional()
+            .map_err(|e| format!("Sortimentsanfrage konnte nicht geprüft werden: {e}"))?;
+        match stored {
+            None => Ok(None),
+            Some((original, result)) if original == payload => serde_json::from_str(&result)
+                .map(Some)
+                .map_err(|_| "Gespeicherte Sortimentsbestätigung ist ungültig.".into()),
+            Some(_) => Err("Buchungs-ID bereits vergeben.".into()),
         }
+    }
+
+    pub fn replayed_catalog(
+        &self,
+        id: &str,
+        catalog: &catalog::Catalog,
+    ) -> Result<Option<catalog::Catalog>, String> {
+        let db = self.lock()?;
+        Self::catalog_replay(
+            &db,
+            id,
+            &serde_json::to_string(catalog).map_err(|e| e.to_string())?,
+        )
+    }
+
+    pub fn save_catalog_once(
+        &self,
+        id: &str,
+        catalog: catalog::Catalog,
+    ) -> Result<catalog::Catalog, String> {
+        let payload = serde_json::to_string(&catalog).map_err(|e| e.to_string())?;
+        self.write_once(
+            |tx| Self::catalog_replay(tx, id, &payload),
+            |tx| {
+                operations::ensure_request_unused(tx, id)?;
+                Self::check_catalog_columns(tx)?;
+                let saved = catalog::replace(tx, catalog)?;
+                let result = serde_json::to_string(&saved).map_err(|e| e.to_string())?;
+                tx.execute(
+                    "INSERT INTO catalog_requests(request_id,payload,result) VALUES (?,?,?)",
+                    params![id, payload, result],
+                )
+                .map_err(|e| format!("Sortiment konnte nicht bestätigt werden: {e}"))?;
+                Ok(saved)
+            },
+        )
+    }
+
+    fn check_catalog_columns(tx: &Connection) -> Result<(), String> {
         // Der Katalog wird komplett ersetzt. Auch bei einer gleich nummerierten
         // Schema-Erweiterung dürfen keine unbekannten Spalten verloren gehen.
         for (table, count) in [
-            ("catalog_products", 12),
+            ("catalog_products", 13),
+            ("catalog_bundles", 10),
+            ("catalog_bundle_items", 6),
             ("catalog_categories", 3),
             ("catalog_extras", 5),
         ] {
@@ -574,11 +666,7 @@ impl Store {
                 return Err(NEWER_SCHEMA.into());
             }
         }
-        let saved = catalog::replace(&tx, catalog)?;
-        bump_generation(&tx)?;
-        tx.commit()
-            .map_err(|e| format!("Transaktion konnte nicht abgeschlossen werden: {e}"))?;
-        Ok(saved)
+        Ok(())
     }
 
     fn check_parked_available(conn: &Connection, validated: &ValidatedSale) -> Result<(), String> {
@@ -642,8 +730,8 @@ impl Store {
         tx.execute(
             "INSERT INTO sales \
              (request_id, created_at, is_demo_bar_sale, total_cents, note, discount_cents, \
-              change_cents, parked_order_id, is_reversal, reversal_of_sale_id, reversal_reason) \
-             VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?7, ?2, ?3, ?4, ?5, ?6, 0, NULL, NULL)",
+              change_cents, parked_order_id, is_reversal, reversal_of_sale_id, reversal_reason,employee_id,employee_name) \
+             VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), ?7, ?2, ?3, ?4, ?5, ?6, 0, NULL, NULL,?8,?9)",
             params![
                 validated.request_id,
                 validated.order.total_cents,
@@ -652,7 +740,7 @@ impl Store {
                 validated.change_cents,
                 validated.parked_order_id.as_deref(),
                 // Steuerlicher Barumsatz (§ 131b BAO): Bar, Karte und Split.
-                true,
+                true,validated.employee_id,staff::snapshot(&tx,validated.employee_id.as_deref())?,
             ],
         )
         .map_err(|e| format!("Bestellung konnte nicht gespeichert werden: {e}"))?;
@@ -664,8 +752,9 @@ impl Store {
                 .prepare(
                     "INSERT INTO sale_lines \
                      (sale_id, line_index, line_id, product_id, name, unit_price_cents, quantity, \
-                      extras_json, note, vat_permille, line_total_cents, discount_cents, discounted_gross_cents) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                      extras_json, note, vat_permille, line_total_cents, discount_cents, discounted_gross_cents,category_id,category_label,bundle_id,bundle_instance,bundle_name,open_price) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, (SELECT category_id FROM catalog_products WHERE product_id=?4),
+                          COALESCE((SELECT c.label FROM catalog_products p JOIN catalog_categories c ON p.category_id=c.id WHERE p.product_id=?4),'Ohne Warengruppe'),?14,?15,?16,COALESCE((SELECT open_price FROM catalog_products WHERE product_id=?4),0))",
                 )
                 .map_err(|e| format!("Positionen konnten nicht vorbereitet werden: {e}"))?;
 
@@ -686,6 +775,9 @@ impl Store {
                     line.gross_cents,
                     line.discount_cents,
                     line.discounted_gross_cents,
+                    line.line.bundle_id,
+                    line.line.bundle_instance,
+                    line.line.bundle_name,
                 ])
                 .map_err(|e| format!("Position konnte nicht gespeichert werden: {e}"))?;
             }
@@ -695,8 +787,8 @@ impl Store {
             let mut stmt = tx
                 .prepare(
                     "INSERT INTO payments \
-                     (sale_id, payment_index, method, amount_cents, tendered_cents, confirmed, change_cents, tip_cents) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+                     (sale_id, payment_index, method, amount_cents, tendered_cents, confirmed, change_cents, tip_cents,currency,foreign_units,rate_10000) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8,?9,?10,?11)",
                 )
                 .map_err(|e| format!("Zahlungen konnten nicht vorbereitet werden: {e}"))?;
 
@@ -716,6 +808,9 @@ impl Store {
                     if payment.confirmed { 1 } else { 0 },
                     change_cents,
                     payment.tip_cents,
+                    payment.foreign.as_ref().map(|f| &f.currency),
+                    payment.foreign.as_ref().map(|f| f.units),
+                    payment.foreign.as_ref().map(|f| f.rate),
                 ])
                 .map_err(|e| format!("Zahlung konnte nicht gespeichert werden: {e}"))?;
             }
@@ -834,8 +929,8 @@ impl Store {
                 .prepare(
                     "INSERT INTO parked_order_lines \
                      (parked_id, line_index, line_id, product_id, name, unit_price_cents, quantity, \
-                      extras_json, note, vat_permille) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10)",
+                      extras_json, note, vat_permille,bundle_id,bundle_instance,bundle_name) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,?11,?12,?13)",
                 )
                 .map_err(|e| format!("Parkpositionen konnten nicht vorbereitet werden: {e}"))?;
             for (index, line) in order.lines.iter().enumerate() {
@@ -852,6 +947,9 @@ impl Store {
                     extras_json,
                     line.note,
                     line.vat_rate,
+                    line.bundle_id,
+                    line.bundle_instance,
+                    line.bundle_name,
                 ])
                 .map_err(|e| format!("Parkposition konnte nicht gespeichert werden: {e}"))?;
             }
@@ -977,6 +1075,7 @@ impl Store {
         if let Some(existing) = load_sale_header_by_request(&tx, &request.request_id)? {
             if existing.is_reversal
                 && existing.reversal_of_sale_id == Some(request.sale_id)
+                && staff::sale_employee(&tx, existing.id)?.0 == request.employee_id
                 && existing.reversal_reason.as_deref() == Some(reason)
             {
                 let verified = verify_reversal_sale(&tx, &existing)?;
@@ -1026,15 +1125,15 @@ impl Store {
         tx.execute(
             "INSERT INTO sales \
              (request_id, created_at, is_demo_bar_sale, total_cents, note, discount_cents, \
-              change_cents, parked_order_id, is_reversal, reversal_of_sale_id, reversal_reason) \
-             VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 1, ?2, '', ?3, ?4, NULL, 1, ?5, ?6)",
+              change_cents, parked_order_id, is_reversal, reversal_of_sale_id, reversal_reason,employee_id,employee_name) \
+             VALUES (?1, strftime('%Y-%m-%dT%H:%M:%fZ', 'now'), 1, ?2, '', ?3, ?4, NULL, 1, ?5, ?6,?7,?8)",
             params![
                 request.request_id,
                 neg_total,
                 neg_discount,
                 neg_change,
                 request.sale_id,
-                reason
+                reason,request.employee_id,staff::snapshot(&tx,request.employee_id.as_deref())?
             ],
         )
         .map_err(|e| format!("Storno konnte nicht gespeichert werden: {e}"))?;
@@ -1045,8 +1144,9 @@ impl Store {
                 .prepare(
                     "INSERT INTO sale_lines \
                      (sale_id, line_index, line_id, product_id, name, unit_price_cents, quantity, \
-                      extras_json, note, vat_permille, line_total_cents, discount_cents, discounted_gross_cents) \
-                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)",
+                      extras_json, note, vat_permille, line_total_cents, discount_cents, discounted_gross_cents,category_id,category_label,bundle_id,bundle_instance,bundle_name,open_price) \
+                     VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, (SELECT category_id FROM sale_lines WHERE sale_id=?14 AND line_index=?2),
+                          (SELECT category_label FROM sale_lines WHERE sale_id=?14 AND line_index=?2),?15,?16,?17,(SELECT open_price FROM sale_lines WHERE sale_id=?14 AND line_index=?2))",
                 )
                 .map_err(|e| format!("Stornopositionen konnten nicht vorbereitet werden: {e}"))?;
             for (index, stored) in original.lines.iter().enumerate() {
@@ -1066,6 +1166,10 @@ impl Store {
                     neg(stored.gross_cents)?,
                     neg(stored.discount_cents)?,
                     neg(stored.discounted_gross_cents)?,
+                    request.sale_id,
+                    stored.line.bundle_id,
+                    stored.line.bundle_instance,
+                    stored.line.bundle_name,
                 ])
                 .map_err(|e| format!("Stornoposition konnte nicht gespeichert werden: {e}"))?;
             }
@@ -1323,6 +1427,7 @@ struct StoredSaleLine {
 }
 
 struct StoredPayment {
+    foreign: Option<operations::ForeignCash>,
     method: PaymentMethod,
     amount_cents: i64,
     tendered_cents: i64,
@@ -1337,7 +1442,7 @@ fn load_sale_lines(conn: &Connection, sale_id: i64) -> Result<Vec<StoredSaleLine
     let mut stmt = conn
         .prepare(
             "SELECT line_id, product_id, name, unit_price_cents, quantity, extras_json, note, \
-             vat_permille, line_total_cents, discount_cents, discounted_gross_cents \
+             vat_permille, line_total_cents, discount_cents, discounted_gross_cents,bundle_id,bundle_instance,bundle_name \
              FROM sale_lines WHERE sale_id = ?1 ORDER BY line_index ASC",
         )
         .map_err(|e| format!("Positionen konnten nicht gelesen werden: {e}"))?;
@@ -1355,6 +1460,9 @@ fn load_sale_lines(conn: &Connection, sale_id: i64) -> Result<Vec<StoredSaleLine
                 row.get::<_, i64>(8)?,
                 row.get::<_, i64>(9)?,
                 row.get::<_, i64>(10)?,
+                row.get::<_, Option<String>>(11)?,
+                row.get::<_, Option<String>>(12)?,
+                row.get::<_, Option<String>>(13)?,
             ))
         })
         .map_err(|e| format!("Positionen konnten nicht gelesen werden: {e}"))?
@@ -1373,12 +1481,18 @@ fn load_sale_lines(conn: &Connection, sale_id: i64) -> Result<Vec<StoredSaleLine
         gross_cents,
         discount_cents,
         discounted_gross_cents,
+        bundle_id,
+        bundle_instance,
+        bundle_name,
     ) in rows
     {
         let extras: Vec<LineExtra> = serde_json::from_str(&extras_json)
             .map_err(|_| "Gespeicherte Extras sind ungültig.".to_string())?;
         lines.push(StoredSaleLine {
             line: SaleLine {
+                bundle_id,
+                bundle_instance,
+                bundle_name,
                 product_id,
                 name,
                 unit_price_cents,
@@ -1400,7 +1514,7 @@ fn load_sale_payments(conn: &Connection, sale_id: i64) -> Result<Vec<StoredPayme
     let mut stmt = conn
         .prepare(
             "SELECT method, amount_cents, tendered_cents, confirmed, change_cents, \
-             refund_status, refund_confirmed_at, tip_cents \
+             refund_status, refund_confirmed_at, tip_cents,currency,foreign_units,rate_10000 \
              FROM payments WHERE sale_id = ?1 ORDER BY payment_index ASC",
         )
         .map_err(|e| format!("Zahlungen konnten nicht gelesen werden: {e}"))?;
@@ -1415,6 +1529,9 @@ fn load_sale_payments(conn: &Connection, sale_id: i64) -> Result<Vec<StoredPayme
                 row.get::<_, String>(5)?,
                 row.get::<_, Option<String>>(6)?,
                 row.get::<_, i64>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<i64>>(9)?,
+                row.get::<_, Option<i64>>(10)?,
             ))
         })
         .map_err(|e| format!("Zahlungen konnten nicht gelesen werden: {e}"))?
@@ -1430,9 +1547,22 @@ fn load_sale_payments(conn: &Connection, sale_id: i64) -> Result<Vec<StoredPayme
         refund_status,
         refund_confirmed_at,
         tip_cents,
+        currency,
+        units,
+        rate,
     ) in rows
     {
+        let foreign = match (currency, units, rate) {
+            (None, None, None) => None,
+            (Some(currency), Some(units), Some(rate)) => Some(operations::ForeignCash {
+                currency,
+                units,
+                rate,
+            }),
+            _ => return Err("Unvollständige Fremdwährungsdaten.".into()),
+        };
         payments.push(StoredPayment {
+            foreign,
             method: PaymentMethod::from_db(&method)?,
             amount_cents,
             tendered_cents,
@@ -1554,6 +1684,11 @@ fn verify_original_sale(conn: &Connection, header: &SaleHeader) -> Result<Verifi
     let mut sum: i64 = 0;
     let mut change_sum: i64 = 0;
     for payment in &payments {
+        operations::check_foreign(
+            payment.foreign.as_ref(),
+            payment.method,
+            payment.tendered_cents,
+        )?;
         if payment.amount_cents <= 0
             || payment.amount_cents > MAX_TOTAL_CENTS
             || !payment.confirmed
@@ -1715,7 +1850,8 @@ fn verify_reversal_sale(conn: &Connection, header: &SaleHeader) -> Result<Verifi
         );
     }
     for (reversal, source) in payments.iter().zip(&original.payments) {
-        if reversal.method != source.method
+        if reversal.foreign.is_some()
+            || reversal.method != source.method
             || reversal.amount_cents != neg(source.amount_cents)?
             || reversal.tendered_cents != neg(source.tendered_cents)?
             || reversal.tip_cents != neg(source.tip_cents)?
@@ -1788,6 +1924,9 @@ fn build_sale_record(
         .lines
         .into_iter()
         .map(|stored| SaleLineRecord {
+            bundle_id: stored.line.bundle_id,
+            bundle_instance: stored.line.bundle_instance,
+            bundle_name: stored.line.bundle_name,
             line_id: stored.line.line_id,
             product_id: stored.line.product_id,
             name: stored.line.name,
@@ -1805,6 +1944,7 @@ fn build_sale_record(
         .payments
         .into_iter()
         .map(|payment| PaymentRecord {
+            foreign: payment.foreign,
             method: payment.method,
             amount_cents: payment.amount_cents,
             tendered_cents: payment.tendered_cents,
@@ -1819,7 +1959,10 @@ fn build_sale_record(
         None => None,
     };
     let reversed_by_sale_id = reversal_header.as_ref().map(|reversal| reversal.id);
+    let (employee_id, employee_name) = staff::sale_employee(conn, header.id)?;
     Ok(SaleRecord {
+        employee_id,
+        employee_name,
         terminal: None,
         fiscal: fiscal::sale_receipt(conn, header.id)?,
         business: operations::receipt_business(conn, header.id)?,
@@ -1888,7 +2031,7 @@ fn reversal_info(conn: &Connection, reversal: &SaleHeader) -> Result<ReversalInf
 fn load_parked_lines(conn: &Connection, parked_id: &str) -> Result<Vec<SaleLine>, String> {
     let mut stmt = conn
         .prepare(
-            "SELECT line_id, product_id, name, unit_price_cents, quantity, extras_json, note, vat_permille \
+            "SELECT line_id, product_id, name, unit_price_cents, quantity, extras_json, note, vat_permille,bundle_id,bundle_instance,bundle_name \
              FROM parked_order_lines WHERE parked_id = ?1 ORDER BY line_index ASC",
         )
         .map_err(|e| format!("Parkpositionen konnten nicht gelesen werden: {e}"))?;
@@ -1903,17 +2046,35 @@ fn load_parked_lines(conn: &Connection, parked_id: &str) -> Result<Vec<SaleLine>
                 row.get::<_, String>(5)?,
                 row.get::<_, String>(6)?,
                 row.get::<_, i64>(7)?,
+                row.get::<_, Option<String>>(8)?,
+                row.get::<_, Option<String>>(9)?,
+                row.get::<_, Option<String>>(10)?,
             ))
         })
         .map_err(|e| format!("Parkpositionen konnten nicht gelesen werden: {e}"))?
         .collect::<Result<Vec<_>, _>>()
         .map_err(|e| format!("Parkpositionen konnten nicht gelesen werden: {e}"))?;
     let mut lines = Vec::with_capacity(rows.len());
-    for (line_id, product_id, name, unit_price_cents, quantity, extras_json, note, vat_rate) in rows
+    for (
+        line_id,
+        product_id,
+        name,
+        unit_price_cents,
+        quantity,
+        extras_json,
+        note,
+        vat_rate,
+        bundle_id,
+        bundle_instance,
+        bundle_name,
+    ) in rows
     {
         let extras: Vec<LineExtra> = serde_json::from_str(&extras_json)
             .map_err(|_| "Gespeicherte Extras sind ungültig.".to_string())?;
         lines.push(SaleLine {
+            bundle_id,
+            bundle_instance,
+            bundle_name,
             product_id,
             name,
             unit_price_cents,
@@ -2087,6 +2248,7 @@ fn parse_stored_request(
     request.discount_cents = 0;
     request.parked_order_id = None;
     request.payments = vec![Payment {
+        foreign: None,
         method: PaymentMethod::Cash,
         amount_cents: total_cents,
         tendered_cents: total_cents,
@@ -2117,7 +2279,7 @@ fn table_has_column(conn: &Connection, table: &str, column: &str) -> Result<bool
     Ok(false)
 }
 
-fn migrate_database(conn: &mut Connection) -> Result<(), String> {
+pub(crate) fn migrate_database(conn: &mut Connection) -> Result<(), String> {
     let version: i64 = conn
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|e| format!("Schemaversion konnte nicht gelesen werden: {e}"))?;
@@ -2143,8 +2305,54 @@ fn migrate_database(conn: &mut Connection) -> Result<(), String> {
         }
         #[cfg(test)]
         tests::migration_step("symbolspalte-angelegt", &tx)?;
+
+        if version < 11 {
+            tx.execute_batch(include_str!("../migrations/0011_settings.sql"))
+                .map_err(|e| format!("Einstellungen konnten nicht angelegt werden: {e}"))?;
+        }
+        if version < 12 && !table_has_column(&tx, "sales", "employee_id")? {
+            tx.execute_batch(include_str!("../migrations/0012_employees.sql"))
+                .map_err(|e| format!("Mitarbeiter konnten nicht angelegt werden: {e}"))?;
+        }
+        if version < 13 {
+            tx.execute_batch(include_str!("../migrations/0013_time.sql"))
+                .map_err(|e| format!("Zeitbuchungen konnten nicht angelegt werden: {e}"))?;
+        }
+        if version < 14 {
+            tx.execute_batch(include_str!("../migrations/0014_drawer.sql"))
+                .map_err(|e| format!("Ladenöffnungen konnten nicht angelegt werden: {e}"))?;
+        }
+        let add_categories =
+            version < 15 && !table_has_column(&tx, "sale_lines", "category_label")?;
+        if add_categories {
+            tx.execute_batch(include_str!("../migrations/0015_categories.sql"))
+                .map_err(|e| format!("Warengruppen konnten nicht ergänzt werden: {e}"))?;
+        }
+        if version < 16 {
+            tx.execute_batch(include_str!("../migrations/0016_counts.sql"))
+                .map_err(|e| format!("Münzlisten konnten nicht angelegt werden: {e}"))?;
+        }
+        if version < 17 && !table_has_column(&tx, "catalog_products", "open_price")? {
+            tx.execute_batch(include_str!("../migrations/0017_offers.sql"))
+                .map_err(|e| format!("Aktionen konnten nicht angelegt werden: {e}"))?;
+        }
+        if version < 18 && !table_has_column(&tx, "payments", "currency")? {
+            tx.execute_batch(include_str!("../migrations/0018_currency.sql"))
+                .map_err(|e| format!("Fremdwährungen konnten nicht angelegt werden: {e}"))?;
+        }
         if version < 9 {
             catalog::seed_once(&tx)?;
+        }
+        // Für alte Bestände erst nach der einmaligen Katalogbefüllung zuordnen.
+        if add_categories {
+            tx.execute_batch(
+                "UPDATE sale_lines SET category_id = (
+                    SELECT category_id FROM catalog_products WHERE product_id=sale_lines.product_id
+                 );
+                 UPDATE sale_lines SET category_label = COALESCE(
+                    (SELECT label FROM catalog_categories WHERE id=sale_lines.category_id), 'Ohne Warengruppe'
+                 );",
+            ).map_err(|e|format!("Warengruppen konnten nicht zugeordnet werden: {e}"))?;
         }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
             .map_err(|e| format!("Schemaversion konnte nicht gespeichert werden: {e}"))?;
@@ -2282,6 +2490,7 @@ struct ValidatedOrder {
 }
 
 struct ValidatedSale {
+    employee_id: Option<String>,
     request_id: String,
     order: ValidatedOrder,
     payments: Vec<Payment>,
@@ -2624,6 +2833,7 @@ fn validate_sale(request: &SaleRequest) -> Result<ValidatedSale, String> {
     };
     let (payments, change_cents) = validate_payments(&request.payments, order.total_cents)?;
     Ok(ValidatedSale {
+        employee_id: request.employee_id.clone(),
         request_id: request.request_id.clone(),
         order,
         payments,
@@ -2648,6 +2858,11 @@ fn validate_payments(
     let mut change: i64 = 0;
     let mut normalized = Vec::with_capacity(payments.len());
     for payment in payments {
+        operations::check_foreign(
+            payment.foreign.as_ref(),
+            payment.method,
+            payment.tendered_cents,
+        )?;
         if payment.amount_cents <= 0 || payment.amount_cents > MAX_TOTAL_CENTS {
             return Err("Zahlungsanteil muss ein positiver Cent-Betrag sein.".into());
         }

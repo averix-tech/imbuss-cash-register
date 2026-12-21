@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { foreignText } from '../../domain/currency'
 import { ChefHat, Printer, ReceiptText, TriangleAlert, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, onUnmounted, ref } from 'vue'
 import { formatEuro } from '../../domain/register'
@@ -193,6 +194,7 @@ onUnmounted(() => {
               </header>
               <ul class="receipt-lines receipt-kitchen-lines" aria-label="Küchenpositionen">
                 <li v-for="line in receipt.lines" :key="line.lineId" class="receipt-line">
+                  <strong v-if="line.bundleName">{{ line.bundleName }}</strong>
                   <p class="receipt-kitchen-item">
                     <strong class="receipt-qty">{{ line.quantity }}×</strong>
                     <bdi>{{ line.name }}</bdi>
@@ -224,6 +226,7 @@ onUnmounted(() => {
 
               <FiscalBlock v-if="fiscal && qrMatrix" :fiscal="fiscal" :matrix="qrMatrix" part="meta" />
 
+              <p v-if="sale.employeeName" class="receipt-small" style="overflow-wrap: anywhere">Bediener: {{ sale.employeeName }}</p>
               <dl class="receipt-block receipt-meta">
                 <div>
                   <dt>{{ fiscal ? 'Vorgang Nr.' : receipt.isReversal ? 'Stornobeleg Nr.' : 'Beleg Nr.' }}</dt>
@@ -249,6 +252,7 @@ onUnmounted(() => {
 
               <ul class="receipt-lines" aria-label="Belegpositionen">
                 <li v-for="line in receipt.lines" :key="line.lineId" class="receipt-line">
+                  <strong v-if="line.bundleName">{{ line.bundleName }}</strong>
                   <div class="receipt-row">
                     <span><bdi>{{ line.name }}</bdi></span>
                     <strong class="receipt-amount">{{ formatEuro(line.amountCents) }}</strong>
@@ -307,6 +311,9 @@ onUnmounted(() => {
                 </template>
               </dl>
 
+              <template v-for="payment in sale.payments" :key="payment.method">
+                <p v-if="payment.foreign" class="receipt-small">{{ foreignText(payment.foreign) }}</p>
+              </template>
               <p v-if="sale.terminal && receipt.cardCents" class="receipt-small receipt-block">
                 {{ providerLabels[sale.terminal.provider] }}
                 <span v-if="sale.terminal.reference"> · Ref. {{ receiptText(sale.terminal.reference) }}</span>

@@ -583,3 +583,48 @@ it('macht den Dialog während der Sonderbelegvorschau inert, hält den Fokus dar
   expect(document.activeElement).toBe(opener.element)
   dialog.unmount()
 })
+
+it('zeigt den Anfangsbestand ohne zusätzliche Einlage in beiden Bewegungslisten', async () => {
+  const { storage } = createMemoryStorage()
+  const shift = await storage.openShift('seed', 12345)
+  const movement = await mountDialog(storage, 'movement')
+  expect(normalize(movement.get('.movement-list li').text())).toContain('Anfangsbestand€ 123,45')
+  const report = emptyReport()
+  report.shifts = [shift]
+  report.journal.push({
+    entryId: 1, kind: 'shift_open', shiftId: shift.shiftId, createdAt: shift.openedAt,
+    saleId: null, movementId: null, amountCents: 12345, cashCents: 0, tipCents: 0,
+  })
+  storage.dailyReport.mockResolvedValue(report)
+  const dialog = await mountDialog(storage, 'report')
+  expect(normalize(dialog.get('.movements-table tbody').text())).toContain('Anfangsbestand€ 123,45')
+})
+
+it('speichert den Tastaturmodus über den optionalen Einstellungsadapter', async () => {
+  const { storage } = createMemoryStorage()
+  const settings = { get: vi.fn(), save: vi.fn() }
+  const dialog = await mountDialog({ ...storage, ...{ settings } })
+  await dialog.get('.ops-tab--settings').trigger('click')
+  await dialog.findAll('.keyboard-modes button')[1]!.trigger('click')
+  await flushPromises()
+  expect(settings.save).toHaveBeenCalledWith(expect.any(String), { keyboard: 'always' })
+  expect(dialog.emitted('settings')).toEqual([[{ keyboard: 'always' }]])
+})
+
+it('übernimmt die optionale Münzliste und verwirft sie bei manueller Betragsänderung', async () => {
+  const { storage } = createMemoryStorage()
+  const wrapper = await mountDialog(storage)
+  const dialog = wrapper.get<HTMLDialogElement>('dialog')
+  dialog.element.showModal = vi.fn()
+  dialog.element.close = vi.fn()
+  await wrapper.get('.count-open').trigger('click')
+  await dialog.findAll('.counts input')[2]!.setValue('2')
+  await dialog.findAll('.counts input').at(-1)!.setValue('3')
+  expect(normalize(dialog.text())).toContain('200,03')
+  await dialog.get('.count-footer button:last-child').trigger('click')
+  expect(wrapper.get<HTMLInputElement>('.opening-input').element.value).toBe('200,03')
+  await wrapper.get('.opening-input').setValue('200')
+  await wrapper.get('form').trigger('submit')
+  await flushPromises()
+  expect(storage.openShift).toHaveBeenCalledWith(expect.any(String), 20000)
+})

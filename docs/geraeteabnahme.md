@@ -17,14 +17,17 @@ Hardwareprotokoll vor dem Live-Betrieb. Installation der Kasse:
 
 | Vorgang | Weg | Inhalt |
 | --- | --- | --- |
-| Kundenbeleg, Küchenbon, Kopie | Druckdialog der WebView über den Windows-Druckertreiber | Belegansicht der Kasse. Unverändert, öffnet nie die Lade |
+| Kundenbeleg, Küchenbon, Kopie | Druckdialog oder direkter ESC/POS-Auftrag unter Windows | Belegansicht der Kasse. Unverändert, öffnet nie die Lade |
 | Testbon (Geräte → Testbon drucken) | RAW-Auftrag in die Windows-Druckwarteschlange | Fester ESC/POS-Testbon „GERÄTETEST – KEIN BELEG – UNVERKÄUFLICH“ |
-| Kassenlade (Gerätetest oder nach Barbuchung → Lade öffnen) | RAW-Auftrag in die Windows-Druckwarteschlange | Nur der Impuls `ESC p 0 25 250` (Bytes `1B 70 00 19 FA`): Pin 2, 50 ms an, 500 ms Pause |
+| Kassenlade (Gerätetest, direkt oder nach Barbuchung → Lade öffnen) | RAW-Auftrag in die Windows-Druckwarteschlange | Nur der Impuls `ESC p 0 25 250` (Bytes `1B 70 00 19 FA`): Pin 2, 50 ms an, 500 ms Pause |
 
 Grundsätze:
 
-- Testbon und Ladenöffnung buchen nichts. Sie lesen und ändern keine
-  Verkaufsdaten, Belegnummern oder Zähler.
+- Testbon und Ladenöffnung verändern weder Umsatz noch Kassenstand.
+  Außerhalb des Gerätetests erfasst die Kasse vor dem Impuls einen Versuch
+  mit oder ohne Barbeleg. Die Rückmeldung ergänzt nur das Ergebnis.
+  Auch Fehler und unterbrochene Versuche zählen. Einen manuellen Versuch
+  ohne Verkauf prüfen und die Anzahl in Schicht und Bericht vergleichen.
 - Die Lade öffnet nur auf ausdrücklichen Befehl und nur, wenn sie unter
   **Geräte** aktiviert ist. Standard ist **aus**. Der Testbon enthält keinen
   Ladenimpuls. Ein Nachdruck oder eine Kopie öffnet die Lade nie.
@@ -48,7 +51,7 @@ Grundsätze:
   Gerätebestätigung auf und sperrt den Testbon. Nach dem Wiederanschluss und
   „Liste aktualisieren“ sind Testbon und ggf. Ladentest erneut durchzuführen.
 - Jeder neue Testbon hebt die Bestätigung von Testbon **und** Lade auf. Erst
-  wenn beides wieder bestätigt ist, bietet die Kasse nach Barverkäufen
+  wenn beides wieder bestätigt ist, bietet die Kasse direkt und nach Barverkäufen
   „Lade öffnen“ an. Bis dahin meldet die Geräteansicht „Gerätetest nicht
   abgeschlossen“.
 - Vor dem Senden prüft die Kasse den Drucker. Ist er offline, ohne Papier,
@@ -69,7 +72,7 @@ möglicherweise gar nicht. Ein bereits übergebener Auftrag liegt dann im
 Druckerspeicher und kann nach dem Einlegen von Papier noch erscheinen.
 Genau das prüft das Protokoll in Schritt 7 und 9.
 
-Kundenbelege laufen über den Druckdialog. Dort vor **jedem** Druck prüfen,
+Im Dialogmodus vor **jedem** Druck prüfen,
 dass der Bondrucker gewählt ist. Die Auswahl kann sich etwa nach einem
 Windows-Update oder einem neuen Standarddrucker ändern.
 
@@ -150,7 +153,7 @@ Ladentest durchführen.
 
 - Die Kasse erkennt nicht, ob Papier tatsächlich bedruckt oder die Lade
   geöffnet wurde. Das bestätigt das Personal.
-- Kundenbelege laufen über den Druckdialog. Dessen Fehlerbehandlung,
+- Die nächsten Prüfschritte verwenden die Einstellung **Druckdialog**. Fehlerbehandlung,
   Nachdruck als Kopie und die Sperre gegen doppelte Buchung liegen in der
   Belegansicht. Dieses Protokoll prüft sie mit (Schritte 8, 10 und 13).
 - Pin 5, Impulslängen anderer Laden, serielle, Bluetooth- und
@@ -225,3 +228,84 @@ Betrieb nehmen.
 Unterschrift Prüfer/in: ____________________  Datum: ____________
 
 Ausgefülltes Protokoll zusammen mit der Kassendokumentation aufbewahren.
+
+### Anzeige am Kassenterminal
+
+Bei 940 × 640 und 1024 × 768 Datum und Uhrzeit mit der Wiener Ortszeit
+vergleichen. Extras öffnen, 100 € und 200 € antippen und die Rückgeldanzeige
+prüfen. Im Verlauf nach Betrag und Uhrzeit suchen. Anfangsbestand mit
+Schichtbeginn in beiden Bewegungslisten vergleichen.
+
+### Bildschirmtastatur am Stand
+
+Bei beiden Auflösungen mit Finger und Stift Notiz, Rabatt, Artikelpreis,
+Parkname, Schicht, Einlage, Suche und geteilte Zahlung ohne externe Tastatur
+eingeben. Das aktive Feld muss sichtbar bleiben. Umlaute, Komma, Korrektur,
+Fokuswechsel und **Fertig** prüfen. Passwort und PIN nur mit Testdaten ohne
+Bestätigung erproben. Automatisch, Immer und Aus testen. Nach dem Neustart
+Auswahl und unveränderten Gerätetest kontrollieren. Modell, Auflösung,
+Eingabeart, Ergebnis und Abweichungen protokollieren.
+
+### Bedienerwechsel
+
+Mit Testpersonal die Anmeldung mit und ohne PIN, die Sperre nach fünf
+Fehlversuchen und eine Übergabe prüfen. Eine reservierte Zahlung nach
+Neustart fortsetzen. Ursprünglichen Namen im Verlauf und auf 72 mm
+Druckbreite prüfen. Beide Namen im Schichtverlauf vergleichen.
+
+### Arbeitszeit
+
+Am Touchscreen Anmeldung, Kommen, Pause, Pause Ende und Gehen mit Testpersonen
+prüfen. Nach Neustart Status, Zeitstempel und CSV vergleichen. Prüfen, dass
+die Leitung eine Uhrzeit nur mit Begründung korrigieren kann.
+
+### Kartenzahlungswege
+
+Je einen Gesamtbetrag und eine geteilte Zahlung mit angebundenem Leser
+und mit **Karte manuell** prüfen. Im manuellen Fall darf die Kasse keinen
+Terminalauftrag senden. Nach unterbrochener Reservierung und nach Storno
+Zahlungsweg und Ergebnis am Gerät abgleichen.
+
+## 7. Direktdruck unter Windows – Abnahme offen
+
+Die signierte Ausgabe beim vorgesehenen Abnahmetermin mit einem regulär
+ausgestellten Beleg prüfen. Keine fiktiven Umsätze im Echtbetrieb erzeugen.
+
+1. Treiber mit deaktivierter Lade prüfen, Gerätetest bestätigen und unter
+   **Schicht → Einstellungen** Direktdruck wählen. Den Papierlauf und
+   einen sauberen Schnitt mit der vorgesehenen 80-mm-Rolle prüfen.
+2. Einen signierten Beleg mit langem Namen und mehreren Steuersätzen
+   tatsächlich ausgeben. Der QR-Code muss einschließlich weißer Randzone
+   auf die 72 mm breite Druckfläche passen. Die Modulgröße ist auf vier
+   Druckpunkte eingestellt. Mit der BMF-Belegcheck-App scannen und Ergebnis,
+   Belegnummer, Modell, Treiber, Datum und prüfende Person dokumentieren.
+3. Je einen manuellen und automatischen Druck, die Betragsgrenze, beide
+   Zahlungsarten, Küchenbon und Kopie prüfen. Bei Papiermangel Auftrag
+   kontrollieren. Es darf keine automatische Wiederholung geben. Bei
+   unklarer Rückmeldung Warteschlange leeren und Gerät erneut testen.
+
+### Kassenberichte
+
+Tag und Woche am Stand vergleichen. Kassenbericht, Gruppenprüfung und
+Schichtabschluss einzeln ausgeben. Die Kopfzeile „KASSENBERICHT – KEIN
+BELEG“, lange Namen, Beträge und Papiertrennung prüfen. Ein Bericht
+darf keinen Ladenimpuls auslösen.
+
+### Münzliste
+
+Am Touchscreen Stückzahlen für 500 €, 5 € und 1 Cent eingeben. Anzeige,
+Übernahme, korrigierte Stückzahlen, CSV und gedruckten Schichtabschluss
+vergleichen. Auch den Abschluss mit direkt eingegebener Summe prüfen.
+
+### Aktionen und freie Artikel
+
+Eine Aktion mit zwei Steuersätzen, einen freien Artikel und einen Rabatt
+erfassen. Gruppierung auf Kundenbeleg und Küchenbon, Teilbeträge, Steuer
+und Gruppenprüfung vor und nach Storno vergleichen.
+
+### Fremdwährung
+
+In der Testschicht einen manuellen Kurs mit vier Nachkommastellen einstellen.
+Bar und geteilt kassieren. Betrag, Kurs, Abrundung und Euro-Rückgeld auf dem
+Beleg prüfen. Storno in Euro, getrennte Zählung und Übernahme nur des
+Eurobestands an der Kasse bestätigen.

@@ -128,7 +128,7 @@ def booked(home):
 
 def lines_visible(count):
     """Bestellbereich zeigt genau `count` Positionen (je Position ein Plusknopf)."""
-    return lambda rgb: 1400 * count < rgb[:1024 * 520 * 3].count(PLUS) <= 1400 * (count + 1) + 1400
+    return lambda rgb: 1400 * count < rgb[:1024 * 465 * 3].count(PLUS) <= 1400 * (count + 1) + 1400
 
 
 def rapid_order(proc, keys):
@@ -200,14 +200,14 @@ def print_receipt_with_retry(proc, home, output):
 
 def history_search(proc, number):
     h.tap(862, 32, ready=True)
-    h.hover_ready(proc, 548, 144)
+    h.hover_ready(proc, 190, 204)
     h.enter(proc, 208, 144, str(number))
-    h.tap(548, 144)
+    h.tap(190, 204)
     # Erst der blaue Text „Gefiltert · Beleg-Nr. …“ unter dem Suchfeld
     # bestätigt den Wechsel von der alten Liste zum Suchergebnis.
     def filtered(rgb):
         return sum(rgb[3*(1024*y+123):3*(1024*y+285)].count(bytes.fromhex("164eb2"))
-                   for y in range(182, 251)) > 80
+                   for y in range(230, 267)) > 80
     h.wait_screen(proc, filtered, "Belegfilter wurde nicht übernommen")
 
 
@@ -242,6 +242,7 @@ def storno_and_refund(proc, home):
     # Kartenabgleich: Erstattung am Terminal ausdrücklich bestätigen.
     h.wait_screen(proc, lambda rgb: rgb.count(SUCCESS) > 3000, "Stornohinweis fehlt")
     history_search(proc, REVERSED_SALE)
+    h.xdo("mousemove", 560, 418, "click", "--repeat", 8, 5)
     h.tap(742, 633, ready=True)
     h.tap(297, 403)
     h.tap(645, 481, ready=True)
@@ -290,7 +291,7 @@ def close_shift(proc, home, screenshot_dir):
 
 
 def daily_report(proc, home):
-    h.tap(440, 108, ready=True)
+    h.tap(350, 108, ready=True)
     h.wait_screen(proc, lambda rgb: h.region(rgb, 895, 201).count(ACTIVE) > 200, "Tagesbericht lädt nicht")
     h.tap(895, 201, ready=True)
     exports = home / APP_ID / "Exporte"
@@ -384,7 +385,7 @@ def create_backup_button(proc):
 
 
 def verified_backup(proc, target):
-    h.tap(865, 108, ready=True)
+    h.tap(670, 108, ready=True)
     h.enter(proc, 268, 498, str(target))
     # Passwortfelder lassen sich nicht über die Zwischenablage zurücklesen.
     # Erst nach der vollständigen Eingabe darf die Feldmeldung verschwinden.
@@ -425,7 +426,7 @@ def trading_day(screenshot_dir):
         rapid_order(proc, ["kaesekrainer", "pommes", "cola"])
         h.tap(137, 215, ready=True)  # Käsekrainer +1
         open_payment(proc)
-        h.tap(309, 442)  # 20 € gegeben
+        h.tap(265, 442)  # 20 € gegeben
         h.reserve(proc, home, "cash", SALES[0]["cash"])
         assert reserved_lines(home) == SALES[0]["lines"], reserved_lines(home)
         h.settle(proc)
@@ -451,7 +452,7 @@ def trading_day(screenshot_dir):
         timed("Bestellung 3: externe Karte")
         rapid_order(proc, ["duerum", "ayran"])
         open_payment(proc)
-        h.tap(326, 254)
+        h.tap(217, 249)
         h.reserve(proc, home, "card", SALES[1]["card"])
         h.confirm_card(proc, home, 435)
         h.settle(proc)
@@ -464,9 +465,9 @@ def trading_day(screenshot_dir):
         h.tap(622, h.button_y(proc, 622, 400, 520, RESUME), ready=True)
         h.wait_screen(proc, lines_visible(2), "Wiederaufgenommene Bestellung fehlt")
         open_payment(proc)
-        h.tap(484, 249)  # Bar + Karte
-        h.enter(proc, 320, 314, euro(SALES[2]["card"]))
-        h.tap(160, 497)  # Passend
+        h.tap(345, 249)  # Bar + Karte
+        h.enter(proc, 220, 281, euro(SALES[2]["card"]))
+        h.tap(85, 490)  # Passend
         h.reserve(proc, home, "card", SALES[2]["card"])
         assert reserved_lines(home) == SALES[2]["lines"], reserved_lines(home)
         h.confirm_card(proc, home, 376)
@@ -482,7 +483,7 @@ def trading_day(screenshot_dir):
         h.tap(333, 319, ready=True)  # versehentlichen Kornspitz entfernen
         h.wait_screen(proc, lines_visible(1), "Korrektur nicht sichtbar")
         open_payment(proc)
-        h.tap(160, 442)  # Passend
+        h.tap(85, 442)  # Passend
         h.reserve(proc, home, "cash", SALES[3]["cash"])
         assert reserved_lines(home) == SALES[3]["lines"], reserved_lines(home)
         h.settle(proc)
@@ -515,8 +516,83 @@ def trading_day(screenshot_dir):
             assert conn.execute("PRAGMA integrity_check").fetchone() == ("ok",)
             assert conn.execute("SELECT kind FROM journal_entries ORDER BY id").fetchall() == [
                 ("shift_open",), ("sale",), ("sale",), ("sale",), ("sale",), ("reversal",), ("card_refund",), ("shift_close",)]
+    staff_trading_day()
     timed("Ende")
     return pdf
+
+
+
+def staff_trading_day():
+    """Eigener Bestand mit simulierter Leserbestätigung, ohne Gerätezugriff."""
+    home = h.tmp / "personal"
+    home.mkdir()
+    target = home / APP_ID
+    cfg = h.tmp / "config" / APP_ID
+    cfg.mkdir(parents=True, exist_ok=True)
+    config = {"printer": "Testdrucker", "drawerEnabled": True}
+    (cfg / "geraete.json").write_text(json.dumps(config))
+    (cfg / "geraete-test.json").write_text(json.dumps({"testedConfig": config}))
+    subprocess.run(
+        ["cargo", "test", "--locked", "prepare_trading_day_fixture", "--", "--ignored"],
+        cwd=h.ROOT / "src-tauri", env=dict(os.environ, IMBUSS_TRADING_FIXTURE=str(target)), check=True,
+    )
+    assert (target / "checkout.sqlite3").is_file()
+    timed("Bestätigte Terminalzahlung nach Neustart")
+    with h.launch(home) as proc, closing(db(home)) as conn:
+        h.main_window(proc)
+        h.expect_rows(proc, conn, "SELECT employee_name,total_cents FROM sales", [("Berta", 490)])
+        timed("Bediener auswählen und Kassenlade ohne Beleg öffnen")
+        h.tap(92, 32, ready=True)
+        h.tap(399, 370)  # Anton
+        h.tap(758, 32, ready=True)
+        # Die Linux-App hat keinen Windows-Transport. Auch der Fehler zählt genau einmal.
+        h.expect_rows(proc, conn, "SELECT employee_name,reason,outcome FROM drawer_openings",
+                      [("Anton", "manual", "failed")])
+        timed("Manuelle Karte trotz angebundenem Leser")
+        h.tap(690, 160, ready=True)
+        h.tap(279, 619)  # Karte manuell oberhalb von Kassieren
+        h.confirm_card(proc, home, 435)
+        h.settle(proc)
+        expect_sales(proc, home, 2)
+        assert conn.execute("SELECT employee_name,total_cents FROM sales ORDER BY id").fetchall() == [
+            ("Berta", 490), ("Anton", 490)]
+        with closing(sqlite3.connect(f"file:{target}/checkout.sqlite3?mode=ro", uri=True)) as journal:
+            assert journal.execute("SELECT request_id,json_extract(attempt,'$.state.status') FROM terminal_attempt").fetchall() == [
+                ("reader", "succeeded")]
+            assert journal.execute("SELECT request_id FROM manual_card_choices").fetchall() == conn.execute(
+                "SELECT request_id FROM sales WHERE id=2").fetchall()
+        timed("Schichtübergabe mit Münzliste")
+        h.tap(420, 32, ready=True)
+        h.tap(754, 276, ready=True)
+        h.tap(914, 245)
+        h.tap(218, 370)  # 100-Euro-Schein
+        h.tap(735, 396)  # 1 Stück
+        h.tap(887, 557)
+        h.tap(561, 432)
+        h.tap(869, 508, ready=True)
+        h.expect_rows(proc, conn, "SELECT counted_cents,closed_by_name,difference_cents FROM shifts",
+                      [(10000, "Anton", 0)])
+        h.expect_rows(proc, conn, "SELECT denomination_cents,quantity FROM shift_cash_counts WHERE phase='close' AND quantity>0",
+                      [(10000, 1)])
+        h.tap(131, 348, ready=True)
+        h.tap(622, 371)  # Berta
+        h.tap(730, 496, ready=True)
+        h.expect_rows(proc, conn, "SELECT opened_by_name,opening_cents FROM shifts WHERE open_slot=1",
+                      [("Berta", 10000)])
+        timed("Wochenbericht mit Bedienern und Ladenversuch")
+        h.tap(350, 108, ready=True)
+        h.tap(116, 275, ready=True)
+        h.tap(895, 201, ready=True)
+        def weekly():
+            files = list((target / "Exporte").glob("kassenbericht-*.csv"))
+            return files and "Geprüfte Belege;2" in files[0].read_text(encoding="utf-8-sig")
+        h.wait_for(proc, weekly, "Wochenbericht fehlt")
+        content = next((target / "Exporte").glob("kassenbericht-*.csv")).read_text(encoding="utf-8-sig")
+        for expected in ["Bediener;2", "Anton;1;4,90", "Berta;1;4,90", "Umsatz;;9,80",
+                         "Kassenlade;Gesamt;1;Mit Beleg;0;Ohne Beleg;1", "Bosna;2;9,80",
+                         "Münzliste;SCH-1;Abschluss", "100,00;1;100,00"]:
+            assert expected in content, expected
+        print("Zusatzlauf bestanden: zwei Kartenwege, Bedienerwechsel, Lade, Münzliste und Woche.")
 
 
 if __name__ == "__main__":

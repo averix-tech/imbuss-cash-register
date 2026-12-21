@@ -43,7 +43,27 @@ fn config(db: &Connection) -> Result<Config, String> {
     Ok(config)
 }
 
-pub(super) fn reserve(tx: &Connection, request: &SaleRequest) -> Result<(), String> {
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum CardMode {
+    Manual,
+    Terminal,
+}
+
+pub(super) fn matches_mode(
+    db: &Connection,
+    id: &str,
+    mode: Option<CardMode>,
+) -> Result<bool, String> {
+    let Some(mode) = mode else { return Ok(true) };
+    Ok((mode == CardMode::Terminal) == attempt(db, id)?.is_some())
+}
+
+pub(super) fn reserve(
+    tx: &Connection,
+    request: &SaleRequest,
+    mode: Option<CardMode>,
+) -> Result<(), String> {
     let Some(card) = request
         .payments
         .iter()
@@ -52,8 +72,20 @@ pub(super) fn reserve(tx: &Connection, request: &SaleRequest) -> Result<(), Stri
         return Ok(());
     };
     let config = config(tx)?;
-    if config.provider == "manual" {
+    if mode == Some(CardMode::Manual) {
+        tx.execute(
+            "INSERT INTO main.manual_card_choices(request_id) VALUES(?)",
+            [&request.request_id],
+        )
+        .map_err(sql_error)?;
         return Ok(());
+    }
+    if config.provider == "manual" {
+        return if mode == Some(CardMode::Terminal) {
+            Err(INVALID.into())
+        } else {
+            Ok(())
+        };
     }
     let attempt = Attempt {
         state: State {
@@ -114,8 +146,17 @@ impl Session {
             return Ok(());
         }
         let settings = config(&self.journal)?;
+        let manual: bool = self
+            .journal
+            .query_row(
+                "SELECT EXISTS(SELECT 1 FROM main.manual_card_choices WHERE request_id=?)",
+                [&request.request_id],
+                |row| row.get(0),
+            )
+            .map_err(sql_error)?;
         match attempt(&self.journal, &request.request_id)? {
-            None if settings.provider == "manual" => Ok(()),
+            Some(_) if manual => Err(INVALID.into()),
+            None if manual || settings.provider == "manual" => Ok(()),
             Some(a)
                 if a.config == settings
                     && a.state.provider == settings.provider
@@ -305,7 +346,7 @@ impl Register {
         location: String,
     ) -> Result<String, String> {
         let _guard = self.1.try_lock().map_err(|_| BUSY)?;
-        self.with_session(dir, Access::Settled, |_| Ok(()))?;
+        self.with_session(dir, Access::Settled, |s| self.manager(s))?;
         config.pair(code, location)
     }
     pub fn configure(&self, dir: &Path, settings: Config) -> Result<(), String> {
@@ -313,12 +354,13 @@ impl Register {
         if settings.test {
             return Err("Testmodus nur für den Verbindungstest.".into());
         }
-        self.with_session(dir, Access::Settled, |_| Ok(()))?;
+        self.with_session(dir, Access::Settled, |s| self.manager(s))?;
         settings.check()?;
         self.store_config(dir, &settings)
     }
     pub(super) fn store_config(&self, dir: &Path, settings: &Config) -> Result<(), String> {
         self.with_session(dir, Access::Settled, |s| {
+            self.manager(s)?;
             s.terminal_write(|tx| {
                 tx.execute(
                     "INSERT OR REPLACE INTO main.terminal_config(slot,settings) VALUES(1,?1)",

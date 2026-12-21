@@ -1,4 +1,8 @@
 <script setup lang="ts">
+import { convertedCents, rateText, type Currency } from '../../domain/currency'
+import type { CardMode } from './types'
+import NumPad from '../touch/NumPad.vue'
+import { writeKey } from '../touch/input'
 import { Banknote, CreditCard, Split, X } from '@lucide/vue'
 import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
@@ -14,6 +18,7 @@ import { centsToEuroInput, parseEuroToCents } from './euro'
 type PaymentMode = 'cash' | 'card' | 'split'
 
 const props = defineProps<{
+  currencies?: Currency[]
   api?: TerminalApi
   totalCents: number
   vatGroups: readonly VatBreakdown[]
@@ -22,7 +27,7 @@ const props = defineProps<{
 }>()
 
 const emit = defineEmits<{
-  reserve: [payments: Payment[]]
+  reserve: [payments: Payment[], cardMode?: CardMode]
   cancel: []
 }>()
 
@@ -30,7 +35,18 @@ const dialog = ref<HTMLElement>()
 const mode = ref<PaymentMode>('cash')
 const provider = ref<Provider>()
 const configError = ref(false)
-const integrated = computed(() => mode.value !== 'cash' && provider.value && provider.value !== 'manual')
+const cardMode = ref<CardMode>('terminal')
+const selectable = computed(() => mode.value !== 'cash' && provider.value && provider.value !== 'manual')
+const integrated = computed(() => selectable.value && cardMode.value === 'terminal')
+const cashField = ref<HTMLInputElement>()
+const cardField = ref<HTMLInputElement>()
+const padTarget = ref<'cash' | 'card'>('cash')
+function press(key: string) {
+  const field = mode.value === 'split' && padTarget.value === 'card' ? cardField.value : cashField.value
+  if (!field || locked.value) return
+  field.focus()
+  writeKey(field, key)
+}
 const cashGivenInput = ref('')
 const cardAmountInput = ref('')
 const submitted = ref(false)
@@ -58,6 +74,14 @@ const splitCardCents = computed<number | null>(() => {
   return parseEuroToCents(cardAmountInput.value)
 })
 
+const code = ref('')
+const currencies = computed(() => props.currencies?.filter(c => c.active) ?? [])
+const currency = computed(() => currencies.value.find(c => c.code === code.value))
+watch(code, () => { cashGivenInput.value = ''; padTarget.value = 'cash' })
+const foreign = computed(() => currency.value ? { foreign: {
+  currency: currency.value.code, rate: currency.value.rate, units: parseEuroToCents(cashGivenInput.value) ?? 0,
+} } : {})
+
 const cashInputError = computed(() => {
   if (mode.value === 'card') return ''
   const raw = cashGivenInput.value.trim()
@@ -78,7 +102,8 @@ const cashDueCents = computed<number | null>(() => {
 
 const cashGivenCents = computed<number | null>(() => {
   if (mode.value === 'card' || cashGivenInput.value.trim() === '') return null
-  return parseEuroToCents(cashGivenInput.value)
+  const units = parseEuroToCents(cashGivenInput.value)
+  return units !== null && currency.value ? convertedCents(units, currency.value.rate) : units
 })
 
 const previewOpenCents = computed<number | null>(() => {
@@ -119,11 +144,13 @@ const canConfirm = computed(() => {
 
 function selectMode(nextMode: PaymentMode): void {
   if (locked.value) return
+  padTarget.value = 'cash'
   mode.value = nextMode
 }
 
 function setCashGiven(cents: number): void {
   if (locked.value) return
+  padTarget.value = 'cash'
   cashGivenInput.value = centsToEuroInput(cents)
 }
 
@@ -139,6 +166,7 @@ function buildPayments(): Payment[] | null {
       method: 'cash',
       amountCents: props.totalCents,
       tenderedCents: cashGivenCents.value,
+      ...foreign.value,
       ...(tipCents.value ? { tipCents: tipCents.value } : {}),
       confirmed: true,
     }]
@@ -159,6 +187,7 @@ function buildPayments(): Payment[] | null {
       method: 'cash',
       amountCents: cashDueCents.value,
       tenderedCents: cashGivenCents.value,
+      ...foreign.value,
       ...(tipCents.value ? { tipCents: tipCents.value } : {}),
       confirmed: true,
     },
@@ -183,7 +212,9 @@ function confirm(): void {
   }
   localError.value = ''
   submitted.value = true
-  emit('reserve', payments.map(p => ({ ...p, confirmed: false })))
+  const pending = payments.map(p => ({ ...p, confirmed: false }))
+  if (selectable.value) emit('reserve', pending, cardMode.value)
+  else emit('reserve', pending)
 }
 
 function cancel(): void {
@@ -314,14 +345,19 @@ onUnmounted(() => {
           </div>
 
           <section v-if="mode !== 'cash'" class="payment-section" aria-labelledby="payment-card-heading">
-            <h3 id="payment-card-heading">
+            <div v-if="selectable && provider" class="card-modes" role="group" aria-labelledby="payment-card-heading">
+              <span id="payment-card-heading" hidden>Kartenzahlung</span>
+              <button type="button" :disabled="locked" :aria-pressed="cardMode === 'terminal'" @click="cardMode = 'terminal'">{{ providerLabels[provider] }}</button>
+              <button type="button" :disabled="locked" :aria-pressed="cardMode === 'manual'" @click="cardMode = 'manual'">Karte manuell</button>
+            </div>
+            <h3 v-else id="payment-card-heading">
               <CreditCard :size="18" aria-hidden="true" /> Kartenzahlung
             </h3>
             <div v-if="mode === 'split'" class="field">
               <label for="payment-card-amount">Kartenanteil in Euro</label>
               <div class="input-row">
                 <input
-                  id="payment-card-amount"
+                  id="payment-card-amount" ref="cardField" data-inline-pad @focus="padTarget = 'card'"
                   v-model="cardAmountInput"
                   type="text"
                   inputmode="decimal"
@@ -342,20 +378,25 @@ onUnmounted(() => {
               <strong>{{ cashDueCents === null ? '—' : formatEuro(cashDueCents) }}</strong>
             </p>
             <div class="field">
-              <label for="payment-cash-given">Vorgesehenes Bargeld in Euro</label>
+              <select v-if="currencies.length" v-model="code" aria-label="Währung" :disabled="locked">
+                <option value="">EUR · Euro</option>
+                <option v-for="c in currencies" :key="c.code" :value="c.code">{{ c.code }} · {{ c.name }}</option>
+              </select>
+              <label for="payment-cash-given">Vorgesehenes Bargeld in {{ currency?.code ?? 'Euro' }}</label>
               <div class="input-row">
                 <input
-                  id="payment-cash-given"
+                  id="payment-cash-given" ref="cashField" data-inline-pad @focus="padTarget = 'cash'"
                   v-model="cashGivenInput"
                   type="text"
                   inputmode="decimal"
                   placeholder="z. B. 20,00"
                   :disabled="locked"
                 >
-                <span class="suffix">€</span>
+                <span class="suffix">{{ currency?.code ?? '€' }}</span>
               </div>
             </div>
-            <div class="quick-row" role="group" aria-label="Bargeld-Voreinstellungen">
+            <p v-if="currency">Kurs {{ rateText(currency.rate) }} · {{ cashGivenCents === null ? '–' : formatEuro(cashGivenCents) }} · Rückgeld in EUR</p>
+            <div v-else class="quick-row" role="group" aria-label="Bargeld-Voreinstellungen">
               <button
                 type="button"
                 class="quick-button"
@@ -365,7 +406,7 @@ onUnmounted(() => {
                 Passend
               </button>
               <button
-                v-for="amount in [1000, 2000, 5000]"
+                v-for="amount in [1000, 2000, 5000, 10000, 20000]"
                 :key="amount"
                 type="button"
                 class="quick-button"
@@ -385,6 +426,10 @@ onUnmounted(() => {
           <p v-if="error" class="notice notice--error" role="alert">{{ error }}</p>
         </div>
 
+        <div v-if="mode !== 'card'" class="cash-pad">
+          <span>{{ padTarget === 'card' ? 'Kartenanteil' : 'Bargeld' }}</span>
+          <NumPad :disabled="locked" @press="press" />
+        </div>
         <aside class="summary-column" aria-label="Zahlungsübersicht">
           <div class="total-panel">
             <span>Zu zahlen</span>
@@ -490,7 +535,7 @@ onUnmounted(() => {
   background: rgb(18 40 64 / .48);
 }
 .dialog-card {
-  width: min(860px, 100%);
+  width: min(1060px, 100%);
   max-height: calc(100dvh - 24px);
   overflow-y: auto;
   display: flex;
@@ -529,6 +574,16 @@ h2 { font-size: 1.3rem; letter-spacing: -.03em; }
   gap: 20px;
   align-items: start;
 }
+.dialog-body:has(.cash-pad) {
+  grid-template-columns: minmax(0, 1fr) minmax(223px, .68fr) minmax(265px, .8fr);
+  gap: 14px;
+  padding-inline: 16px;
+}
+.cash-pad { display: grid; align-self: center; gap: 10px; font-weight: 700; }
+@media (max-width: 1030px) {
+  .mode-button { padding-inline: 4px; font-size: .9rem; }
+  .mode-button svg { display: none; }
+}
 .payment-column,
 .summary-column {
   display: flex;
@@ -560,6 +615,9 @@ button.icon-button {
   border-radius: 12px;
   background: #f5f8fc;
 }
+.card-modes { display: flex; gap: 6px; }
+.card-modes button { flex: 1; min-height: 52px; border: 1px solid #cfdbea; border-radius: 10px; background: white; font-weight: 700; }
+.card-modes [aria-pressed=true] { color: white; background: #175cd3; }
 .mode-switch {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -628,9 +686,11 @@ button.icon-button {
 }
 .due-line { font-size: .92rem; color: var(--muted, #53687f); }
 .due-line strong { color: var(--ink, #122840); font-size: 1rem; }
+select { min-height: 52px; font: inherit; border-radius: 9px; border: 1px solid #cfdbea; }
 .quick-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .quick-button {
-  min-height: 44px;
+  min-height: 52px;
+  flex: 1 0 auto;
   padding: 0 13px;
   border: 1px solid #cfdbea;
   border-radius: 10px;
@@ -724,7 +784,7 @@ button.icon-button {
 .vat-section { overflow-x: auto; }
 @media (max-width: 720px) {
   .dialog-head, .dialog-body, .dialog-actions { padding-inline: 16px; }
-  .dialog-body { grid-template-columns: 1fr; }
+  .dialog-body, .dialog-body:has(.cash-pad) { grid-template-columns: 1fr; }
   .dialog-actions { flex-direction: column-reverse; }
 }
 </style>

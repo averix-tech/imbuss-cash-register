@@ -112,6 +112,8 @@ pub struct CatalogCategory {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CatalogProduct {
+    #[serde(default)]
+    pub open_price: bool,
     pub product_id: String,
     pub name: String,
     pub unit_price_cents: i64,
@@ -136,10 +138,175 @@ pub struct CatalogProduct {
     pub vat_rate_with_extras: i64,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Bundle {
+    pub id: String,
+    pub name: String,
+    pub category_id: String,
+    pub button_label: String,
+    pub button_color: String,
+    pub button_art: String,
+    pub visible: bool,
+    pub archived: bool,
+    pub price_cents: i64,
+    pub items: Vec<BundleItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BundleItem {
+    pub product_id: String,
+    pub name: String,
+    pub price_cents: i64,
+    #[serde(with = "rate")]
+    pub vat_rate: i64,
+}
+
+fn load_bundles(conn: &Connection) -> Result<Vec<Bundle>, String> {
+    let mut bundles = conn.prepare("SELECT id,name,category_id,button_label,button_color,button_art,visible,archived,price_cents FROM catalog_bundles ORDER BY position").map_err(db_error)?;
+    let mut items = conn.prepare("SELECT product_id,name,price_cents,vat_permille FROM catalog_bundle_items WHERE bundle_id=? ORDER BY position").map_err(db_error)?;
+    let rows = bundles
+        .query_map([], |r| {
+            let id: String = r.get(0)?;
+            let components = items
+                .query_map([&id], |i| {
+                    Ok(BundleItem {
+                        product_id: i.get(0)?,
+                        name: i.get(1)?,
+                        price_cents: i.get(2)?,
+                        vat_rate: i.get(3)?,
+                    })
+                })?
+                .collect::<Result<_, _>>()?;
+            Ok(Bundle {
+                id,
+                name: r.get(1)?,
+                category_id: r.get(2)?,
+                button_label: r.get(3)?,
+                button_color: r.get(4)?,
+                button_art: r.get(5)?,
+                visible: r.get(6)?,
+                archived: r.get(7)?,
+                price_cents: r.get(8)?,
+                items: components,
+            })
+        })
+        .map_err(db_error)?;
+    rows.collect::<Result<_, _>>().map_err(db_error)
+}
+
+fn validate_bundles(catalog: &mut Catalog) -> Result<(), String> {
+    let mut ids = HashSet::new();
+    if catalog.bundles.len() > MAX_PRODUCTS {
+        return Err("Zu viele Aktionen.".into());
+    }
+    for b in &mut catalog.bundles {
+        validate_id(&b.id, "Aktions-ID")?;
+        clean_text(&mut b.name, MAX_TEXT_BYTES, "Aktionsname", true)?;
+        clean_text(
+            &mut b.button_label,
+            MAX_TEXT_BYTES,
+            "Tastenbeschriftung",
+            false,
+        )?;
+        if !ids.insert(&b.id)
+            || catalog.products.iter().any(|p| p.product_id == b.id)
+            || !catalog.categories.iter().any(|c| c.id == b.category_id)
+            || !BUTTON_COLORS.contains(&b.button_color.as_str())
+            || !BUTTON_ARTS.contains(&b.button_art.as_str())
+            || !(2..=50).contains(&b.items.len())
+            || !(1..=MAX_PRICE_CENTS).contains(&b.price_cents)
+        {
+            return Err("Bitte die Aktion und ihre Komponenten prüfen.".into());
+        }
+        let mut sum = 0;
+        for i in &b.items {
+            if !(1..=MAX_PRICE_CENTS).contains(&i.price_cents)
+                || !ALLOWED_VAT.contains(&i.vat_rate)
+                || !catalog.products.iter().any(|p| {
+                    p.product_id == i.product_id
+                        && (b.archived
+                            || (!p.archived
+                                && !p.open_price
+                                && p.vat_rate == i.vat_rate
+                                && p.name == i.name))
+                })
+            {
+                return Err(format!("Komponente in „{}“ prüfen.", b.name));
+            }
+            sum += i.price_cents;
+        }
+        if sum != b.price_cents {
+            return Err("Die Aufteilung stimmt nicht mit dem Aktionspreis überein.".into());
+        }
+    }
+    Ok(())
+}
+
+fn check_bundles(
+    catalog: &Catalog,
+    lines: &[SaleLine],
+    snapshot: &[SaleLine],
+) -> Result<(), String> {
+    let mut instances: HashMap<&str, Vec<&SaleLine>> = HashMap::new();
+    for line in lines {
+        match (&line.bundle_id, &line.bundle_instance, &line.bundle_name) {
+            (None, None, None) => {}
+            (Some(_), Some(instance), Some(_)) if line.extras.is_empty() => {
+                validate_id(instance, "Aktionsposition")?;
+                instances.entry(instance).or_default().push(line);
+            }
+            _ => return Err("Unvollständige Aktionsposition.".into()),
+        }
+    }
+    for (instance, group) in instances {
+        let first = group[0];
+        let same = group.iter().all(|l| {
+            l.bundle_id == first.bundle_id
+                && l.bundle_name == first.bundle_name
+                && l.quantity == first.quantity
+        });
+        let current = catalog.bundles.iter().any(|b| {
+            !b.archived
+                && Some(&b.id) == first.bundle_id.as_ref()
+                && Some(&b.name) == first.bundle_name.as_ref()
+                && b.items.len() == group.len()
+                && b.items.iter().zip(&group).all(|(i, l)| {
+                    i.product_id == l.product_id
+                        && i.price_cents == l.unit_price_cents
+                        && i.name == l.name
+                        && i.vat_rate == l.vat_rate
+                })
+        });
+        let parked: Vec<_> = snapshot
+            .iter()
+            .filter(|l| l.bundle_instance.as_deref() == Some(instance))
+            .collect();
+        let historical = parked.len() == group.len()
+            && parked.iter().zip(&group).all(|(p, l)| {
+                p.line_id == l.line_id
+                    && p.bundle_id == l.bundle_id
+                    && p.bundle_name == l.bundle_name
+                    && p.product_id == l.product_id
+                    && p.name == l.name
+                    && p.unit_price_cents == l.unit_price_cents
+                    && p.vat_rate == l.vat_rate
+                    && p.quantity >= l.quantity
+            });
+        if !same || !(current || historical) {
+            return Err("Aktion ist unvollständig oder wurde geändert.".into());
+        }
+    }
+    Ok(())
+}
+
 /// Vollständiger Katalog. Die Reihenfolge der Arrays bestimmt die Positionen.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Catalog {
+    #[serde(default)]
+    pub bundles: Vec<Bundle>,
     pub revision: i64,
     pub categories: Vec<CatalogCategory>,
     pub products: Vec<CatalogProduct>,
@@ -181,6 +348,7 @@ static SEED: LazyLock<Catalog> = LazyLock::new(|| {
         serde_json::from_str(include_str!("../../app/domain/products.json"))
             .expect("Ungültiger Demokatalog");
     Catalog {
+        bundles: vec![],
         revision: 1,
         categories: SEED_CATEGORIES
             .iter()
@@ -192,6 +360,7 @@ static SEED: LazyLock<Catalog> = LazyLock::new(|| {
         products: products
             .into_iter()
             .map(|p| CatalogProduct {
+                open_price: false,
                 // Gebäck zum Mitnehmen 4,9 %, mit Service/Extras vor Ort 10 %.
                 vat_rate_with_extras: if p.product_id == "kornspitz" {
                     100
@@ -229,6 +398,9 @@ pub(crate) fn product(product_id: &str) -> Option<crate::store::SaleLine> {
         .iter()
         .find(|entry| entry.product_id == product_id)
         .map(|entry| SaleLine {
+            bundle_id: None,
+            bundle_instance: None,
+            bundle_name: None,
             product_id: entry.product_id.clone(),
             name: entry.name.clone(),
             unit_price_cents: entry.unit_price_cents,
@@ -345,12 +517,13 @@ pub(crate) fn load(conn: &Connection) -> Result<Catalog, String> {
             .prepare(
                 "SELECT product_id, name, unit_price_cents, category_id, vat_permille, \
                  vat_permille_with_extras, button_label, button_color, visible, archived, \
-                 button_art FROM catalog_products ORDER BY position ASC",
+                 button_art,open_price FROM catalog_products ORDER BY position ASC",
             )
             .map_err(db_error)?;
         let rows = stmt
             .query_map([], |row| {
                 Ok(CatalogProduct {
+                    open_price: row.get(11)?,
                     product_id: row.get(0)?,
                     name: row.get(1)?,
                     unit_price_cents: row.get(2)?,
@@ -378,6 +551,7 @@ pub(crate) fn load(conn: &Connection) -> Result<Catalog, String> {
         })
         .collect();
     Ok(Catalog {
+        bundles: load_bundles(conn)?,
         revision,
         categories,
         products,
@@ -407,7 +581,7 @@ pub(crate) fn replace(conn: &Connection, mut catalog: Catalog) -> Result<Catalog
         .checked_add(1)
         .ok_or_else(|| "Katalogrevision läuft über.".to_string())?;
     conn.execute_batch(
-        "DELETE FROM catalog_extras; DELETE FROM catalog_products; DELETE FROM catalog_categories;",
+        "DELETE FROM catalog_bundle_items; DELETE FROM catalog_bundles; DELETE FROM catalog_extras; DELETE FROM catalog_products; DELETE FROM catalog_categories;",
     )
     .map_err(write_error)?;
     write(conn, &catalog)?;
@@ -438,8 +612,8 @@ fn write(conn: &Connection, catalog: &Catalog) -> Result<(), String> {
             "INSERT INTO catalog_products \
              (product_id, name, unit_price_cents, category_id, vat_permille, \
               vat_permille_with_extras, button_label, button_color, visible, archived, position, \
-              button_art) \
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)",
+              button_art,open_price) \
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12,?13)",
         )
         .map_err(write_error)?;
     let mut extra = conn
@@ -463,6 +637,7 @@ fn write(conn: &Connection, catalog: &Catalog) -> Result<(), String> {
                 entry.archived,
                 index as i64,
                 entry.button_art,
+                entry.open_price,
             ])
             .map_err(write_error)?;
         for (position, item) in entry.extras.iter().enumerate() {
@@ -475,6 +650,14 @@ fn write(conn: &Connection, catalog: &Catalog) -> Result<(), String> {
                     item.price_cents
                 ])
                 .map_err(write_error)?;
+        }
+    }
+    for (position, b) in catalog.bundles.iter().enumerate() {
+        conn.execute("INSERT INTO catalog_bundles(id,name,category_id,button_label,button_color,button_art,visible,archived,position,price_cents) VALUES(?,?,?,?,?,?,?,?,?,?)",
+           params![b.id,b.name,b.category_id,b.button_label,b.button_color,b.button_art,b.visible,b.archived,position as i64,b.price_cents]).map_err(write_error)?;
+        for (index, i) in b.items.iter().enumerate() {
+            conn.execute("INSERT INTO catalog_bundle_items(bundle_id,position,product_id,name,price_cents,vat_permille) VALUES(?,?,?,?,?,?)",
+              params![b.id,index as i64,i.product_id,i.name,i.price_cents,i.vat_rate]).map_err(write_error)?;
         }
     }
     Ok(())
@@ -642,6 +825,9 @@ fn validate(catalog: &mut Catalog, existing: &[String]) -> Result<(), String> {
             &format!("„{name}“: Die Tastenbeschriftung"),
             false,
         )?;
+        if product.open_price && !product.extras.is_empty() {
+            return Err("Freie Artikel erlauben keine Extras.".into());
+        }
         if product.extras.len() > MAX_EXTRAS {
             return Err(format!(
                 "„{name}“: Höchstens {MAX_EXTRAS} Extras sind erlaubt."
@@ -685,7 +871,7 @@ fn validate(catalog: &mut Catalog, existing: &[String]) -> Result<(), String> {
             "Der Artikel „{missing}“ fehlt. Bestehende Artikel können nur archiviert, nicht gelöscht werden."
         ));
     }
-    Ok(())
+    validate_bundles(catalog)
 }
 
 /// Prüft neue Positionen gegen den aktiven, gespeicherten Katalog.
@@ -702,6 +888,7 @@ pub(crate) fn check_lines(
     snapshot: &[SaleLine],
 ) -> Result<(), String> {
     let catalog = load(conn)?;
+    check_bundles(&catalog, lines, snapshot)?;
     let active: HashMap<&str, &CatalogProduct> = catalog
         .products
         .iter()
@@ -710,13 +897,17 @@ pub(crate) fn check_lines(
         .collect();
     for (index, line) in lines.iter().enumerate() {
         let position = index + 1;
+        if line.bundle_id.is_some() {
+            continue;
+        }
         let current = active.get(line.product_id.as_str());
         let matches_catalog = current.is_some_and(|product| matches_product(product, line));
         if matches_catalog {
             continue;
         }
         let from_snapshot = snapshot.iter().any(|stored| {
-            stored.line_id == line.line_id
+            stored.bundle_id.is_none()
+                && stored.line_id == line.line_id
                 && stored.product_id == line.product_id
                 && stored.name == line.name
                 && stored.unit_price_cents == line.unit_price_cents
@@ -764,6 +955,13 @@ pub(crate) fn check_lines(
 }
 
 fn matches_product(product: &CatalogProduct, line: &SaleLine) -> bool {
+    if product.open_price {
+        return line.extras.is_empty()
+            && line.vat_rate == product.vat_rate
+            && (1..=MAX_PRICE_CENTS).contains(&line.unit_price_cents)
+            && line.name.chars().any(is_visible_char)
+            && !line.name.chars().any(forbidden_control);
+    }
     product.name == line.name
         && product.unit_price_cents == line.unit_price_cents
         && product.line_vat_rate(!line.extras.is_empty()) == line.vat_rate
