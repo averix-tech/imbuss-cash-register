@@ -1024,3 +1024,38 @@ fn tip_is_separate_from_vat_and_reversed_only_once() {
         10000
     );
 }
+
+#[test]
+fn search_by_amount_and_local_minute_across_dst() {
+    let db = TempDb::new("zeitfilter");
+    let store = Store::open(&db.path).unwrap();
+    for i in 1..=4 {
+        cash_sale(&store, &format!("zeit{i}"));
+    }
+    db.exec(
+        "UPDATE sales SET created_at=CASE id
+      WHEN 1 THEN '2026-10-25T00:15:59.999Z'
+      WHEN 2 THEN '2026-10-25T01:15:00.000Z'
+      WHEN 3 THEN '2026-10-25T00:16:00.000Z'
+      ELSE '2026-03-29T01:15:00.000Z' END; DROP TRIGGER journal_entries_no_update;
+      UPDATE journal_entries SET created_at=(SELECT created_at FROM sales WHERE id=sale_id) WHERE sale_id IS NOT NULL;",
+    );
+    let mut q = SalesQuery {
+        time_from: Some("02:15".into()),
+        time_to: Some("02:15".into()),
+        amount_cents: Some(total()),
+        ..Default::default()
+    };
+    assert!(store.search_sales(&q).is_err());
+    q.date = Some("2026-10-25".into());
+    assert_eq!(store.search_sales(&q).unwrap().sales.len(), 2);
+    q.amount_cents = Some(total() + 1);
+    assert!(store.search_sales(&q).unwrap().sales.is_empty());
+    q.amount_cents = None;
+    q.date = Some("2026-03-29".into());
+    assert!(store.search_sales(&q).unwrap().sales.is_empty());
+    q.time_to = Some("03:15".into());
+    assert_eq!(store.search_sales(&q).unwrap().sales.len(), 1);
+    q.time_from = Some("24:00".into());
+    assert!(store.search_sales(&q).is_err());
+}

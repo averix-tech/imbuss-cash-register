@@ -537,3 +537,13 @@ it('unterscheidet nach Inbetriebnahme Belegnummer und Vorgang und sperrt Demosto
   await wrapper.setProps({ closed: true })
   expect(wrapper.get('[data-sale-id="2"] .storno-button').attributes('disabled')).toBeDefined()
 })
+
+it('sucht nach Betrag und Uhrzeit mit dem heutigen Wiener Datum', async () => {
+  const wrapper = mount(SalesHistory, { props: { sales: [] } })
+  await wrapper.get('.search-amount').setValue('12,34')
+  await wrapper.get('.search-from').setValue('14:30')
+  await wrapper.get('.search-to').setValue('14:31')
+  await wrapper.get('form').trigger('submit')
+  const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Vienna' }).format()
+  expect(wrapper.emitted('search')).toEqual([[{ number: '', date, amountCents: 1234, timeFrom: '14:30', timeTo: '14:31' }]])
+})

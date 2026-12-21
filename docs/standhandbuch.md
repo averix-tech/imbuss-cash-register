@@ -547,3 +547,16 @@ Nur bei tatsächlicher Außerbetriebnahme der Kasse, nicht bei Gerätetausch:
 
 Danach sind keine Verkäufe oder Stornos mehr möglich. Nachdruck und Export
 bleiben verfügbar. Die Kassendaten sieben Jahre aufbewahren.
+
+## Anzeige und Belegsuche
+
+Oben stehen Wochentag, Datum und Uhrzeit für Wien. Bei Barzahlung lassen
+sich auch 100 € und 200 € direkt auswählen. Für einzelne Beilagen normale
+Artikel in der Warengruppe „Beilagen“ anlegen. Ohne Extras öffnet der Stift
+die Notiz. Die Kassenbewegungen zeigen den Anfangsbestand der Schicht
+auch im Tagesbericht am Eröffnungstag. Er zählt nicht als Einlage.
+
+Im Verlauf nach dem genauen Verkaufsbetrag in Euro und nach Uhrzeit suchen.
+Die Uhrzeit gilt für Verkauf oder Storno am gewählten Wiener Tag (Vorgabe
+heute), einschließlich der Endminute. Bei der Umstellung auf Winterzeit
+werden beide Vorkommen derselben Uhrzeit durchsucht.

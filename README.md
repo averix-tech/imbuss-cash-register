@@ -272,6 +272,8 @@ Zugriff auf den lokalen Kassenspeicher.
    Drucker prüfen. Der Druck ändert keine Buchung. Nach einem Neustart lässt
    sich der Beleg als Kopie ausgeben.
 4. Über „Verlauf“ nach Belegnummer, Stornonummer oder Wiener Datum suchen.
+   Betrag filtert auf die genaue Verkaufssumme. Von und Bis schließen beide
+   Minuten ein. Ohne Datumsangabe ergänzt die Kasse bei Uhrzeiten den heutigen Wiener Tag.
    Auch Referenzen wie „V-12“ oder „S-13“ aus der CSV sind möglich.
    Küchenbons aus dem Verlauf sind als „NACHDRUCK“ gekennzeichnet.
    Eine Stornonummer findet den verknüpften Originalverkauf. „Kopie“ und

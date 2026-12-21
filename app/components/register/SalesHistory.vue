@@ -25,6 +25,8 @@ import {
 } from '../../domain/register'
 import { trimVisibleText } from '../../domain/visibleText'
 import { automaticRefund, providerLabels } from '../payments/types'
+import { viennaDate } from '../operations/operations'
+import { centsToEuroInput, parseEuroToCents } from './euro'
 import { formatViennaTime } from './history'
 import { normalizeReceiptReference, type HistorySearch, type ReceiptRequest } from '../receipts/receipt'
 import type { SaleHistoryEntry, StornoPayload } from './types'
@@ -38,6 +40,7 @@ const props = defineProps<{
   shiftClosed?: boolean
   commissioned?: boolean
   closed?: boolean
+  filters?: HistorySearch
   searchNumber?: string
   searchDate?: string
 }>()
@@ -55,8 +58,20 @@ const emit = defineEmits<{
 
 const numberInput = ref(props.searchNumber ?? '')
 const dateInput = ref(props.searchDate ?? '')
+const amount = ref('')
+const from = ref('')
+const to = ref('')
+watch(() => props.filters, filters => {
+  amount.value = filters?.amountCents === undefined ? '' : centsToEuroInput(filters.amountCents)
+  from.value = filters?.timeFrom ?? ''
+  to.value = filters?.timeTo ?? ''
+}, { immediate: true })
+
+function defaultDate() {
+  if ((from.value || to.value) && !dateInput.value) dateInput.value = viennaDate()
+}
 const searchError = ref('')
-const searchActive = computed(() => !!(props.searchNumber || props.searchDate))
+const searchActive = computed(() => !!(props.searchNumber || props.searchDate || props.filters?.amountCents !== undefined))
 
 watch(() => [props.searchNumber, props.searchDate] as const, ([number, date]) => {
   numberInput.value = number ?? ''
@@ -75,7 +90,17 @@ function validDate(value: string): boolean {
 function submitSearch(): void {
   if (locked.value) return
   const number = normalizeReceiptReference(numberInput.value)
+  defaultDate()
   const date = dateInput.value.trim()
+  const amountCents = parseEuroToCents(amount.value)
+  if (amount.value && amountCents === null) {
+    searchError.value = 'Bitte einen gültigen Betrag eingeben.'
+    return
+  }
+  if (from.value && to.value && from.value > to.value) {
+    searchError.value = 'Endzeit liegt vor der Anfangszeit.'
+    return
+  }
   if (number === null) {
     searchError.value = 'Belegnummer bitte als positive Zahl oder als Referenz wie V-12 oder S-13 eingeben.'
     return
@@ -88,13 +113,14 @@ function submitSearch(): void {
   const prefix = props.commissioned && /^([vs])\s*-/.exec(numberInput.value.trim().toLowerCase())
   const reference = prefix ? prefix[1]!.toUpperCase() + '-' + number : number
   numberInput.value = reference
-  emit('search', { number: reference, date })
+  emit('search', { number: reference, date, amountCents: amountCents ?? undefined,
+    timeFrom: from.value || undefined, timeTo: to.value || undefined })
 }
 
 function resetSearch(): void {
   if (locked.value) return
   numberInput.value = ''
-  dateInput.value = ''
+  dateInput.value = amount.value = from.value = to.value = ''
   searchError.value = ''
   emit('search', { number: '', date: '' })
 }
@@ -346,13 +372,22 @@ onUnmounted(() => {
           <span>Datum</span>
           <input v-model="dateInput" class="search-date" type="date" :disabled="locked">
         </label>
+        <label class="search-field">Von
+          <input v-model="from" class="search-from" type="time" :disabled="locked" @input="defaultDate">
+        </label>
+        <label class="search-field">Bis
+          <input v-model="to" class="search-to" type="time" :disabled="locked" @input="defaultDate">
+        </label>
+        <label class="search-field">Betrag (€)
+          <input v-model="amount" class="search-amount" inputmode="decimal" :disabled="locked">
+        </label>
         <button type="submit" class="primary-button search-submit" :disabled="locked">
           <Search :size="18" aria-hidden="true" /> Suchen
         </button>
         <button
           type="button"
           class="search-reset"
-          :disabled="locked || (!searchActive && !numberInput && !dateInput)"
+          :disabled="locked || (!searchActive && !numberInput && !dateInput && !amount && !from && !to)"
           @click="resetSearch"
         >
           <RotateCcw :size="17" aria-hidden="true" /> Zurücksetzen
@@ -360,7 +395,9 @@ onUnmounted(() => {
         <p v-if="commissioned" class="search-active">Nur Ziffern suchen die gedruckte Belegnummer. Vorgangsnummern mit V- oder S- eingeben.</p>
         <p v-if="searchError" class="notice notice--error search-error" role="alert">{{ searchError }}</p>
         <p v-else-if="searchActive" class="search-active" role="status">
-          Gefiltert<template v-if="searchNumber"> · {{ commissioned && /^[VS]-/.test(searchNumber) ? 'Vorgang' : 'Beleg-Nr.' }} {{ searchNumber }}</template><template v-if="searchDate"> · Datum {{ searchDate.split('-').reverse().join('.') }}</template>
+          Gefiltert<template v-if="filters?.amountCents !== undefined"> · {{ formatEuro(filters.amountCents) }}</template>
+          <template v-if="filters?.timeFrom || filters?.timeTo"> · {{ filters.timeFrom || '00:00' }}–{{ filters.timeTo || '23:59' }}</template>
+          <template v-if="searchNumber"> · {{ commissioned && /^[VS]-/.test(searchNumber) ? 'Vorgang' : 'Beleg-Nr.' }} {{ searchNumber }}</template><template v-if="searchDate"> · Datum {{ searchDate.split('-').reverse().join('.') }}</template>
         </p>
       </form>
 
@@ -925,8 +962,9 @@ button.icon-button {
   background: #f7f9fc;
 }
 .search-field { display: flex; flex-direction: column; gap: 3px; font-size: .8rem; font-weight: 700; color: var(--muted, #53687f); }
+.search-amount { width: 110px; }
 .search-field input {
-  min-height: 50px;
+  min-height: 52px;
   padding: 0 12px;
   border: 1px solid #cfdbea;
   border-radius: 12px;

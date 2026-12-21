@@ -1286,7 +1286,7 @@ function checkout() {
       @printed="markPrinted" @close="closeReceipt" />
     <SalesHistory v-if="modal === 'history'" :commissioned="commissioned" :closed="closed" :key="cursors.length" :sales="sales" :busy="busy" :error="error"
       :shift-closed="!!storage?.operations && !shiftOpen"
-      :search-number="historyQuery.number" :search-date="historyQuery.date" @search="showHistory([], $event)" @receipt="showReceipt"
+      :filters="historyQuery" :search-number="historyQuery.number" :search-date="historyQuery.date" @search="showHistory([], $event)" @receipt="showReceipt"
       :has-more="hasMore" :has-previous="!!cursors.length" @next-page="nextPage"
       @previous-page="showHistory(cursors.slice(0, -1))" @confirm-refund="refund" @check-refund="checkRefund"
       @reverse="reverse" @close="closeDialog" />

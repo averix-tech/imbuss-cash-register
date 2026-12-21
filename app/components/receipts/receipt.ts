@@ -41,7 +41,7 @@ export type FiscalReceipt = {
 export type ReceiptMode = 'original' | 'copy' | 'kitchen' | 'kitchen-copy'
 
 /** Suchanfrage aus dem Verkaufsverlauf; Datum im Format YYYY-MM-DD, leer = alle. */
-export type HistorySearch = { number: string, date: string }
+export type HistorySearch = { number: string, date: string, amountCents?: number, timeFrom?: string, timeTo?: string }
 
 /** Anforderung eines Nachdrucks oder Küchenbons aus dem Verlauf. */
 export type ReceiptRequest = { saleId: number, mode: 'copy' | 'kitchen-copy' }

@@ -225,3 +225,10 @@ Betrieb nehmen.
 Unterschrift Prüfer/in: ____________________  Datum: ____________
 
 Ausgefülltes Protokoll zusammen mit der Kassendokumentation aufbewahren.
+
+### Anzeige am Kassenterminal
+
+Bei 940 × 640 und 1024 × 768 Datum und Uhrzeit mit der Wiener Ortszeit
+vergleichen. Extras öffnen, 100 € und 200 € antippen und die Rückgeldanzeige
+prüfen. Im Verlauf nach Betrag und Uhrzeit suchen. Anfangsbestand mit
+Schichtbeginn in beiden Bewegungslisten vergleichen.

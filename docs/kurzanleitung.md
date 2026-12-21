@@ -87,3 +87,16 @@ Beleg vergessen? **Verlauf** → Belegnummer suchen → **Kopie**.
 
 Beispiel Kassensturz: Anfangsbestand 100,00 € + Barverkäufe 24,60 € = Sollbestand **124,60 €**.
 Gezählt 124,60 € → „Kasse stimmt“. Gezählt 124,50 € → Fehlbetrag −0,10 €.
+
+## Anzeige und Belegsuche
+
+Oben stehen Wochentag, Datum und Uhrzeit für Wien. Bei Barzahlung lassen
+sich auch 100 € und 200 € direkt auswählen. Für einzelne Beilagen normale
+Artikel in der Warengruppe „Beilagen“ anlegen. Ohne Extras öffnet der Stift
+die Notiz. Die Kassenbewegungen zeigen den Anfangsbestand der Schicht
+auch im Tagesbericht am Eröffnungstag. Er zählt nicht als Einlage.
+
+Im Verlauf nach dem genauen Verkaufsbetrag in Euro und nach Uhrzeit suchen.
+Die Uhrzeit gilt für Verkauf oder Storno am gewählten Wiener Tag (Vorgabe
+heute), einschließlich der Endminute. Bei der Umstellung auf Winterzeit
+werden beide Vorkommen derselben Uhrzeit durchsucht.

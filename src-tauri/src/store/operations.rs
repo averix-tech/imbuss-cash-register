@@ -204,6 +204,9 @@ pub struct JournalEntry {
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct SalesQuery {
+    pub amount_cents: Option<i64>,
+    pub time_from: Option<String>,
+    pub time_to: Option<String>,
     #[serde(default)]
     pub number: Option<String>,
     #[serde(default)]
@@ -1112,6 +1115,68 @@ fn parse_date(value: &str) -> Result<i64, String> {
     Ok(days_from_civil(y, m, d))
 }
 
+/// Wiener Uhrzeit inklusive der gewählten Endminute. Am Umstellungstag
+/// schneiden wir beide UTC-Abschnitte getrennt bei 01:00 UTC ab. So fehlt
+/// die übersprungene Stunde und die doppelte Stunde liefert beide Treffer.
+fn search_bounds(query: &SalesQuery) -> Result<Option<[(String, String); 2]>, String> {
+    let Some(date) = query
+        .date
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    else {
+        if query.time_from.is_some() || query.time_to.is_some() {
+            return Err("Für Uhrzeiten bitte ein Datum wählen.".into());
+        }
+        return Ok(None);
+    };
+    let day = parse_date(date)?;
+    let minute = |time: &str| {
+        let invalid = "Ungültige Uhrzeit (HH:MM).";
+        let [a, b, b':', c, d] = *time.as_bytes() else {
+            return Err(invalid);
+        };
+        if ![a, b, c, d].iter().all(u8::is_ascii_digit) {
+            return Err(invalid);
+        }
+        let hour = (a - b'0') * 10 + b - b'0';
+        let min = (c - b'0') * 10 + d - b'0';
+        if hour >= 24 || min >= 60 {
+            return Err(invalid);
+        }
+        Ok(i64::from(hour) * 60 + i64::from(min))
+    };
+    let start = query
+        .time_from
+        .as_deref()
+        .map(minute)
+        .transpose()?
+        .unwrap_or(0);
+    let end = query
+        .time_to
+        .as_deref()
+        .map(minute)
+        .transpose()?
+        .unwrap_or(1439)
+        + 1;
+    if start >= end {
+        return Err("Endzeit liegt vor der Anfangszeit.".into());
+    }
+    let split = (day * 24 + 1) * 3_600_000;
+    let instant =
+        |offset_day, m| (day * 1440 + m - vienna_midnight_offset_hours(offset_day) * 60) * 60_000;
+    Ok(Some([
+        (
+            format_utc(instant(day, start).min(split)),
+            format_utc(instant(day, end).min(split)),
+        ),
+        (
+            format_utc(instant(day + 1, start).max(split)),
+            format_utc(instant(day + 1, end).max(split)),
+        ),
+    ]))
+}
+
 /// UTC-Grenzen `[from, to)` eines Wiener Kalendertags `YYYY-MM-DD`.
 pub fn vienna_day_bounds(date: &str) -> Result<(String, String), String> {
     let day = parse_date(date)?;
@@ -1624,13 +1689,10 @@ impl Store {
             }
             _ => None,
         };
-        let bounds = match query.date.as_deref().map(str::trim) {
-            Some(value) if !value.is_empty() => Some(vienna_day_bounds(value)?),
-            _ => None,
-        };
-        let (from, to) = match &bounds {
-            Some((from, to)) => (Some(from.as_str()), Some(to.as_str())),
-            None => (None, None),
+        let bounds = search_bounds(query)?;
+        let (from, to, later, until) = match &bounds {
+            Some([(a, b), (c, d)]) => (Some(a), Some(b), Some(c), Some(d)),
+            None => (None, None, None, None),
         };
         let at = "strftime('%Y-%m-%dT%H:%M:%fZ', {}.created_at)";
         let s_at = at.replace("{}", "s");
@@ -1641,9 +1703,10 @@ impl Store {
                     "SELECT {HEADER_COLUMNS} FROM sales s WHERE s.is_reversal = 0 AND s.id < ?1 \
                      AND (?2 IS NULL OR s.id = ?2 OR s.id = \
                           (SELECT reversal_of_sale_id FROM sales WHERE id = ?2 AND is_reversal = 1)) \
-                     AND (?3 IS NULL OR ({s_at} >= ?3 AND {s_at} < ?4) OR EXISTS(\
+                     AND (?6 IS NULL OR s.total_cents = ?6) \
+                     AND (?3 IS NULL OR ({s_at} >= ?3 AND {s_at} < ?4) OR ({s_at} >= ?7 AND {s_at} < ?8) OR EXISTS(\
                           SELECT 1 FROM sales r WHERE r.reversal_of_sale_id = s.id \
-                          AND {r_at} >= ?3 AND {r_at} < ?4)) \
+                          AND (({r_at} >= ?3 AND {r_at} < ?4) OR ({r_at} >= ?7 AND {r_at} < ?8)))) \
                      ORDER BY s.id DESC LIMIT ?5"
                 ))
                 .map_err(sql("Belege konnten nicht gesucht werden"))?;
@@ -1654,7 +1717,10 @@ impl Store {
                         number,
                         from,
                         to,
-                        (SALES_PAGE_SIZE + 1) as i64
+                        (SALES_PAGE_SIZE + 1) as i64,
+                        query.amount_cents,
+                        later,
+                        until
                     ],
                     SaleHeader::from_row,
                 )
