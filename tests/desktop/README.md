@@ -55,8 +55,9 @@ Der gerenderte Beleg-Layouttest `python3 tests/desktop/receipt-layout.py`
 rendert den echten Belegdialog mit zulässigen Höchstlängen ohne Leerzeichen
 (Betriebsname 80, Anschrift 160, Kassennummer 30 Zeichen) sowie langen
 Artikel-, Extra- und Hinweistexten. Er misst bei 1024 × 768 in der Vorschau
-und mit den Druckregeln bei 80 mm Papierbreite jedes Element und jede
-gerenderte Textzeile gegen den Druckbereich. Außerdem prüft er die Kennzeichnung
+und mit den Druckregeln auf einer 80-mm-Rolle jedes Element und jede
+gerenderte Textzeile. Der Druckbereich ist 72 mm breit und hat innen auf
+beiden Seiten je 4 mm Sicherheitsabstand. Außerdem prüft er die Kennzeichnung
 des Küchenbon-Nachdrucks und gibt Beleg und Küchenbon über Chromium mit echtem
 Druckmedium in temporäre PDF-Dateien aus. Mit `--screenshot-dir /tmp/ordner`
 legt er Bilder der Vorschau und die PDF-Dateien ab.

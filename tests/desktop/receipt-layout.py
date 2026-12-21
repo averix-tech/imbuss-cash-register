@@ -9,9 +9,8 @@ Zeichen) sowie lange Artikel-, Extra- und Hinweistexte:
 
 * Bildschirmvorschau bei 1024 × 768 für Originalbeleg, Küchenbon und
   Küchenbon-Nachdruck.
-* Druckansicht: Die @media-print-Regeln des Dialogs werden aus dem geladenen
-  Stylesheet übernommen und auf die Seite angewendet. Das Papier muss dann
-  genau 80 mm (302,4 px) breit sein und alle Inhalte innerhalb halten.
+* Die Druckansicht simuliert eine 80-mm-Rolle. Der Beleg muss in den
+  72 mm breiten Druckbereich passen und innen je 4 mm Abstand halten.
 * Druck in eine temporäre PDF-Datei über Chromium (--print-to-pdf) mit echtem
   Druckmedium. Es wird kein Druckauftrag an einen Drucker gesendet.
 
@@ -45,7 +44,10 @@ LONG_ITEM = "KäsekrainermitDoppeltSenfundKetchupohneZwiebelGroßportionXXL"
 LONG_EXTRA = "ExtraportionHausgemachteKnoblauchmayonnaiseMitKräutern"
 LONG_NOTE = "BitteGanzBesondersKnusprigUndExtraScharfZubereitenDanke"
 assert len(LONG_NAME) == 80 and len(LONG_ADDRESS) == 160 and len(LONG_REGISTER) == 30
-PAPER_PX = 80 / 25.4 * 96
+PX_PER_MM = 96 / 25.4
+ROLL_PX = 80 * PX_PER_MM
+PRINT_PX = 72 * PX_PER_MM
+PADDING_PX = 4 * PX_PER_MM
 
 VIEWS = {
     "preview-original": (1024, 768),
@@ -125,6 +127,10 @@ async function measure() {
   for (let i = 0; i < 200 && !document.querySelector('.receipt-paper'); i++) await new Promise(r => setTimeout(r, 25))
   const paper = document.querySelector('.receipt-paper') as HTMLElement
   if (!paper) throw new Error('Beleg wurde nicht gerendert')
+  if (view.startsWith('print')) {
+    document.body.style.width = '80mm'
+    document.body.style.margin = '0'
+  }
   const printRules = view.startsWith('print') ? applyPrintRules() : 0
   await fontsReady()
   await pause()
@@ -141,6 +147,7 @@ async function measure() {
     viewport: { width: innerWidth, height: innerHeight },
     mode: paper.dataset.mode,
     printRules,
+    roll: rect(document.body.getBoundingClientRect()),
     paper: rect(outer),
     content,
     dialog: rect(dialog),
@@ -165,6 +172,7 @@ try {
 
 INDEX_HTML = """<!doctype html>
 <html lang="de-AT"><head><meta charset="utf-8"><title>Beleg-Layouttest</title>
+<style>@media print { @page { size: 80mm 400mm !important; margin: 0; } }</style>
 </head>
 <body><pre id="result" hidden></pre><div id="app"></div><script type="module" src="/main.ts"></script></body></html>
 """
@@ -279,7 +287,15 @@ def check_receipt(name, data, size):
     paper, content = data["paper"], data["content"]
     if name.startswith("print"):
         check(data["printRules"] > 5, f"{name}: Druckregeln nicht gefunden ({data['printRules']})")
-        check(abs(paper["width"] - PAPER_PX) <= 1, f"{name}: Papier {paper['width']:.1f} px statt 80 mm ({PAPER_PX:.1f} px)")
+        roll = data["roll"]
+        check(abs(roll["width"] - ROLL_PX) <= 1, f"{name}: Testseite weicht von 80 mm Rollenbreite ab")
+        check(abs(paper["width"] - PRINT_PX) <= 1,
+              f"{name}: Druckbreite {paper['width']:.1f} px statt 72 mm ({PRINT_PX:.1f} px)")
+        check(paper["left"] >= roll["left"] - 1 and paper["right"] <= roll["left"] + PRINT_PX + 1,
+              f"{name}: Beleg ragt über die bedruckbaren 72 mm hinaus")
+        for side in ("left", "right"):
+            padding = abs(content[side] - paper[side])
+            check(abs(padding - PADDING_PX) <= 1, f"{name}: Sicherheitsabstand {side} weicht von 4 mm ab")
     else:
         check(paper["right"] <= data["dialog"]["right"] and paper["left"] >= data["dialog"]["left"],
               f"{name}: Papier ragt aus dem Dialog")
