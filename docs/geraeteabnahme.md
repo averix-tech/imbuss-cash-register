@@ -287,3 +287,9 @@ Tag und Woche am Stand vergleichen. Kassenbericht, Gruppenprüfung und
 Schichtabschluss einzeln ausgeben. Die Kopfzeile „KASSENBERICHT – KEIN
 BELEG“, lange Namen, Beträge und Papiertrennung prüfen. Ein Bericht
 darf keinen Ladenimpuls auslösen.
+
+### Münzliste
+
+Am Touchscreen Stückzahlen für 500 €, 5 € und 1 Cent eingeben. Anzeige,
+Übernahme, korrigierte Stückzahlen, CSV und gedruckten Schichtabschluss
+vergleichen. Auch den Abschluss mit direkt eingegebener Summe prüfen.

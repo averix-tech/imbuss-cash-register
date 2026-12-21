@@ -100,6 +100,8 @@ impl JournalKind {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct OpenShiftRequest {
+    #[serde(default)]
+    pub cash_counts: BTreeMap<i64, i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub employee_id: Option<String>,
     pub request_id: String,
@@ -123,6 +125,8 @@ pub struct CashMovementRequest {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct CloseShiftRequest {
+    #[serde(default)]
+    pub cash_counts: BTreeMap<i64, i64>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub employee_id: Option<String>,
     pub request_id: String,
@@ -154,6 +158,8 @@ pub struct CashMovement {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Shift {
+    pub opening_counts: BTreeMap<i64, i64>,
+    pub closing_counts: BTreeMap<i64, i64>,
     pub drawer: DrawerCounts,
     pub opened_by_id: Option<String>,
     pub opened_by_name: Option<String>,
@@ -816,7 +822,13 @@ fn load_shift_row(conn: &Connection, shift_id: i64) -> Result<Option<ShiftRow>, 
 fn summarize_shift(conn: &Connection, row: ShiftRow, verify: bool) -> Result<Shift, String> {
     let entries = load_journal(conn, "shift_id = ?1", &[&row.id])?;
     let movements = load_movements(conn, "shift_id = ?1", &[&row.id])?;
+    let opening_counts = counts(conn, row.id, "open")?;
+    let closing_counts = counts(conn, row.id, "close")?;
+    check_counts(&opening_counts, row.opening_cents)?;
+    check_counts(&closing_counts, row.counted_cents.unwrap_or(-1))?;
     let mut shift = Shift {
+        opening_counts,
+        closing_counts,
         drawer: drawer_counts(conn, "shift_id=?", &[&row.id])?,
         opened_by_id: row.opened_by_id,
         opened_by_name: row.opened_by_name,
@@ -1032,7 +1044,10 @@ fn replay_open(conn: &Connection, request: &OpenShiftRequest) -> Result<Option<S
         .optional()
         .map_err(sql("Schicht konnte nicht gelesen werden"))?;
     let Some(row) = row else { return Ok(None) };
-    if row.opened_by_id != request.employee_id || row.opening_cents != request.opening_cents {
+    if counts(conn, row.id, "open")? != request.cash_counts
+        || row.opened_by_id != request.employee_id
+        || row.opening_cents != request.opening_cents
+    {
         return Err(REUSED_REQUEST.into());
     }
     summarize_shift(conn, row, true).map(Some)
@@ -1073,7 +1088,8 @@ fn replay_close(
         .optional()
         .map_err(sql("Schicht konnte nicht gelesen werden"))?;
     let Some(row) = row else { return Ok(None) };
-    if row.closed_by_id != request.employee_id
+    if counts(conn, row.id, "close")? != request.cash_counts
+        || row.closed_by_id != request.employee_id
         || row.id != request.shift_id
         || row.counted_cents != Some(request.counted_cents)
         || row.close_note != note
@@ -1573,6 +1589,7 @@ impl Store {
                 )
                 .map_err(sql("Schicht konnte nicht eröffnet werden"))?;
                 let shift_id = tx.last_insert_rowid();
+                write_counts(tx,shift_id,"open",&request.cash_counts,request.opening_cents)?;
                 journal_shift_event(
                     tx,
                     JournalKind::ShiftOpen,
@@ -1661,6 +1678,7 @@ impl Store {
                 let closed_at: String = tx
                     .query_row(&format!("SELECT {NOW}"), [], |r| r.get(0))
                     .map_err(sql("Zeitpunkt konnte nicht bestimmt werden"))?;
+                write_counts(tx,request.shift_id,"close",&request.cash_counts,request.counted_cents)?;
                 let updated = tx
                     .execute(
                         "UPDATE shifts SET open_slot = NULL, close_request_id = ?2, closed_at = ?3, \
@@ -2398,4 +2416,64 @@ fn operator_totals(
         .map_err(sql("Bediener fehlen"))?;
     rows.collect::<Result<_, _>>()
         .map_err(sql("Bediener fehlen"))
+}
+
+fn check_counts(items: &BTreeMap<i64, i64>, expected: i64) -> Result<(), String> {
+    if items.is_empty() {
+        return Ok(());
+    }
+    let total = items.iter().try_fold(0i64, |sum, (&value, &qty)| {
+        if qty < 0
+            || !matches!(
+                value,
+                50000
+                    | 20000
+                    | 10000
+                    | 5000
+                    | 2000
+                    | 1000
+                    | 500
+                    | 200
+                    | 100
+                    | 50
+                    | 20
+                    | 10
+                    | 5
+                    | 2
+                    | 1
+            )
+        {
+            return None;
+        }
+        sum.checked_add(value.checked_mul(qty)?)
+    });
+    if total != Some(expected) {
+        return Err("Die Münzliste stimmt nicht mit dem eingegebenen Betrag überein.".into());
+    }
+    Ok(())
+}
+
+fn write_counts(
+    db: &Connection,
+    id: i64,
+    phase: &str,
+    items: &BTreeMap<i64, i64>,
+    expected: i64,
+) -> Result<(), String> {
+    check_counts(items, expected)?;
+    for (value, qty) in items {
+        db.execute("INSERT INTO shift_cash_counts(shift_id,phase,denomination_cents,quantity) VALUES(?,?,?,?)",params![id,phase,value,qty])
+            .map_err(sql("Münzliste konnte nicht gespeichert werden"))?;
+    }
+    Ok(())
+}
+
+fn counts(db: &Connection, id: i64, phase: &str) -> Result<BTreeMap<i64, i64>, String> {
+    let mut stmt=db.prepare("SELECT denomination_cents, quantity FROM shift_cash_counts WHERE shift_id=? AND phase=?")
+        .map_err(sql("Münzliste fehlt"))?;
+    let rows = stmt
+        .query_map(params![id, phase], |r| Ok((r.get(0)?, r.get(1)?)))
+        .map_err(sql("Münzliste fehlt"))?;
+    rows.collect::<Result<_, _>>()
+        .map_err(sql("Münzliste fehlt"))
 }

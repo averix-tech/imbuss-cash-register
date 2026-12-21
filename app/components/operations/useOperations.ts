@@ -2,7 +2,7 @@ import { ref, shallowRef } from 'vue'
 import { inMemoryJournal, type MovementRequest } from './movementJournal'
 import { createRequestId } from '../../domain/register'
 import { dailyReportCsv, isIsoDate, reportChecks, reportFilename, viennaDate } from './operations'
-import type { CashMovementKind, DailyReport, OperationsStorage, Shift } from './types'
+import type { CashCounts, CashMovementKind, DailyReport, OperationsStorage, Shift } from './types'
 
 type ActionKind = 'open' | 'movement' | 'close'
 
@@ -147,15 +147,16 @@ export function useOperations(
     }
   }
 
-  function actorArgs(id?: string): [string] | [] {
+  function actorArgs(id?: string, counts?: CashCounts): [string?, CashCounts?] {
+    if (counts) return [id, counts]
     return id ? [id] : []
   }
 
-  async function openShift(openingCents: number): Promise<boolean> {
+  async function openShift(openingCents: number, counts?: CashCounts): Promise<boolean> {
     const result = await book(
       'open',
-      String(openingCents),
-      id => storage.openShift(id, openingCents, ...actorArgs(employee())),
+      JSON.stringify([openingCents, counts, employee()]),
+      id => storage.openShift(id, openingCents, ...actorArgs(employee(), counts)),
       async (id) => {
         const current = await storage.getShift()
         shift.value = current
@@ -182,7 +183,7 @@ export function useOperations(
       let result: Shift
       try {
         await movementJournal.prepare(request)
-        result = await storage.cashMovement(requestId, current.shiftId, kind, amountCents, reason, ...actorArgs(employeeId))
+        result = await storage.cashMovement(requestId, current.shiftId, kind, amountCents, reason, ...(employeeId ? [employeeId] as const : []))
         if (!booked(result, request)) throw new Error('Bestätigung fehlt.')
       } catch (cause) {
         const fresh = await storage.getShift()
@@ -233,13 +234,13 @@ export function useOperations(
     }
   }
 
-  async function closeShift(countedCents: number): Promise<boolean> {
+  async function closeShift(countedCents: number, counts?: CashCounts): Promise<boolean> {
     const current = shift.value
     if (!current || current.status !== 'open') return false
     const result = await book(
       'close',
-      JSON.stringify([current.shiftId, countedCents]),
-      id => storage.closeShift(id, current.shiftId, countedCents, ...actorArgs(employee())),
+      JSON.stringify([current.shiftId, countedCents, counts, employee()]),
+      id => storage.closeShift(id, current.shiftId, countedCents, ...actorArgs(employee(), counts)),
       async (id) => {
         const fresh = await storage.getShift()
         if (fresh?.shiftId === current.shiftId) {

@@ -774,6 +774,7 @@ fn transferred_fiscal_stock_needs_last_receipt_before_booking() {
         copy.open_shift(
             &restored,
             OpenShiftRequest {
+                cash_counts: Default::default(),
                 employee_id: None,
                 request_id: "ersatz".into(),
                 opening_cents: 0

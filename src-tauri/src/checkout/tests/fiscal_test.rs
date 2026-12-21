@@ -285,6 +285,7 @@ fn annual_replacement_survives_restart_then_next_year_and_closing() {
         .open_shift(
             path,
             OpenShiftRequest {
+                cash_counts: Default::default(),
                 employee_id: None,
                 request_id: "open".into(),
                 opening_cents: 0

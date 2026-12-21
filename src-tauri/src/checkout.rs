@@ -2725,6 +2725,7 @@ mod tests {
                 .open_shift(
                     path,
                     OpenShiftRequest {
+                        cash_counts: Default::default(),
                         employee_id: None,
                         request_id: "test-schicht".into(),
                         opening_cents: 0,
@@ -3507,6 +3508,7 @@ mod tests {
                     r.close_shift(
                         d,
                         CloseShiftRequest {
+                            cash_counts: Default::default(),
                             employee_id: None,
                             request_id: "abschluss".into(),
                             shift_id: 1,
@@ -3926,6 +3928,7 @@ mod tests {
         r.save_employee(d, employee("1", "leitung", "1234"))
             .unwrap();
         let open = OpenShiftRequest {
+            cash_counts: Default::default(),
             employee_id: Some("1".into()),
             request_id: "open".into(),
             opening_cents: 0,
@@ -4020,6 +4023,7 @@ mod tests {
             .open_shift(
                 &dir.0,
                 OpenShiftRequest {
+                    cash_counts: Default::default(),
                     employee_id: None,
                     request_id: "s1".into(),
                     opening_cents: 1000,
@@ -4030,6 +4034,7 @@ mod tests {
             .reserve(&dir.0, next, Some("offen".into()))
             .unwrap();
         let closing = CloseShiftRequest {
+            cash_counts: Default::default(),
             employee_id: None,
             request_id: "s1-ende".into(),
             shift_id: shift.shift_id,
@@ -4114,6 +4119,7 @@ mod tests {
             r.open_shift(
                 d,
                 OpenShiftRequest {
+                    cash_counts: Default::default(),
                     employee_id: None,
                     request_id: "auf".into(),
                     opening_cents: 1_000,
@@ -4129,6 +4135,7 @@ mod tests {
                     r.open_shift(
                         d,
                         OpenShiftRequest {
+                            cash_counts: Default::default(),
                             employee_id: None,
                             request_id: "auf".into(),
                             opening_cents: 1_000,
@@ -4157,6 +4164,7 @@ mod tests {
                 r.close_shift(
                     d,
                     CloseShiftRequest {
+                        cash_counts: Default::default(),
                         employee_id: None,
                         request_id: "zu".into(),
                         shift_id: 1,
@@ -4363,6 +4371,7 @@ mod tests {
             .open_shift(
                 dir,
                 OpenShiftRequest {
+                    cash_counts: Default::default(),
                     employee_id: None,
                     request_id: "auf".into(),
                     opening_cents: 10_000,
@@ -4416,6 +4425,7 @@ mod tests {
             .close_shift(
                 dir,
                 CloseShiftRequest {
+                    cash_counts: Default::default(),
                     employee_id: None,
                     request_id: "zu".into(),
                     shift_id: shift.shift_id,
@@ -4428,6 +4438,7 @@ mod tests {
             .open_shift(
                 dir,
                 OpenShiftRequest {
+                    cash_counts: Default::default(),
                     employee_id: None,
                     request_id: "auf2".into(),
                     opening_cents: expected - 20,
@@ -4596,6 +4607,7 @@ mod tests {
             .close_shift(
                 d,
                 CloseShiftRequest {
+                    cash_counts: Default::default(),
                     employee_id: None,
                     shift_id: 1,
                     request_id: "ende".into(),

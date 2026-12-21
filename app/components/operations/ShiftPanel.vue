@@ -15,6 +15,8 @@ import {
 } from './operations'
 import OperatorSwitch from '../staff/OperatorSwitch.vue'
 import { useStaff } from '../staff/staff'
+import CashCount from './CashCount.vue'
+import type { CashCounts } from './types'
 import ShiftTable from './ShiftTable.vue'
 import type { Operations } from './useOperations'
 
@@ -27,6 +29,8 @@ const OPENING_PRESETS = [10000, 15000, 20000]
 
 const staff = useStaff()
 const openingText = ref('')
+const openingCounts = ref<CashCounts>()
+const closingCounts = ref<CashCounts>()
 const countedText = ref('')
 const confirmClose = ref(false)
 const closing = ref(false)
@@ -49,6 +53,7 @@ const totalsInconsistent = computed(() =>
 // Eine neue Eingabe verlangt eine neue Bestätigung.
 watch([countedText, expectedCents], () => { confirmClose.value = false })
 watch(() => shift.value?.shiftId, () => {
+  openingCounts.value = closingCounts.value = undefined
   confirmClose.value = false
   countedText.value = ''
   closing.value = false
@@ -56,7 +61,7 @@ watch(() => shift.value?.shiftId, () => {
 
 async function open(): Promise<void> {
   if (staff?.required.value || busy.value || openingCents.value === null) return
-  if (await props.ops.openShift(openingCents.value)) openingText.value = ''
+  if (await props.ops.openShift(openingCents.value, openingCounts.value)) openingText.value = ''
 }
 
 function startClose(): void {
@@ -73,7 +78,7 @@ function cancelClose(): void {
 
 async function close(): Promise<void> {
   if (staff?.required.value || busy.value || countedCents.value === null || !confirmClose.value) return
-  if (await props.ops.closeShift(countedCents.value)) {
+  if (await props.ops.closeShift(countedCents.value, closingCounts.value)) {
     countedText.value = ''
     confirmClose.value = false
     closing.value = false
@@ -106,7 +111,7 @@ async function close(): Promise<void> {
         </div>
       </div>
       <OperatorSwitch v-if="lastClosed" handover :disabled="busy"
-        @selected="openingText = centsToEuroInput(lastClosed.countedCents ?? 0)" />
+        @selected="openingCounts = undefined; openingText = centsToEuroInput(lastClosed.countedCents ?? 0)" />
       <h3 id="open-title"><PlayCircle :size="20" aria-hidden="true" /> Schicht eröffnen</h3>
       <p class="muted">Keine Schicht offen. Zählen Sie das Wechselgeld in der Lade und tragen Sie den Anfangsbestand ein.</p>
       <form class="field-row" @submit.prevent="open">
@@ -114,7 +119,7 @@ async function close(): Promise<void> {
           <span>Wechselgeld (Anfangsbestand) in €</span>
           <input
             v-model="openingText"
-            class="money-input opening-input"
+            class="money-input opening-input" @input="openingCounts = undefined"
             type="text"
             inputmode="decimal"
             autocomplete="off"
@@ -130,7 +135,7 @@ async function close(): Promise<void> {
             type="button"
             class="chip"
             :disabled="busy"
-            @click="openingText = centsToEuroInput(preset)"
+            @click="openingCounts = undefined; openingText = centsToEuroInput(preset)"
           >
             {{ formatEuro(preset) }}
           </button>
@@ -139,6 +144,7 @@ async function close(): Promise<void> {
           <PlayCircle :size="19" aria-hidden="true" /> {{ busy ? 'Wird gespeichert …' : 'Schicht eröffnen' }}
         </button>
       </form>
+      <CashCount :counts="openingCounts" :disabled="busy" @apply="(rows, total) => { openingCounts = rows; openingText = centsToEuroInput(total) }" />
       <p v-if="openingInvalid" class="field-error" role="alert">Bitte einen Betrag zwischen 0,00 und 100.000,00 € eingeben.</p>
     </section>
 
@@ -190,7 +196,7 @@ async function close(): Promise<void> {
             <span>Gezählter Istbestand in €</span>
             <input
               v-model="countedText"
-              class="money-input counted-input"
+              class="money-input counted-input" @input="closingCounts = undefined"
               type="text"
               inputmode="decimal"
               autocomplete="off"
@@ -199,6 +205,8 @@ async function close(): Promise<void> {
               :aria-invalid="countedInvalid"
             >
           </label>
+          <CashCount class="close-count" :counts="closingCounts" :disabled="busy"
+            @apply="(rows, total) => { closingCounts = rows; countedText = centsToEuroInput(total); confirmClose = false }" />
           <p v-if="countedInvalid" class="field-error" role="alert">Bitte einen gültigen Betrag eingeben.</p>
           <dl class="balance compare">
             <div><dt>Sollbestand</dt><dd>{{ formatEuro(expectedCents) }}</dd></div>
@@ -246,3 +254,9 @@ async function close(): Promise<void> {
 </template>
 
 <style scoped src="./operations.css"></style>
+
+<style scoped>
+.close-form { position: relative; }
+.close-form .counted-input { width: calc(100% - 122px); }
+.close-count { position: absolute; right: 0; top: 24px; width: 114px; }
+</style>

@@ -82,10 +82,10 @@ export const operations: OperationsStorage = {
       if (!page.hasMore) return result
     }
   },
-  openShift: (requestId, openingCents, employeeId) => book('open_shift', { requestId, openingCents, employeeId }),
+  openShift: (requestId, openingCents, employeeId, cashCounts) => book('open_shift', { requestId, openingCents, employeeId, cashCounts }),
   cashMovement: (requestId, shiftId, kind, amountCents, reason, employeeId) =>
     book('cash_movement', { requestId, shiftId, kind, amountCents, reason, employeeId }),
-  closeShift: (requestId, shiftId, countedCents, employeeId) => book('close_shift', { requestId, shiftId, countedCents, employeeId }),
+  closeShift: (requestId, shiftId, countedCents, employeeId, cashCounts) => book('close_shift', { requestId, shiftId, countedCents, employeeId, cashCounts }),
   dailyReport: date => operations.periodReport!({ from: date, to: date, detail: true }),
   async periodReport({ from: date, to, employeeId, detail }) {
     const row = await invoke<StoredReport>('daily_report', { from: date, to, employeeId, detail })

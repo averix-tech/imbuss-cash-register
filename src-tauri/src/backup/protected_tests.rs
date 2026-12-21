@@ -480,6 +480,7 @@ fn close_shift(reg: &Register, dir: &Path, request_id: &str) {
     reg.close_shift(
         dir,
         crate::store::CloseShiftRequest {
+            cash_counts: Default::default(),
             employee_id: None,
             request_id: request_id.into(),
             shift_id: shift.shift_id,
@@ -509,6 +510,7 @@ fn demo_activity_before_commissioning_on_the_same_day_is_backed_up() {
             reg.open_shift(
                 dir,
                 crate::store::OpenShiftRequest {
+                    cash_counts: Default::default(),
                     employee_id: None,
                     request_id: "demo-schicht".into(),
                     opening_cents: 2_000,

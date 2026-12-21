@@ -58,6 +58,11 @@ export function reportRows(report: DailyReport, part: 'report' | 'groups' | Shif
     doc.pair('Soll', formatEuro(part.totals.expectedCents))
     doc.pair('Ist', formatEuro(part.countedCents ?? 0))
     doc.pair('Differenz', formatEuro(part.differenceCents ?? 0))
+    for (const [phase, counts] of [['Eröffnung', part.openingCounts], ['Abschluss', part.closingCounts]] as const) {
+      if (!counts || !Object.keys(counts).length) continue
+      doc.text('Münzliste ' + phase, { bold: true })
+      for (const [value, n] of Object.entries(counts).reverse()) doc.pair(n + ' × ' + formatEuro(Number(value)), formatEuro(n * Number(value)))
+    }
   }
   const drawer = part === 'report' ? report.drawer : part === 'groups' ? undefined : part.drawer
   if (drawer) doc.text('Lade ' + drawer.total + ' · mit Beleg ' + drawer.withSale + ' · ohne Beleg ' + drawer.manual)

@@ -123,6 +123,7 @@ fn reverse(store: &Store, id: &str, sale_id: i64) -> Result<SaleResult, String> 
 fn open(store: &Store, id: &str, opening: i64) -> Shift {
     store
         .open_shift(&OpenShiftRequest {
+            cash_counts: Default::default(),
             employee_id: None,
             request_id: id.into(),
             opening_cents: opening,
@@ -143,6 +144,7 @@ fn movement(id: &str, kind: CashMovementKind, amount: i64) -> CashMovementReques
 
 fn close(id: &str, shift_id: i64, counted: i64) -> CloseShiftRequest {
     CloseShiftRequest {
+        cash_counts: Default::default(),
         employee_id: None,
         request_id: id.into(),
         shift_id,
@@ -310,6 +312,7 @@ fn shift_lifecycle_reconciles_split_sales_movements_and_difference() {
     assert_eq!(generation(&db), g0 + 1);
     assert!(store
         .open_shift(&OpenShiftRequest {
+            cash_counts: Default::default(),
             employee_id: None,
             request_id: "s1".into(),
             opening_cents: 1
@@ -318,6 +321,7 @@ fn shift_lifecycle_reconciles_split_sales_movements_and_difference() {
     assert_eq!(
         store
             .open_shift(&OpenShiftRequest {
+                cash_counts: Default::default(),
                 employee_id: None,
                 request_id: "s-zweite".into(),
                 opening_cents: 0
@@ -938,6 +942,7 @@ fn parallel_identical_requests_book_once() {
     let g0 = generation(&db);
     let shift = all_same(|| {
         store.open_shift(&OpenShiftRequest {
+            cash_counts: Default::default(),
             employee_id: None,
             request_id: "auf".into(),
             opening_cents: 5_000,
@@ -959,6 +964,7 @@ fn parallel_identical_requests_book_once() {
     store.save_business(&business).unwrap();
     store
         .open_shift(&OpenShiftRequest {
+            cash_counts: Default::default(),
             employee_id: None,
             request_id: "auf".into(),
             opening_cents: 5_000,
@@ -1195,4 +1201,40 @@ fn annual_report_50000() {
     assert_eq!(report.checked_receipts, 50000);
     assert_eq!(report.total.gross_cents, 50000 * total());
     assert!(report.receipts.is_empty() && report.journal.is_empty());
+}
+
+#[test]
+fn schema_ten_optional_cash_counts_are_atomic() {
+    let db = TempDb::new("liste");
+    drop(Store::open(&db.path).unwrap());
+    db.exec("DROP TABLE shift_cash_counts; PRAGMA user_version=10;");
+    let store = Store::open(&db.path).unwrap();
+    let mut req = OpenShiftRequest {
+        cash_counts: BTreeMap::from([(500, 2), (1, 3)]),
+        employee_id: None,
+        request_id: "open".into(),
+        opening_cents: 1000,
+    };
+    assert!(store.open_shift(&req).is_err());
+    assert!(store.current_shift().unwrap().is_none());
+    req.opening_cents = 1003;
+    let shift = store.open_shift(&req).unwrap();
+    assert_eq!(shift.opening_counts, req.cash_counts);
+    req.cash_counts = BTreeMap::from([(1, 1003)]);
+    assert!(store.open_shift(&req).is_err());
+    let mut close = CloseShiftRequest {
+        cash_counts: BTreeMap::from([(2, i64::MAX)]),
+        employee_id: None,
+        request_id: "close".into(),
+        shift_id: shift.shift_id,
+        counted_cents: 1003,
+        note: String::new(),
+    };
+    assert!(store.close_shift(&close).is_err());
+    close.cash_counts = req.cash_counts;
+    assert_eq!(
+        store.close_shift(&close).unwrap().closing_counts,
+        close.cash_counts
+    );
+    assert_eq!(db.count("SELECT COUNT(*) FROM shift_cash_counts"), 3);
 }

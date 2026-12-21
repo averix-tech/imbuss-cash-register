@@ -609,3 +609,11 @@ und Storno. Beim Upgrade werden frühere Positionen dem aktuellen Sortiment
 zugeordnet, fehlende Zuordnungen heißen „Ohne Warengruppe“. Danach bleibt
 die Zuordnung vom Verkauf erhalten. Kassenbericht, Gruppenprüfung und
 Schichtabschluss getrennt drucken. Der CSV-Export enthält die Summen.
+
+## Münzliste
+
+Zur Eröffnung und zum Abschluss die Summe direkt eingeben oder **Münzliste**
+wählen. Die Stückzahlen für Scheine und Münzen von 500 € bis 1 Cent eingeben,
+Gesamtbetrag prüfen und **Übernehmen** antippen. Eine direkte Änderung der
+Summe verwirft die Liste. Die gespeicherten Listen stehen im CSV und auf dem
+gedruckten Schichtabschluss.

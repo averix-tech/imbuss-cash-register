@@ -132,6 +132,7 @@ pub(crate) fn sell(reg: &Register, dir: &Path, id: &str, previous: Option<&str>)
         reg.open_shift(
             dir,
             OpenShiftRequest {
+                cash_counts: Default::default(),
                 employee_id: None,
                 request_id: format!("schicht-{id}"),
                 opening_cents: 0,

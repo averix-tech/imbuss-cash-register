@@ -460,6 +460,15 @@ export function dailyReportCsv(report: DailyReport): string {
   ]))
   blank()
 
+  for (const shift of report.shifts) {
+    for (const [phase, counts] of [['Eröffnung', shift.openingCounts], ['Abschluss', shift.closingCounts]] as const) {
+      if (!counts || !Object.keys(counts).length) continue
+      lines.push(row(['Münzliste', ref.shift(shift.shiftId), phase, 'Stück', 'Summe']))
+      for (const [value, n] of Object.entries(counts).reverse()) {
+        lines.push(row(['', '', amount(Number(value)), raw(String(n)), amount(n * Number(value))]))
+      }
+    }
+  }
   if (report.detail === false) {
     lines.push(row(['Geprüfte Belege', raw(String(report.checkedReceipts))]))
     lines.push(row(['Summe Umsatz', amount(report.revenueCents)]))

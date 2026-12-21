@@ -44,7 +44,10 @@ export type ShiftTotals = {
 export type ShiftStatus = 'open' | 'closed'
 
 /** Schicht mit Kassensturzdaten. Bei offener Schicht sind die Abschlussfelder null. */
+export type CashCounts = Record<number, number>
 export type Shift = {
+  openingCounts?: CashCounts
+  closingCounts?: CashCounts
   drawer?: DrawerCounts
   openedById?: string | null
   openedByName?: string | null
@@ -207,7 +210,7 @@ export type OperationsStorage = {
   getShift: () => Promise<Shift | null>
   /** Abgeschlossene Schichten, neueste zuerst. */
   listShifts: () => Promise<Shift[]>
-  openShift: (requestId: string, openingCents: number, employeeId?: string) => Promise<Shift>
+  openShift: (requestId: string, openingCents: number, employeeId?: string, cashCounts?: CashCounts) => Promise<Shift>
   /** Liefert die aktualisierte offene Schicht. amountCents ist immer positiv. */
   cashMovement: (
     requestId: string,
@@ -218,7 +221,7 @@ export type OperationsStorage = {
     employeeId?: string,
   ) => Promise<Shift>
   /** Liefert die abgeschlossene Schicht mit festgeschriebenem Soll, Ist und Differenz. */
-  closeShift: (requestId: string, shiftId: number, countedCents: number, employeeId?: string) => Promise<Shift>
+  closeShift: (requestId: string, shiftId: number, countedCents: number, employeeId?: string, cashCounts?: CashCounts) => Promise<Shift>
   /** date: YYYY-MM-DD in Europe/Vienna. */
   periodReport?: (period: ReportPeriod) => Promise<DailyReport>
   dailyReport: (date: string) => Promise<DailyReport>
