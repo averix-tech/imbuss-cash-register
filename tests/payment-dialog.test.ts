@@ -166,3 +166,9 @@ it('bucht „Stimmt so“ nur auf ausdrückliche Auswahl und setzt es bei Betrag
     { method: 'cash', amountCents: 950, tenderedCents: 1000, tipCents: 50, confirmed: false },
   ]]])
 })
+
+it.each([100, 200])('übernimmt einen %i-Euro-Schein', async amount => {
+  const dialog = mountDialog()
+  await dialog.get(`[aria-label="${amount} Euro gegeben"]`).trigger('click')
+  expect(dialog.get<HTMLInputElement>('#payment-cash-given').element.value).toBe(amount + ',00')
+})

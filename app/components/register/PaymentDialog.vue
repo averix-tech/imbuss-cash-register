@@ -365,7 +365,7 @@ onUnmounted(() => {
                 Passend
               </button>
               <button
-                v-for="amount in [1000, 2000, 5000]"
+                v-for="amount in [1000, 2000, 5000, 10000, 20000]"
                 :key="amount"
                 type="button"
                 class="quick-button"
@@ -630,7 +630,8 @@ button.icon-button {
 .due-line strong { color: var(--ink, #122840); font-size: 1rem; }
 .quick-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .quick-button {
-  min-height: 44px;
+  min-height: 52px;
+  flex: 1 0 auto;
   padding: 0 13px;
   border: 1px solid #cfdbea;
   border-radius: 10px;
