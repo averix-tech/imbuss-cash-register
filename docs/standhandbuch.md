@@ -207,7 +207,7 @@ Umsatzsteuer je Satz.
 
 ### Bar
 
-1. Reiter **Bar**. Gegebenes Geld eintragen oder **Passend**, **10 €**, **20 €**, **50 €**.
+1. Reiter **Bar**. Gegebenes Geld eintragen oder **Passend**, **10 €**, **20 €**, **50 €**, **100 €** oder **200 €**.
 2. **Zahlung vorbereiten**. „Zahlung abschließen“ zeigt Baranteil, Bargeld und Rückgeld.
 3. Geld nehmen, **Bargeld erhalten & buchen**, **Lade öffnen**, Rückgeld geben.
 
@@ -215,13 +215,13 @@ Beispiel: 15,70 €, Gast gibt 20,00 € → Rückgeld **4,30 €**.
 
 ### Karte mit Anbindung
 
-Unter **Schicht → Kartenterminal** die [Einrichtung und Kompatibilität](kartenterminals.md) prüfen. **Karte → Zahlung vorbereiten** übermittelt den Betrag. Den Gast am Gerät bezahlen lassen. Die Kasse bucht nach Bestätigung automatisch. Bei unklarem Ergebnis **Status prüfen** und den Vorgang abgleichen. Keine zweite Zahlung starten.
+Unter **Schicht → Kartenterminal** die [Einrichtung und Kompatibilität](kartenterminals.md) prüfen. **Karte → Anbieter wählen → Terminal starten** übermittelt den Betrag. Den Gast am Gerät bezahlen lassen. Die Kasse bucht nach Bestätigung automatisch. Bei unklarem Ergebnis **Status prüfen** und den Vorgang abgleichen. Keine zweite Zahlung starten.
 
 ### Karte (manuelles externes Terminal)
 
-Die Kasse ist nicht mit dem Kartenterminal verbunden und speichert keine Kartendaten.
+Beim manuellen Weg den Betrag am externen Gerät eingeben. Die Kasse speichert keine Kartendaten.
 
-1. Reiter **Karte** → **Zahlung vorbereiten**.
+1. **Karte manuell** direkt wählen oder im Reiter **Karte** den manuellen Weg und **Zahlung vorbereiten** antippen.
 2. Den Betrag am Terminal kassieren.
 3. **Nur bei Erfolg** am Terminal das Häkchen „Zahlung am externen Terminal
    erfolgreich“ setzen → **Verkauf buchen**.
@@ -258,6 +258,8 @@ Terminal bezahlte Beträge vorher am Terminal erstatten.
 
 Nach dem Buchen zeigt die Kasse z. B. „Verkauf Nr. 1 · € 15,70 · Bar · Rückgeld € 4,30“
 mit den Knöpfen **Beleg** und **Küchenbon**.
+
+Im Dialogmodus gilt folgender Ablauf. Für Direktdruck siehe [Direktdruck](#direktdruck).
 
 1. **Beleg** öffnet die Vorschau. **Beleg drucken** öffnet den Windows-Druckdialog.
 2. Im Druckdialog den Bondrucker wählen (80 mm, Ränder „Keine“, ohne Kopf-
@@ -322,7 +324,7 @@ Schicht lässt sich erst danach schließen.
 1. Offene Parkbestellungen kassieren oder löschen. Offene Kartenerstattungen bestätigen.
 2. **Schicht** → Reiter **Schicht** zeigt den Kassenstand:
    Anfangsbestand + Einlagen − Entnahmen + Barverkäufe − Barerstattungen (Storno)
-   (+ Bartrinkgeld) = **Sollbestand**.
+   + Bartrinkgeldsaldo − Gegenwert der erhaltenen Fremdwährungen = **Euro-Sollbestand**.
 3. **Schicht abschließen** → Bargeld zählen → „Gezählter Istbestand in €“ eintragen.
 4. Die Kasse zeigt **Kasse stimmt**, **Fehlbetrag** oder **Überschuss**.
    Bei Differenz zuerst nachzählen. Die Differenz wird dauerhaft gespeichert.
@@ -578,7 +580,7 @@ und ein bestätigter Test bleiben erhalten.
 Betragsfelder öffnen den Ziffernblock. **C** leert das Feld, **←** entfernt
 das Zeichen vor der Einfügemarke. **Umschalt** gilt für den nächsten Buchstaben.
 **123 ?!** öffnet die Zeichenansicht, **ABC** wechselt zurück. **Enter** fügt in
-einer Notiz eine neue Zeile ein. **Fertig** schließt die Tastatur. Passwörter
+einer Notiz eine neue Zeile ein. **Fertig** schließt die Tastatur. Datum als TTMMJJJJ und Uhrzeit als HHMM eingeben und mit **Fertig** übernehmen. Passwörter
 und PINs bei der Eingabe vor fremden Blicken schützen.
 
 Im Zahlungsdialog bleibt der Ziffernblock sichtbar. Bei geteilter Zahlung das

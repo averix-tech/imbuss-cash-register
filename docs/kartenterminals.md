@@ -24,7 +24,12 @@ Automatisierte Tests verwenden lokale HTTP-Antworten, simulierte ZVT-Nachrichten
 
 ## Bedienung
 
-**Karte** oder **Bar + Karte** wählen, beim Teilen Kartenanteil und geplantes Bargeld eingeben. **Zahlung vorbereiten** sichert die Bestellung. Bei automatischer Anbindung sendet die Kasse nur den Kartenanteil. Betrag am Gerät prüfen und den Gast dort bezahlen lassen. Reine Kartenverkäufe werden bei Erfolg gebucht. Bei Mischzahlung anschließend Bargeld nehmen und **Bargeld erhalten & buchen** drücken. Nach einem Druckfehler den Beleg nachdrucken.
+Für den Gesamtbetrag neben **Kassieren** den Anbieter oder **Karte manuell**
+antippen. Unter **Kassieren** stehen dieselben Wege in **Karte** und
+**Bar + Karte** zur Verfügung. Beim Teilen Kartenanteil und geplantes
+Bargeld eingeben. **Zahlung vorbereiten** sichert den manuellen Vorgang.
+**Terminal starten** sichert den Vorgang und sendet nur den Kartenanteil.
+Die gewählte Art bleibt bei einem Neustart erhalten. Betrag am Gerät prüfen und den Gast dort bezahlen lassen. Reine Kartenverkäufe werden bei Erfolg gebucht. Bei Mischzahlung anschließend Bargeld nehmen und **Bargeld erhalten & buchen** drücken. Nach einem Druckfehler den Beleg nachdrucken.
 
 **Abgelehnt oder abgebrochen** erlaubt die Rückkehr zur Bestellung. Bei ZVT am Gerät abbrechen. Bei Cloud-Lesern zählt die bestätigte Antwort auf einen Abbruch. Während der Prüfung keine neue Zahlung auslösen.
 

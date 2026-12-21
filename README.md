@@ -2,6 +2,8 @@
 
 Deutschsprachige Offline-Kasse für einen österreichischen Imbissstand.
 
+[Umsetzungsstand, Prüfungen und offene Abnahmen](docs/umsetzungsstand.md)
+
 ![Imbuss im Demomodus mit einer Beispielbestellung auf dem Touchscreen einer Registrierkasse](docs/kassenansicht.png)
 
 Die Kasse startet im Demomodus. Die [RKSV-Inbetriebnahme](#rksv-inbetriebnahme)
@@ -264,7 +266,7 @@ Zugriff auf den lokalen Kassenspeicher.
    Mit „Schicht eröffnen“ bestätigen und den Dialog schließen. Eine offene
    Schicht bleibt beim Neustart erhalten. Neue Zahlungen und Stornos
    erfordern eine offene Schicht.
-3. Nach dem Kassieren „Beleg“ oder „Küchenbon“ wählen. „Drucken“ öffnet den
+3. Bei Ausgabe per Druckdialog nach dem Kassieren „Beleg“ oder „Küchenbon“ wählen. „Drucken“ öffnet den
    Systemdialog. Dort das passende Papier wählen (Layout für 80 mm) oder
    in eine PDF-Datei drucken. Der Küchenbon enthält Mengen, Extras und
    Hinweise, aber keine Preise. Erst den Ausdruck prüfen und „Ausdruck vollständig“
@@ -281,6 +283,8 @@ Zugriff auf den lokalen Kassenspeicher.
 5. „Schicht“ → „Kassenbewegung“ erfasst Einlagen und Entnahmen mit Grund.
    Beim Kassensturz gilt Anfangsbestand plus Einlagen minus Entnahmen
    plus Baranteile der Verkäufe minus Barerstattungen plus Bartrinkgeldsaldo.
+   Für den Eurobestand zusätzlich den vollen Gegenwert der erhaltenen
+   Fremdwährung abziehen.
    Die Differenz ist
    der gezählte Betrag abzüglich Sollbestand. Nach Bestätigung bleibt
    der Abschluss unter „Frühere Abschlüsse“ abrufbar.
@@ -289,10 +293,10 @@ Zugriff auf den lokalen Kassenspeicher.
    Stornotag. Offene Kartenerstattungen bleiben in der Schichthistorie
    sichtbar. Bestätigungen erscheinen am Tag der Bestätigung, auch
    wenn das Storno früher stattfand. Sie ändern den Umsatz nicht erneut.
-   „Bargeld am Berichtstag“ zeigt die Veränderung der Lade ohne Anfangsbestand.
+   „Bargeld im Berichtszeitraum“ zeigt die Veränderung der Lade ohne Anfangsbestand.
    Die Tabelle darunter zeigt alle an diesem Tag eröffneten oder abgeschlossenen
    Schichten. Bei einer Schicht über Mitternacht gelten Soll und Ist für die
-   gesamte Schicht. Unter „Belege“ öffnet „Kopie“ den gespeicherten
+   gesamte Schicht. Im Dialogmodus öffnet „Kopie“ unter „Belege“ den gespeicherten
    Verkaufs- oder Stornobeleg mit dem damals gültigen Belegkopf. Nach dem
    Schließen der Vorschau bleibt der ausgewählte Bericht geöffnet.
 7. „CSV exportieren“ speichert den angezeigten Bericht im Unterordner

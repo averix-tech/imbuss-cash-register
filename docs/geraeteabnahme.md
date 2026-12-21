@@ -72,7 +72,7 @@ möglicherweise gar nicht. Ein bereits übergebener Auftrag liegt dann im
 Druckerspeicher und kann nach dem Einlegen von Papier noch erscheinen.
 Genau das prüft das Protokoll in Schritt 7 und 9.
 
-Kundenbelege laufen über den Druckdialog. Dort vor **jedem** Druck prüfen,
+Im Dialogmodus vor **jedem** Druck prüfen,
 dass der Bondrucker gewählt ist. Die Auswahl kann sich etwa nach einem
 Windows-Update oder einem neuen Standarddrucker ändern.
 
@@ -153,7 +153,7 @@ Ladentest durchführen.
 
 - Die Kasse erkennt nicht, ob Papier tatsächlich bedruckt oder die Lade
   geöffnet wurde. Das bestätigt das Personal.
-- Kundenbelege laufen über den Druckdialog. Dessen Fehlerbehandlung,
+- Die nächsten Prüfschritte verwenden die Einstellung **Druckdialog**. Fehlerbehandlung,
   Nachdruck als Kopie und die Sperre gegen doppelte Buchung liegen in der
   Belegansicht. Dieses Protokoll prüft sie mit (Schritte 8, 10 und 13).
 - Pin 5, Impulslängen anderer Laden, serielle, Bluetooth- und
@@ -266,7 +266,10 @@ und mit **Karte manuell** prüfen. Im manuellen Fall darf die Kasse keinen
 Terminalauftrag senden. Nach unterbrochener Reservierung und nach Storno
 Zahlungsweg und Ergebnis am Gerät abgleichen.
 
-### Direktdruck unter Windows – Abnahme offen
+## 7. Direktdruck unter Windows – Abnahme offen
+
+Die signierte Ausgabe beim vorgesehenen Abnahmetermin mit einem regulär
+ausgestellten Beleg prüfen. Keine fiktiven Umsätze im Echtbetrieb erzeugen.
 
 1. Treiber mit deaktivierter Lade prüfen, Gerätetest bestätigen und unter
    **Schicht → Einstellungen** Direktdruck wählen. Den Papierlauf und
