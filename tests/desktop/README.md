@@ -17,7 +17,7 @@ npm run test:desktop
 ```
 
 `npm run test:desktop` prüft das vorhandene Release-Binary
-`src-tauri/target/release/imbuss-bude`. Ein neuer Build ist nur nach
+`src-tauri/target/release/imbuss`. Ein neuer Build ist nur nach
 Änderungen an App oder Rust nötig. Ein Lauf dauert auf einem freien Rechner
 mit dem Katalogtest etwa zwei bis drei Minuten. Bei kürzeren Zeitlimits
 lassen sich dieselben Prüfungen in zwei Gruppen starten.

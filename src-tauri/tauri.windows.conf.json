@@ -3,11 +3,11 @@
   "bundle": {
     "active": true,
     "targets": ["nsis"],
-    "publisher": "Imbuss-bude",
+    "publisher": "Imbuss",
     "category": "Business",
     "shortDescription": "Offline-Kassensystem für den Imbissstand",
     "longDescription": "Touch-Kasse für den Imbissstand mit lokaler Datenhaltung, Belegdruck und österreichischer Registrierkassen-Signatur. Läuft ohne Internetverbindung.",
-    "copyright": "Imbuss-bude",
+    "copyright": "Imbuss",
     "windows": {
       "allowDowngrades": false,
       "webviewInstallMode": {

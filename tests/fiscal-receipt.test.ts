@@ -61,7 +61,7 @@ const FISCAL = {
   zero: fiscal('zero', BMF.zero, '2016-03-17T09:03:14.000Z'),
 }
 
-const business = { name: 'Imbuss-Bude am Markt', address: 'Marktplatz 1\n1010 Wien', registerId: 'K1' }
+const business = { name: 'Imbuss am Markt', address: 'Marktplatz 1\n1010 Wien', registerId: 'K1' }
 
 function text(wrapper: VueWrapper): string {
   return wrapper.text().replace(/\u00a0/g, ' ').replace(/\s+/g, ' ')

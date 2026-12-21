@@ -172,7 +172,7 @@ function productionStatus(extra: Partial<FiscalStatus> = {}): Partial<FiscalStat
   const start: FiscalReceipt = { receiptNumber: 'B-0', kind: 'start', createdAt: '2026-12-01T08:00:00.000Z', totalCents: 0, qrPayload: '_R1-AT1_IMBISS-01_B-0', signatureFailed: false }
   return {
     mode: 'production',
-    business: { name: 'Imbuss-Bude', address: 'Hauptplatz 1, 8010 Graz', taxNumber: '12-345/6789' },
+    business: { name: 'Imbuss', address: 'Hauptplatz 1, 8010 Graz', taxNumber: '12-345/6789' },
     registerId: 'IMBISS-01',
     signer: { optionId: 'card', state: 'ok', certificateSerial: '3d1c9a7f', issuer: 'Test-CA', validUntil: '2029-01-01T00:00:00.000Z', checkedAt: '2026-12-01T08:00:00.000Z', message: null },
     aesChecksum: 'Ab12Cd',
@@ -194,7 +194,7 @@ async function mountPanel(memory: ReturnType<typeof createStorage>) {
 
 async function fillBusiness(wrapper: VueWrapper, registerId = 'IMBISS-01') {
   const inputs = wrapper.findAll('.business-form input')
-  await inputs[0]!.setValue('Imbuss-Bude')
+  await inputs[0]!.setValue('Imbuss')
   await inputs[1]!.setValue('12-345/6789')
   await inputs[2]!.setValue('Hauptplatz 1, 8010 Graz')
   await inputs[3]!.setValue(registerId)
@@ -241,7 +241,7 @@ describe('Geführte Inbetriebnahme', () => {
     await flushPromises()
     expect(memory.storage.configure).toHaveBeenCalledWith({
       step: 'business',
-      business: { name: 'Imbuss-Bude', address: 'Hauptplatz 1, 8010 Graz', taxNumber: '12-345/6789' },
+      business: { name: 'Imbuss', address: 'Hauptplatz 1, 8010 Graz', taxNumber: '12-345/6789' },
       registerId: 'IMBISS-01',
     })
 
@@ -326,7 +326,7 @@ describe('Geführte Inbetriebnahme', () => {
     await flushPromises()
     expect(wrapper.find('.fiscal-error').text()).toBe('Speicher gesperrt.')
     expect((wrapper.find('.register-input').element as HTMLInputElement).value).toBe('IMBISS-01')
-    expect((wrapper.findAll('.business-form input')[0]!.element as HTMLInputElement).value).toBe('Imbuss-Bude')
+    expect((wrapper.findAll('.business-form input')[0]!.element as HTMLInputElement).value).toBe('Imbuss')
 
     delete memory.fail.configure
     await wrapper.find('.business-form').trigger('submit')

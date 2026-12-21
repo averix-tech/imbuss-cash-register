@@ -1,4 +1,4 @@
-//! Lokale, offline nutzbare SQLite-Verkaufsablage für die Imbuss-bude.
+//! Lokale, offline nutzbare SQLite-Verkaufsablage für Imbuss.
 //!
 //! Speichert Verkäufe, Zahlungen, USt-Aufschlüsselung, Parkbestellungen und
 //! Stornierungen atomar. Jede Buchung trägt eine eindeutige `request_id`; ein

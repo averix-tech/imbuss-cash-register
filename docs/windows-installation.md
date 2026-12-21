@@ -1,4 +1,4 @@
-# Imbuss-bude auf Windows-Touchterminals
+# Imbuss auf Windows-Touchterminals
 
 Diese Anleitung beschreibt Bau, Installation ohne Netz, Start, Update,
 Deinstallation und Abnahme der Kasse auf einem Windows-x64-Terminal. Bedienung,
@@ -19,8 +19,8 @@ RKSV-Inbetriebnahme und Datensicherung stehen im [Standhandbuch](standhandbuch.m
 
 | Datei | Zweck |
 | --- | --- |
-| `Imbuss-bude_<Version>_x64-setup.exe` | Deutscher Installer (NSIS) mit Programm, Oberfläche und WebView2-Offline-Installer |
-| `Imbuss-bude_<Version>_x64-setup.exe.sha256` | SHA-256-Prüfsumme des Installers |
+| `Imbuss_<Version>_x64-setup.exe` | Deutscher Installer (NSIS) mit Programm, Oberfläche und WebView2-Offline-Installer |
+| `Imbuss_<Version>_x64-setup.exe.sha256` | SHA-256-Prüfsumme des Installers |
 | `scripts/windows/verify-installer.ps1` | Prüft die Prüfsumme offline am Terminal |
 | `scripts/windows/check-terminal.ps1` | Prüft Windows, WebView2, Bildschirm, Touch, Smartcard-Dienst, Kartenleser, Drucker und Datenordner |
 
@@ -31,8 +31,8 @@ ein Server benötigt.
 Eigenschaften des Installers:
 
 - Windows 10 ab Version 1809 oder Windows 11, jeweils x64.
-- Installation für alle Benutzer nach `C:\Program Files\Imbuss-bude`
-  (Administratorrechte nötig). Startmenü- und Desktopverknüpfung „Imbuss-bude“.
+- Installation für alle Benutzer nach `C:\Program Files\Imbuss`
+  (Administratorrechte nötig). Startmenü- und Desktopverknüpfung „Imbuss“.
 - Fehlt die WebView2-Laufzeit, installiert der Installer sie offline aus der
   eingebetteten Microsoft-Datei. Dadurch ist der Installer rund 290 MB groß,
   das Programm selbst etwa 15 MB.
@@ -96,13 +96,13 @@ Das ruft `scripts\windows\build-installer.ps1` auf und führt aus:
 Ergebnis:
 
 ```
-src-tauri\target\x86_64-pc-windows-msvc\release\bundle\nsis\Imbuss-bude_<Version>_x64-setup.exe
-src-tauri\target\x86_64-pc-windows-msvc\release\bundle\nsis\Imbuss-bude_<Version>_x64-setup.exe.sha256
+src-tauri\target\x86_64-pc-windows-msvc\release\bundle\nsis\Imbuss_<Version>_x64-setup.exe
+src-tauri\target\x86_64-pc-windows-msvc\release\bundle\nsis\Imbuss_<Version>_x64-setup.exe.sha256
 ```
 
 Derselbe Ablauf läuft im GitHub-Workflow `.github/workflows/windows-release.yml`
 (manuell, bei Tags `v*` und bei Änderungen an Tauri- oder Builddateien). Das
-Artefakt `imbuss-bude-windows-x64-<Commit>` enthält Installer, Prüfsumme, Prüfhilfen und Handbücher und
+Artefakt `imbuss-windows-x64-<Commit>` enthält Installer, Prüfsumme, Prüfhilfen und Handbücher und
 wird 30 Tage aufbewahrt. Der Job installiert die Kasse auf dem frischen
 Windows-Runner und prüft, ob Fenster, Datenbanken und Kontrollstand erscheinen.
 Der Runner hat Netz und ersetzt die Offline-Abnahme in Abschnitt 8 nicht. Gleiche Quellen, gleiche Sperrdateien und gleiche
@@ -144,7 +144,7 @@ gilt: nur Installer verwenden, deren Prüfsumme mit der aus dem Buildjob
 2. USB-Stick einstecken. PowerShell öffnen und die Prüfsumme kontrollieren:
 
    ```powershell
-   powershell -ExecutionPolicy Bypass -File E:\verify-installer.ps1 -Path E:\Imbuss-bude_0.1.1_x64-setup.exe
+   powershell -ExecutionPolicy Bypass -File E:\verify-installer.ps1 -Path E:\Imbuss_0.1.1_x64-setup.exe
    ```
 
    Nur bei „Prüfsumme stimmt.“ und Übereinstimmung mit dem separat bezogenen Buildwert fortfahren. Eine mitgelieferte Prüfsumme allein belegt keine Herkunft.
@@ -153,11 +153,11 @@ gilt: nur Installer verwenden, deren Prüfsumme mit der aus dem Buildjob
    Administratorkonto bestätigen.
 4. Den Schritten des deutschen Installers folgen. Fehlt WebView2, wird sie
    still aus dem Installer nachinstalliert. Das dauert bis zu einige Minuten.
-5. Am Ende „Imbuss-bude ausführen“ aktiviert lassen oder die Kasse über die
+5. Am Ende „Imbuss ausführen“ aktiviert lassen oder die Kasse über die
    Desktopverknüpfung starten.
 
 Unbeaufsichtigte Installation durch Administratoren:
-`Imbuss-bude_0.1.1_x64-setup.exe /S`. Der Rechner benötigt auch dafür kein Netz.
+`Imbuss_0.1.1_x64-setup.exe /S`. Der Rechner benötigt auch dafür kein Netz.
 
 ## 5. Erster Start und Einrichtung
 
@@ -211,12 +211,18 @@ Unbeaufsichtigte Installation durch Administratoren:
 Ein Update ersetzt nur das Programmverzeichnis. Der Datenordner bleibt
 erhalten, die Kasse übernimmt Datenbanken und Einstellungen beim Start.
 
+Beim ersten Wechsel auf den Namen **Imbuss** kann Windows die frühere
+Version als separate Anwendung führen. Nach der Sicherung die bisherige
+Kasse schließen und die alte Programmversion über **Installierte Apps**
+deinstallieren, falls sie noch vorhanden ist. Den Datenordner unverändert
+lassen und Imbuss mit demselben Windows-Benutzerkonto starten.
+
 1. Update außerhalb der Öffnungszeiten durchführen. Schicht abschließen,
    Tagesbericht erstellen.
 2. Unter **Schicht → Datensicherung** eine geschützte Sicherung auf einem
    getrennten Medium erstellen und mit **Diese Datei jetzt prüfen**
    bestätigen.
-3. Kasse beenden. Läuft `imbuss-bude.exe` noch, fordert der Installer zum
+3. Kasse beenden. Läuft `imbuss.exe` noch, fordert der Installer zum
    Beenden auf. Die Kasse nicht über den Task-Manager abschießen, solange
    ein Verkauf offen ist.
 4. Prüfsumme des neuen Installers kontrollieren (Abschnitt 4, Schritt 2) und
@@ -233,7 +239,7 @@ einem Ersatzgerät“ vorgehen.
 
 ## 7. Deinstallation
 
-**Einstellungen → Apps → Installierte Apps → Imbuss-bude → Deinstallieren.**
+**Einstellungen → Apps → Installierte Apps → Imbuss → Deinstallieren.**
 
 - Programmdateien, Verknüpfungen und Registrierungseinträge werden entfernt.
 - Der Datenordner `%LOCALAPPDATA%\at.imbuss-bude.kasse` **bleibt immer
@@ -254,7 +260,7 @@ Datum, Ergebnis und Kürzel protokollieren.
 
 **Ausgangslage:** frisch installiertes Windows 10 (ab 1809) oder 11 x64 mit
 Touchbildschirm, Bondrucker samt Kassenlade, PC/SC-Kartenleser. Keine frühere
-Imbuss-bude-Installation, kein Datenordner. Netzwerk getrennt.
+Imbuss-Installation, kein Datenordner. Netzwerk getrennt.
 
 | Nr. | Prüfung | Erwartung |
 | --- | --- | --- |

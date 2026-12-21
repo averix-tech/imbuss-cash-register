@@ -1,4 +1,4 @@
-# Standhandbuch – Imbuss-bude
+# Standhandbuch – Imbuss
 
 Betriebshandbuch für das Standpersonal und die Standleitung. Die knappe
 Fassung zum Aushängen ist die [Kurzanleitung](kurzanleitung.md).
@@ -423,7 +423,7 @@ Erscheint **Zahlung abgleichen** oder **Buchungsstatus ungeklärt**:
 
 ### 15.6 Speicherfehler
 
-- **Beim Start** erscheint „Imbuss-bude – Speicherfehler“ mit „Die Kasse ist
+- **Beim Start** erscheint „Imbuss – Speicherfehler“ mit „Die Kasse ist
   nicht bereit.“: Speicherplatz und Datenträger prüfen, dann **Erneut prüfen**.
   **Beenden** schließt die Kasse. Nicht kassieren, solange der Fehler besteht.
 - **Im Betrieb** („Speicherstatus ungeklärt“, „Bitte prüfen Sie den lokalen

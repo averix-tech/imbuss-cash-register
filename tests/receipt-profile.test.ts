@@ -8,7 +8,7 @@ import type { ReceiptBusiness } from '../app/components/receipts/receipt'
 enableAutoUnmount(afterEach)
 afterEach(() => vi.restoreAllMocks())
 
-const saved: ReceiptBusiness = { name: 'Imbuss-Bude am Markt', address: 'Marktplatz 1, 1010 Wien', registerId: 'K1' }
+const saved: ReceiptBusiness = { name: 'Imbuss am Markt', address: 'Marktplatz 1, 1010 Wien', registerId: 'K1' }
 
 /** Steuerbares Versprechen, um Zwischenzustände (Laden, Speichern) zu prüfen. */
 function deferred<T>() {

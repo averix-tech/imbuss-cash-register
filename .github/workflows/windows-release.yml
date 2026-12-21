@@ -91,7 +91,7 @@ jobs:
       - name: Installer hochladen
         uses: actions/upload-artifact@v4
         with:
-          name: imbuss-bude-windows-x64-${{ github.sha }}
+          name: imbuss-windows-x64-${{ github.sha }}
           path: |
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe
             src-tauri/target/x86_64-pc-windows-msvc/release/bundle/nsis/*-setup.exe.sha256

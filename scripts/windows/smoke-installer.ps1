@@ -8,7 +8,7 @@ if ($env:GITHUB_ACTIONS -ne 'true' -or $env:IMBUSS_RUNNER_ENVIRONMENT -ne 'githu
   throw 'Installationstest nur auf einem gehosteten Windows-Runner ausführen.'
 }
 
-$root = Join-Path $env:ProgramFiles 'Imbuss-bude'
+$root = Join-Path $env:ProgramFiles 'Imbuss'
 $data = Join-Path $env:LOCALAPPDATA 'at.imbuss-bude.kasse'
 if ((Test-Path -LiteralPath $root) -or (Test-Path -LiteralPath $data)) {
   throw 'Installation oder Bestand vorhanden. Test abgebrochen.'
@@ -19,7 +19,7 @@ if ($installer.ExitCode -ne 0) { throw "Installationsfehler $($installer.ExitCod
 
 # Ein laufender Prozess allein reicht nicht. Erst der Aufruf aus der
 # eingebetteten Vue-Oberfläche legt beide Datenbanken und den Kontrollstand an.
-$program = Join-Path $root 'imbuss-bude.exe'
+$program = Join-Path $root 'imbuss.exe'
 $app = Start-Process -FilePath $program -PassThru
 try {
   $deadline = (Get-Date).AddSeconds(60)

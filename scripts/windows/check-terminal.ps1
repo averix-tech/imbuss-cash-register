@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  Prüft ein Windows-Kassenterminal auf die Voraussetzungen der Imbuss-bude-Kasse.
+  Prüft ein Windows-Kassenterminal auf die Voraussetzungen der Imbuss-Kasse.
 
 .DESCRIPTION
   Nur lesend, ohne Netz und ohne Administratorrechte. Prüft Windows-Version
@@ -23,7 +23,7 @@ Set-StrictMode -Version Latest
 $ErrorActionPreference = 'Stop'
 
 $BundleId = 'at.imbuss-bude.kasse'
-$ProductName = 'Imbuss-bude'
+$ProductName = 'Imbuss'
 $MinWidth = 940
 $MinHeight = 640
 $script:Failed = $false
@@ -44,7 +44,7 @@ function Get-RegistryValue {
   }
 }
 
-Write-Host "Imbuss-bude · Terminalprüfung $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
+Write-Host "Imbuss · Terminalprüfung $(Get-Date -Format 'yyyy-MM-dd HH:mm')"
 Write-Host "Rechner: $env:COMPUTERNAME  Benutzer: $env:USERNAME"
 Write-Host ''
 

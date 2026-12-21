@@ -1028,7 +1028,7 @@ function checkout() {
     </div>
     <header class="topbar" :inert="!!modal">
       <img src="/stand.svg" width="40" height="40" alt="">
-      <h1>Imbuss-bude</h1>
+      <h1>Imbuss</h1>
       <span class="mode-badge" :class="{ active: mode === 'RKSV aktiv', failure: mode === 'Signaturausfall' }" aria-live="polite">{{ mode }}</span>
       <button v-if="storage?.operations" class="nav-button operations" :disabled="locked" @click="error = ''; modal = 'operations'">
         <Store :size="19" /> Schicht<span class="shift-dot" :class="{ opened: shiftOpen }" :aria-label="shiftOpen ? 'offen' : 'geschlossen'" />

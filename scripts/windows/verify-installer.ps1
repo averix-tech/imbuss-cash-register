@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  Prüft die SHA-256-Prüfsumme und die Signatur eines Imbuss-bude-Installers.
+  Prüft die SHA-256-Prüfsumme und die Signatur eines Imbuss-Installers.
 
 .DESCRIPTION
   Liest die daneben liegende Datei "<installer>.sha256" (Format von
@@ -9,7 +9,7 @@
   übereinstimmender Prüfsumme.
 
 .EXAMPLE
-  powershell -ExecutionPolicy Bypass -File verify-installer.ps1 -Path "E:\Imbuss-bude_0.1.1_x64-setup.exe"
+  powershell -ExecutionPolicy Bypass -File verify-installer.ps1 -Path "E:\Imbuss_0.1.1_x64-setup.exe"
 #>
 [CmdletBinding()]
 param(

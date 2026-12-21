@@ -1,11 +1,11 @@
 #!/usr/bin/env bash
-# Simulierter Verkaufstag an der gebauten Tauri-Release-App (Imbuss-bude).
+# Simulierter Verkaufstag an der gebauten Tauri-Release-App (Imbuss).
 # Voraussetzung: vorher `npm run desktop:build` ausgeführt haben.
 set -euo pipefail
 
 SCRIPT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")" && pwd)"
 PROJECT_ROOT="$(cd -- "$SCRIPT_DIR/../.." && pwd)"
-BINARY="${IMBUSS_BINARY:-$PROJECT_ROOT/src-tauri/target/release/imbuss-bude}"
+BINARY="${IMBUSS_BINARY:-$PROJECT_ROOT/src-tauri/target/release/imbuss}"
 export IMBUSS_BINARY="$BINARY"
 
 for tool in dbus-run-session python3 Xvfb xvfb-run xauth xdotool scrot prlimit pgrep; do

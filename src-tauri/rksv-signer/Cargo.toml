@@ -3,7 +3,7 @@ name = "rksv-signer"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "Offline-Signatur über die A-Trust a.sign RK CHIP (PC/SC, ES256) für die Imbuss-Bude-Kasse"
+description = "Offline-Signatur über die A-Trust a.sign RK CHIP (PC/SC, ES256) für die Imbuss-Kasse"
 
 [features]
 default = []

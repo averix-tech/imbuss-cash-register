@@ -1,5 +1,5 @@
 [package]
-name = "imbuss-bude"
+name = "imbuss"
 version = "0.1.1"
 edition = "2021"
 publish = false

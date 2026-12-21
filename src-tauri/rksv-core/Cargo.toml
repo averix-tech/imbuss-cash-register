@@ -3,7 +3,7 @@ name = "rksv-core"
 version = "0.1.0"
 edition = "2021"
 publish = false
-description = "RKSV-Beleglogik (R1): Belegaufbereitung, Verkettung, Umsatzzähler und DEP für die Imbuss-Bude-Kasse"
+description = "RKSV-Beleglogik (R1): Belegaufbereitung, Verkettung, Umsatzzähler und DEP für die Imbuss-Kasse"
 
 [dependencies]
 aes = "0.8"

@@ -269,7 +269,7 @@ fn fiscal(
             } else {
                 "Demomodus"
             };
-            let _ = window.set_title(&format!("Imbuss-bude · {mode}"));
+            let _ = window.set_title(&format!("Imbuss · {mode}"));
         }
     }
     Ok(result)
@@ -323,7 +323,7 @@ fn storage_ready(app: &tauri::App) -> bool {
         }
         // Reiner Text: Das Laden von Theme-Symbolen kann temporäre Dateien erfordern.
         let dialog = Dialog::with_buttons(
-            Some("Imbuss-bude – Speicherfehler"),
+            Some("Imbuss – Speicherfehler"),
             None::<&gtk::Window>,
             DialogFlags::MODAL,
             &[

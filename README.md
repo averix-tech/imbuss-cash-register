@@ -1,8 +1,8 @@
-# Imbuss-bude
+# Imbuss
 
 Deutschsprachige Offline-Kasse für einen österreichischen Imbissstand.
 
-![Imbuss-bude im Demomodus mit einer Beispielbestellung auf dem Touchscreen einer Registrierkasse](docs/kassenansicht.png)
+![Imbuss im Demomodus mit einer Beispielbestellung auf dem Touchscreen einer Registrierkasse](docs/kassenansicht.png)
 
 Die Kasse startet im Demomodus. Die [RKSV-Inbetriebnahme](#rksv-inbetriebnahme)
 verbindet eine lokale Signaturkarte und schaltet den Echtbetrieb erst nach
@@ -52,7 +52,7 @@ Danach startet `npm run desktop` die Entwicklungsfassung mit lokalem Nuxt-Server
 
 ```sh
 CARGO_NET_OFFLINE=true npm_config_offline=true npm run desktop:build
-./src-tauri/target/release/imbuss-bude
+./src-tauri/target/release/imbuss
 ```
 
 Die Befehle gelten für Linux. Der Build bettet die statische Oberfläche samt

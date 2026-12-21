@@ -11,7 +11,7 @@ import type { SaleRecord } from '../app/components/register/types'
 enableAutoUnmount(afterEach)
 afterEach(() => vi.restoreAllMocks())
 
-const business = { name: 'Imbuss-Bude am Markt', address: 'Marktplatz 1\n1010 Wien', registerId: 'K1' }
+const business = { name: 'Imbuss am Markt', address: 'Marktplatz 1\n1010 Wien', registerId: 'K1' }
 
 function normalize(text: string): string {
   return text.replace(/\u00a0/g, ' ').replace(/\s+/g, ' ')
@@ -134,7 +134,7 @@ it('zeigt den Originalbeleg mit Betriebsdaten, Split, Rabatt und USt inkl. 4,9 %
   expect(text).toContain('DEMO – KEIN FISKALBELEG')
   expect(paper.findAll('.receipt-demo')).toHaveLength(2)
   expect(text).not.toContain('KOPIE')
-  expect(text).toContain('Imbuss-Bude am Markt')
+  expect(text).toContain('Imbuss am Markt')
   expect(text).toContain('Marktplatz 1')
   expect(text).toContain('1010 Wien')
   expect(text).toContain('Kasse: K1')

@@ -131,4 +131,4 @@ CREATE TABLE IF NOT EXISTS receipt_profiles (
     address TEXT NOT NULL,
     register_id TEXT NOT NULL
 );
-INSERT OR IGNORE INTO receipt_profiles VALUES (1, 'Imbuss-bude', 'Demostand 1, 1010 Wien', 'DEMO-01');
+INSERT OR IGNORE INTO receipt_profiles VALUES (1, 'Imbuss', 'Demostand 1, 1010 Wien', 'DEMO-01');

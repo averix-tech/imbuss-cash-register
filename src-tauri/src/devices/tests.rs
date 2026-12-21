@@ -248,7 +248,7 @@ fn test_print_sends_exactly_one_marked_ticket() {
     assert_eq!(submitted.len(), 1);
     let (printer, document, data) = &submitted[0];
     assert_eq!(printer, PRINTER);
-    assert_eq!(document, "Imbuss-bude Gerätetest");
+    assert_eq!(document, "Imbuss Gerätetest");
     assert!(contains(data, &escpos::text("GERÄTETEST")));
     assert!(contains(data, b"KEIN BELEG"));
     assert!(contains(data, &escpos::text("UNVERKÄUFLICH")));
@@ -307,7 +307,7 @@ fn drawer_sends_only_the_fixed_pulse_once() {
         .unwrap();
     let submitted = spooler.submitted.borrow();
     assert_eq!(submitted.len(), 1);
-    assert_eq!(submitted[0].1, "Imbuss-bude Kassenlade");
+    assert_eq!(submitted[0].1, "Imbuss Kassenlade");
     assert_eq!(submitted[0].2, vec![0x1B, 0x70, 0x00, 0x19, 0xFA]);
 }
 

@@ -1,4 +1,4 @@
-# Kurzanleitung Schicht – Imbuss-bude
+# Kurzanleitung Schicht – Imbuss
 
 Zum Ausdrucken und Aufhängen neben der Kasse. Ausführlich: [Standhandbuch](standhandbuch.md).
 

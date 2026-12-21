@@ -1,6 +1,6 @@
 ﻿<#
 .SYNOPSIS
-  Baut den deutschen Windows-Installer (NSIS, x64) der Imbuss-bude-Kasse.
+  Baut den deutschen Windows-Installer (NSIS, x64) der Imbuss-Kasse.
 
 .DESCRIPTION
   Reproduzierbarer Release-Build auf einem Windows-x64-Buildrechner:

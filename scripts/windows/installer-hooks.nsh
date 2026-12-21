@@ -1,4 +1,4 @@
-; Ergänzungen zum NSIS-Installer der Imbuss-bude-Kasse (Tauri 2).
+; Ergänzungen zum NSIS-Installer der Imbuss-Kasse (Tauri 2).
 ;
 ; Die Kassendaten liegen pro Windows-Benutzer unter
 ; %LOCALAPPDATA%\at.imbuss-bude.kasse (Umsätze, Journal, RKSV-Daten,

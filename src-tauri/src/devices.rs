@@ -241,7 +241,7 @@ pub mod escpos {
     const CUT: [u8; 4] = [0x1D, 0x56, 0x42, 0x00];
 
     /// Inhalt des QR-Codes auf dem Testbon. Kein Belegformat, nichts Verwertbares.
-    pub const QR_CONTENT: &[u8] = b"IMBUSS-BUDE GERAETETEST - KEIN BELEG";
+    pub const QR_CONTENT: &[u8] = b"IMBUSS GERAETETEST - KEIN BELEG";
 
     /// QR-Code Modell 2, Modulgröße 6, Fehlerkorrektur M (GS ( k).
     fn qr(out: &mut Vec<u8>, content: &[u8]) {
@@ -616,7 +616,7 @@ impl Station<'_> {
         deliver(
             self.transport,
             printer,
-            "Imbuss-bude Gerätetest",
+            "Imbuss Gerätetest",
             &ticket,
             self.patience,
         )
@@ -633,7 +633,7 @@ impl Station<'_> {
         deliver(
             self.transport,
             printer,
-            "Imbuss-bude Kassenlade",
+            "Imbuss Kassenlade",
             &escpos::DRAWER_PULSE,
             self.patience,
         )

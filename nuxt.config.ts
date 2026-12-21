@@ -5,7 +5,7 @@ export default defineNuxtConfig({
   telemetry: false,
   app: {
     head: {
-      title: 'Imbuss-bude · Demomodus',
+      title: 'Imbuss · Demomodus',
       htmlAttrs: { lang: 'de-AT' },
       link: [{ rel: 'icon', href: '/stand.svg' }],
     },

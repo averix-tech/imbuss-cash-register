@@ -140,7 +140,7 @@ function ledger(extra: Record<string, unknown> = {}) {
 function receipts(request: ReturnType<typeof createSaleRequest>, saleId: number) {
   return async () => ({
     ...request, ...createSaleResult(request, saleId), createdAt: '2026-12-19T11:30:00Z',
-    business: { name: 'Imbuss-bude Hauptplatz', address: 'Hauptplatz 1, 1010 Wien', registerId: 'DEMO-1' },
+    business: { name: 'Imbuss Hauptplatz', address: 'Hauptplatz 1, 1010 Wien', registerId: 'DEMO-1' },
     isReversal: false, isReversed: false, reversalReason: null, reversedBySaleId: null,
   })
 }

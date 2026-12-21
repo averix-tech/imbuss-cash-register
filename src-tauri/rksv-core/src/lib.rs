@@ -1,6 +1,6 @@
 //! # rksv-core
 //!
-//! Reine RKSV-Beleglogik (Algorithmensuite R1) für die Imbuss-Bude-Kasse:
+//! Reine RKSV-Beleglogik (Algorithmensuite R1) für die Imbuss-Kasse:
 //! Belegaufbereitung, JWS-Signatureingabe, QR-Nutzdaten, Verkettung,
 //! AES-256-ICM-Umsatzzähler, AES-Prüfwert und DEP-Export samt Prüfung.
 //!

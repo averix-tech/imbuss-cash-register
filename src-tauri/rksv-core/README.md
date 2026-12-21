@@ -2,7 +2,7 @@
 
 Eigenständige, rein funktionale Rust-Bibliothek für die österreichische
 Registrierkassensicherheitsverordnung (RKSV, Algorithmensuite **R1**) der
-Imbuss-Bude-Kasse. Keine Datenbank, keine Geräte, keine eingebauten Schlüssel:
+Imbuss-Kasse. Keine Datenbank, keine Geräte, keine eingebauten Schlüssel:
 die Kasse übergibt Identität, gespeicherten Kettenzustand und Beträge und
 bekommt Signatureingabe, fertigen Beleg und Folgezustand zurück.
 

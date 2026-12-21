@@ -19,7 +19,7 @@ from gi.repository import Gtk, Gdk
 
 ROOT = Path(__file__).resolve().parents[2]
 # IMBUSS_BINARY erlaubt einen Release-Build aus einem anderen Zielverzeichnis.
-BINARY = Path(os.environ.get("IMBUSS_BINARY") or ROOT / "src-tauri/target/release/imbuss-bude")
+BINARY = Path(os.environ.get("IMBUSS_BINARY") or ROOT / "src-tauri/target/release/imbuss")
 APP_ID = json.loads((ROOT / "src-tauri/tauri.conf.json").read_text())["identifier"]
 PRODUCTS = {p["productId"]: p for p in json.loads((ROOT / "app/domain/products.json").read_text())}
 FOOD = bytes.fromhex("ffebd4")
@@ -132,7 +132,7 @@ def quiet(proc):
 
 def main_window(proc):
     def find_main():
-        result = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "Imbuss-bude.*Demomodus"],
+        result = subprocess.run(["xdotool", "search", "--onlyvisible", "--name", "Imbuss.*Demomodus"],
                                 capture_output=True, text=True, timeout=5)
         return result.stdout.strip() if result.returncode == 0 else None
     wait_for(proc, find_main, "Hauptfenster fehlt")
@@ -160,12 +160,12 @@ def startup_errors():
     step("Speicherfehler beim Start")
     for path, limit in [("/sys", False), (tmp / "tiny", True)]:
         with launch(path, limit):
-            xdo("search", "--sync", "--onlyvisible", "--name", "Imbuss-bude – Speicherfehler")
+            xdo("search", "--sync", "--onlyvisible", "--name", "Imbuss – Speicherfehler")
     # Den Fehler beheben und im selben Prozess erneut prüfen.
     path = tmp / "retry"
     path.touch()
     with launch(path) as proc:
-        wid = xdo("search", "--sync", "--onlyvisible", "--name", "Imbuss-bude – Speicherfehler")
+        wid = xdo("search", "--sync", "--onlyvisible", "--name", "Imbuss – Speicherfehler")
         path.unlink()
         geometry = dict(line.split("=", 1) for line in xdo("getwindowgeometry", "--shell", wid).splitlines())
         click(int(geometry["X"]) + int(geometry["WIDTH"]) - 60,
@@ -287,7 +287,7 @@ def enter(proc, x, y, value):
     actual = None
     for _ in range(2):
         tap(x, y, effect=False)
-        window = xdo("search", "--onlyvisible", "--name", "Imbuss-bude.*Demomodus").splitlines()
+        window = xdo("search", "--onlyvisible", "--name", "Imbuss.*Demomodus").splitlines()
         assert xdo("getwindowfocus") in window, "Kassenfenster hat keinen Tastaturfokus"
         xdo("key", "ctrl+a")
         xdo("type", "--delay", 75, value)
@@ -434,7 +434,7 @@ def print_dialog_closed(proc, wid):
     wait_for(proc, gone, "Systemdruckdialog schließt nicht")
     # Ohne Fenstermanager bleibt der Fokus nach dem GTK-Dialog teils auf
     # dem Root-Fenster. Escape muss sicher wieder die Kasse erreichen.
-    wid = xdo("search", "--onlyvisible", "--name", "Imbuss-bude.*Demomodus").splitlines()[0]
+    wid = xdo("search", "--onlyvisible", "--name", "Imbuss.*Demomodus").splitlines()[0]
     xdo("windowfocus", "--sync", wid)
 
 
@@ -837,7 +837,7 @@ def catalog_and_archive():
 
 def review_phase_two(proc, directory):
     """Ohne Parkreferenz bleibt die Kasse bis zur unabhängigen Prüfung gesperrt."""
-    wid = xdo("search", "--sync", "--onlyvisible", "--name", "Imbuss-bude.*Demomodus").splitlines()[0]
+    wid = xdo("search", "--sync", "--onlyvisible", "--name", "Imbuss.*Demomodus").splitlines()[0]
     xdo("windowsize", "--sync", wid, 1024, 768)
     xdo("windowfocus", wid)
     wait_screen(proc, lambda rgb: rgb.count(bytes.fromhex("fff4de")) > 10000, "Bestandsprüfung fehlt")

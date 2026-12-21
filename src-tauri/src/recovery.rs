@@ -22,6 +22,7 @@ pub(crate) const CHECK: &str =
 // einem privaten Ordner. Erst nach dauerhaftem Eigentumsvermerk darf
 // restore_protected darin seine Kopien und die Probeöffnung anlegen.
 const OWNER: &str = ".imbuss-uebernahme";
+// Das Format bleibt stabil, damit auch abgebrochene Importe älterer Versionen erkannt werden.
 const SIGN: &[u8] = b"Imbuss-bude import v1\n";
 pub(crate) struct ImportWorkspace(PathBuf);
 

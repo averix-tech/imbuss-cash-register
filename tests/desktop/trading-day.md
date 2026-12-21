@@ -20,7 +20,7 @@ Optional:
 
 - `--screenshot-dir /tmp/ordner` legt ein Bildschirmfoto des
   Soll-Ist-Abgleichs beim Kassensturz ab (nur Testdaten).
-- `IMBUSS_BINARY=/pfad/imbuss-bude` prüft einen Release-Build aus einem
+- `IMBUSS_BINARY=/pfad/imbuss` prüft einen Release-Build aus einem
   anderen Zielverzeichnis, zum Beispiel nach
   `CARGO_TARGET_DIR=/tmp/imbuss-target npx tauri build --no-bundle`.
   Dieselbe Variable gilt auch für `offline-sale.sh`.

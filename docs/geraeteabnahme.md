@@ -194,7 +194,7 @@ Betrieb nehmen.
 | Nr. | Durchführung | Erwartung | Ergebnis | Bemerkung |
 | --- | --- | --- | --- | --- |
 | 1 | Geräte: Drucker wählen, Lade **aus**, speichern. Testbon drucken | Genau ein Bon „GERÄTETEST – KEIN BELEG – UNVERKÄUFLICH“, Lade bleibt zu | ☐ bestanden ☐ nicht bestanden | |
-| 2 | Testbon prüfen | Umlaute „ÄÖÜ äöü ß €“ korrekt, Linealzeile vollständig auf 48 Zeichen, QR-Code mit dem Handy scanbar („IMBUSS-BUDE GERAETETEST - KEIN BELEG“), Bon sauber geschnitten | ☐ bestanden ☐ nicht bestanden | |
+| 2 | Testbon prüfen | Umlaute „ÄÖÜ äöü ß €“ korrekt, Linealzeile vollständig auf 48 Zeichen, QR-Code mit dem Handy scanbar („IMBUSS GERAETETEST - KEIN BELEG“), Bon sauber geschnitten | ☐ bestanden ☐ nicht bestanden | |
 | 3 | Bei deaktivierter Lade den Gerätetest ansehen | Hinweis „Keine Kassenlade eingerichtet. Dieser Test entfällt.“, Lade bleibt zu | ☐ bestanden ☐ nicht bestanden | |
 | 4 | Lade aktivieren, speichern, Testbon bestätigen, „Lade öffnen“ | Lade springt genau einmal auf, kein Papiervorschub | ☐ bestanden ☐ nicht bestanden | |
 | 5 | „Lade ist offen“ bestätigen, schließen, „Lade erneut öffnen“ zweimal schnell antippen und Öffnung bestätigen | Lade öffnet höchstens einmal | ☐ bestanden ☐ nicht bestanden | |
