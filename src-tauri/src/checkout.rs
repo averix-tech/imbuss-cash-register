@@ -636,6 +636,27 @@ impl Register {
         })
     }
 
+    pub fn get_settings(&self, dir: &Path) -> Result<crate::store::Settings, String> {
+        self.with_session(dir, Access::Read, |session| {
+            session.check_pair()?;
+            session.store.get_settings()
+        })
+    }
+
+    pub fn save_settings(
+        &self,
+        dir: &Path,
+        id: &str,
+        settings: crate::store::Settings,
+    ) -> Result<(), String> {
+        self.with_session(dir, Access::Settled, |session| {
+            if session.store.settings_saved(id, &settings)? {
+                return Ok(());
+            }
+            session.ledger_change(|store| store.save_settings(id, &settings))
+        })
+    }
+
     pub fn get_catalog(&self, dir: &Path) -> Result<Catalog, String> {
         self.with_session(dir, Access::Read, |session| {
             session.check_pair()?;
@@ -1454,7 +1475,7 @@ pub fn verify_backup(dir: &Path) -> Result<i64, String> {
     }
     // Schema 9 hat dasselbe Journal und dieselben Fiskaldaten. Die neue
     // Symbolspalte ergänzt erst die Probeöffnung auf einer separaten Kopie.
-    if !matches!(ensure_known_schema(&ledger)?, 9 | SCHEMA_VERSION) {
+    if !matches!(ensure_known_schema(&ledger)?, 9..=SCHEMA_VERSION) {
         return Err(INVALID.into());
     }
     check_journal_complete(&ledger).map_err(classified)?;

@@ -896,6 +896,7 @@ pub(super) fn ensure_request_unused(conn: &Connection, request_id: &str) -> Resu
             "SELECT EXISTS(SELECT 1 FROM sales WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM fiscal_receipts WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM shifts WHERE open_request_id = ?1 OR close_request_id = ?1) \
+             OR EXISTS(SELECT 1 FROM settings_requests WHERE request_id = ?1) \
              OR EXISTS(SELECT 1 FROM cash_movements WHERE request_id = ?1)",
             [request_id],
             |r| r.get(0),
@@ -1957,3 +1958,71 @@ impl Store {
 #[cfg(test)]
 #[path = "operations_tests.rs"]
 mod tests;
+
+#[derive(Clone, Copy, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub enum Keyboard {
+    #[default]
+    Auto,
+    Always,
+    Off,
+}
+
+#[derive(Clone, Default, PartialEq, Eq, Debug, Serialize, Deserialize)]
+#[serde(default, rename_all = "camelCase", deny_unknown_fields)]
+pub struct Settings {
+    pub keyboard: Keyboard,
+}
+
+fn replay_settings(conn: &Connection, id: &str, payload: &str) -> Result<Option<()>, String> {
+    validate_request_id(id)?;
+    let saved: Option<String> = conn
+        .query_row(
+            "SELECT payload FROM settings_requests WHERE request_id=?",
+            [id],
+            |r| r.get(0),
+        )
+        .optional()
+        .map_err(sql("Einstellungen konnten nicht geprüft werden"))?;
+    match saved {
+        None => Ok(None),
+        Some(value) if value == payload => Ok(Some(())),
+        _ => Err(REUSED_REQUEST.into()),
+    }
+}
+
+impl Store {
+    pub fn get_settings(&self) -> Result<Settings, String> {
+        let json: Option<String> = self
+            .lock()?
+            .query_row("SELECT value FROM settings WHERE key='register'", [], |r| {
+                r.get(0)
+            })
+            .optional()
+            .map_err(sql("Einstellungen konnten nicht gelesen werden"))?;
+        serde_json::from_str(json.as_deref().unwrap_or("{}"))
+            .map_err(|_| "Ungültige Einstellungen.".into())
+    }
+
+    pub fn settings_saved(&self, id: &str, settings: &Settings) -> Result<bool, String> {
+        let conn = self.lock()?;
+        Ok(replay_settings(
+            &conn,
+            id,
+            &serde_json::to_string(settings).map_err(|e| e.to_string())?,
+        )?
+        .is_some())
+    }
+
+    pub fn save_settings(&self, id: &str, settings: &Settings) -> Result<(), String> {
+        let payload = serde_json::to_string(settings).map_err(|e| e.to_string())?;
+        self.write_once(|tx| replay_settings(tx,id,&payload),|tx|{
+            ensure_request_unused(tx,id)?;
+            tx.execute("INSERT INTO settings_requests(request_id,payload) VALUES (?,?)",params![id,payload])
+                .map_err(sql("Buchungs-ID konnte nicht gespeichert werden"))?;
+            tx.execute("INSERT INTO settings(key,value) VALUES ('register',?) ON CONFLICT(key) DO UPDATE SET value=excluded.value",[&payload])
+                .map_err(sql("Einstellungen konnten nicht gespeichert werden"))?;
+            Ok(())
+        })
+    }
+}

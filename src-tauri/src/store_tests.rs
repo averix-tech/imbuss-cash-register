@@ -2863,7 +2863,7 @@ fn schema_nine_catalog_migrates_to_automatic_button_art() {
 
     let store = Store::open(&db.path).unwrap();
     assert_eq!(count(&db, "PRAGMA user_version"), SCHEMA_VERSION);
-    assert_eq!(SCHEMA_VERSION, 10);
+
     let migrated = store.get_catalog().unwrap();
     // Gleiche Daten, Reihenfolge und Revision; jedes Symbol auf Automatik.
     assert_eq!(migrated, customized);
@@ -3186,4 +3186,28 @@ fn interrupted_migration_from_schema_nine_keeps_previous_state() {
         );
     }
     let _ = fs::remove_dir_all(&base);
+}
+
+#[test]
+fn schema_ten_settings_migration_and_replay() {
+    let db = TempDb::new("einstellungen");
+    drop(Store::open(&db.path).unwrap());
+    exec(
+        &db,
+        "DROP TABLE settings_requests; DROP TABLE settings; PRAGMA user_version=10;",
+    );
+    let before = generation(&db);
+    let store = Store::open(&db.path).unwrap();
+    assert_eq!(generation(&db), before);
+    assert_eq!(store.get_settings().unwrap(), Settings::default());
+    let custom = serde_json::from_str(r#"{"keyboard":"always"}"#).unwrap();
+    store.save_settings("a", &custom).unwrap();
+    store.save_settings("b", &Settings::default()).unwrap();
+    drop(store);
+    let store = Store::open(&db.path).unwrap();
+    assert!(store.settings_saved("a", &custom).unwrap());
+    store.save_settings("a", &custom).unwrap();
+    assert_eq!(store.get_settings().unwrap(), Settings::default());
+    assert!(store.save_settings("a", &Settings::default()).is_err());
+    assert_eq!(generation(&db), before + 2);
 }

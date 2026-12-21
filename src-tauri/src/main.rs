@@ -178,6 +178,24 @@ fn list_shifts(
 }
 
 #[tauri::command(async)]
+fn get_settings(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+) -> Result<store::Settings, String> {
+    register.get_settings(&data_dir(&app)?)
+}
+
+#[tauri::command(async)]
+fn save_settings(
+    app: tauri::AppHandle,
+    register: State<'_, Register>,
+    request_id: String,
+    settings: store::Settings,
+) -> Result<(), String> {
+    register.save_settings(&data_dir(&app)?, &request_id, settings)
+}
+
+#[tauri::command(async)]
 fn open_shift(
     app: tauri::AppHandle,
     register: State<'_, Register>,
@@ -496,6 +514,8 @@ fn main() {
             reverse_sale,
             get_shift,
             list_shifts,
+            get_settings,
+            save_settings,
             open_shift,
             pending_movement,
             prepare_movement,

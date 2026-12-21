@@ -23,7 +23,7 @@ const MIGRATION_0006: &str = include_str!("../migrations/0006_integrity.sql");
 const MIGRATION_0007: &str = include_str!("../migrations/0007_operations.sql");
 const MIGRATION_0010: &str = include_str!("../migrations/0010_button_art.sql");
 /// Aktuelle Schemaversion (`PRAGMA user_version`).
-pub const SCHEMA_VERSION: i64 = 10;
+pub const SCHEMA_VERSION: i64 = 11;
 
 mod fiscal;
 pub(crate) use fiscal::CardPinStatus;
@@ -36,7 +36,7 @@ pub use operations::CashMovementKind;
 use operations::JournalKind;
 pub use operations::{
     vienna_day_bounds, CashMovementRequest, CloseShiftRequest, DailyReport, OpenShiftRequest,
-    ReceiptBusiness, SalesQuery, Shift, ShiftsPage, NO_OPEN_SHIFT,
+    ReceiptBusiness, SalesQuery, Settings, Shift, ShiftsPage, NO_OPEN_SHIFT,
 };
 
 /// Meldung für Datenbanken einer neueren Programmversion. Solche Dateien
@@ -59,6 +59,7 @@ pub(crate) fn ensure_known_schema(conn: &Connection) -> Result<i64, String> {
                 || !table_has_column(conn, "fiscal_receipts", "receipt")?
                 || !table_has_column(conn, "fiscal_events", "event")?
                 || !table_has_column(conn, "payments", "tip_cents")?))
+        || (version >= 11 && !table_has_column(conn, "settings", "value")?)
         || (version >= 10 && !table_has_column(conn, "catalog_products", "button_art")?)
     {
         return Err(NEWER_SCHEMA.into());
@@ -2145,6 +2146,10 @@ fn migrate_database(conn: &mut Connection) -> Result<(), String> {
         tests::migration_step("symbolspalte-angelegt", &tx)?;
         if version < 9 {
             catalog::seed_once(&tx)?;
+        }
+        if version < 11 {
+            tx.execute_batch(include_str!("../migrations/0011_settings.sql"))
+                .map_err(|e| format!("Einstellungen konnten nicht angelegt werden: {e}"))?;
         }
         tx.execute_batch(&format!("PRAGMA user_version = {SCHEMA_VERSION};"))
             .map_err(|e| format!("Schemaversion konnte nicht gespeichert werden: {e}"))?;
