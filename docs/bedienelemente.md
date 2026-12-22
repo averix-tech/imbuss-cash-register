@@ -37,7 +37,7 @@ Maßgeblich sind [RegisterScreen](../app/components/RegisterScreen.vue), [Catalo
 
 ## Testdaten
 
-Für lokale Durchläufe den [isolierten Desktop-Test](../tests/desktop/README.md) als Vorlage nehmen. Mit `npm run desktop:build` bauen. Beispiel für einen frischen Linux-Demostand im eigenen Fenster unter X11. Nach dem Schließen werden nur dessen Testdaten entfernt.
+Für lokale Durchläufe den [isolierten Desktop-Test](../tests/desktop/README.md) als Vorlage nehmen. Mit `npm run desktop:build` bauen. Das folgende Beispiel startet unter Linux mit X11 eine frische Demokasse und entfernt beim Schließen deren Testdaten. Für **W06** direkt das zweite Beispiel verwenden.
 
 ```sh
 (
@@ -47,6 +47,22 @@ Für lokale Durchläufe den [isolierten Desktop-Test](../tests/desktop/README.md
   dbus-run-session -- src-tauri/target/release/imbuss
 )
 ```
+
+### W06 mit zwei Starts im selben Profil
+
+Den ganzen Block einmal pro Fenstergröße ausführen. Im ersten Fenster Z09 herstellen und das App-Fenster schließen, sobald „Zahlung abschließen“ erscheint. Die Kartenbestätigung leer lassen. Das zweite Fenster öffnet sich automatisch mit derselben Reservierung. „Zahlung abgleichen“ außerhalb des Testprofils aufnehmen und erst dann das zweite Fenster schließen. Der Block entfernt das Profil beim Verlassen der gemeinsamen Subshell.
+
+```sh
+(
+  profil=$(mktemp -d) || exit 1
+  trap 'rm -rf -- "$profil"' EXIT
+  export XDG_DATA_HOME="$profil/data" XDG_CONFIG_HOME="$profil/config" XDG_CACHE_HOME="$profil/cache"
+  dbus-run-session -- src-tauri/target/release/imbuss  # Z09 vorbereiten
+  dbus-run-session -- src-tauri/target/release/imbuss  # W06 aufnehmen
+)
+```
+
+### Ausgangszustände
 
 [app.vue](../app/app.vue) bindet Speicher und Geräte nur unter Tauri ein. `npm run dev` im Browser genügt für Katalogentwürfe und Zahlungsansicht ohne Speicherung. Für die mit **Sim** bezeichneten Fälle die echten Vue-Komponenten mit lokalen Testantworten wie in [catalog-layout.py](../tests/desktop/catalog-layout.py) und [recovery-layout.py](../tests/desktop/recovery-layout.py) einhängen. Die Kürzel sind Rezepte für Testdaten. Es gibt keinen Schalter in der App dafür. Nur erfundene Daten, keine echten Geräteaufträge, Anmeldedaten oder Fiskalvorgänge verwenden.
 
@@ -69,7 +85,7 @@ Für lokale Durchläufe den [isolierten Desktop-Test](../tests/desktop/README.md
 | R01 ★ Leer | S | Dunkler Kopf mit Modus, Schicht und Statuspunkt, Sortiment, Parken & öffnen, Verlauf, Wiener Datum und Uhr. „Noch keine Artikel“, Zähler 0, Leeren und Kassieren gesperrt, 0,00 €, keine Kartenkürzel. Standardraster mit drei Warengruppen. |
 | R02 ★ Gefüllt | B | Zwei Zeilen mit USt, Einzelpreis, Minus bei Menge 1 gesperrt, Plus, Stift bzw. Extras, Entfernen. Leeren, Notiz und Rabatt, 7,80 €, eine helle breite „Karte“ über „Kassieren“. |
 | R03 ★ Alle Kürzel | Sim T mit Bosna und Cola wie B, terminal.config liefert stripe, getDeviceConfig liefert Bondrucker „Test“ mit drawerEnabled, getDeviceTested liefert true | Anton und Lade öffnen im Kopf, Datum und Uhr frei. Kompakt entfallen Logo und Symbole wie bisher. „Stripe Terminal“ und „Karte manuell“ gleich breit über der durchgehenden Hauptaktion. |
-| R04 ★ Lange Bestellung | R03 → zusätzlich vier verschiedene Speisen und drei Getränke → Liste nach unten | Zeilen scrollen unabhängig. Gesamtsumme, beide Kürzel und Kassieren bleiben erreichbar. |
+| R04 ★ Lange Bestellung | R03 → nach Bosna und Cola je einmal in dieser Reihenfolge antippen → Käsekrainer → Dürüm → Falafel-Dürüm → Leberkäs-Semmel → Ayran → Mineralwasser → Apfelsaft gespritzt. Bestellliste ganz nach unten scrollen. | Zähler 9, letzte Zeile „Apfelsaft gespritzt“ vollständig sichtbar. Die Liste scrollt unabhängig. Gesamtsumme 36,70 €, beide Kürzel und Kassieren bleiben sichtbar. |
 | R05 Position | B → Extras bei Bosna → Extra Käse und Scharf → Notiz „ohne Zwiebel“ fokussieren | Haken und Plus unterscheiden Auswahl, Aufpreis und kostenlos lesbar. Menge 1, Grundpreis 4,90 €, neue Position 5,90 €, Zeichenzähler, X, Abbrechen und Übernehmen. |
 | R06 Rabatt | B → Notiz und Rabatt → „Tisch 2“ → Prozent → 10 % | Kein Rabatt, Prozent, Euro und Vorgaben 5/10/20 %. Vorschau 7,80 € minus 0,78 € ergibt 7,02 €. Hinweis, Abbrechen, Übernehmen. |
 | R07 Rabattfehler | R06 → Euro → 9,00 | Eurofeld mit Einheit, Fehlermeldung im Dialog, keine gültige neue Summe, Übernehmen gesperrt. |
@@ -108,7 +124,7 @@ Für lokale Durchläufe den [isolierten Desktop-Test](../tests/desktop/README.md
 | K01 Artikel | S → Sortiment → Speisen → Bosna → Artikelname fokussieren | Gruppen, Archiv und Artikel mit Auswahl, Anlegen, Verschieben und Sichtbarkeit. Vorschau, Symbol ändern, Archivieren, Name, Preis, Tastenbeschriftung, Gruppe, beide USt-Sätze. Aktionen, Schließen und Speichern im Kopf. |
 | K02 Extras | K01 → zu Extras & Beilagen scrollen | Farbauswahl mit Haken, Extras mit Name, Aufpreis, Sortierung, Entfernen und + Extra. Bei vorhandenen Extras entfällt der Freipreisschalter. |
 | K03 Symbol | K01 → Symbol ändern → Kaffee & Tee | Symbolraster, ausgewählte Illustration mit Haken und aktualisierte Vorschau, Abbrechen und Übernehmen. |
-| K04 Freier Preis | S → Sortiment → Speisen → + Artikel → „Tagespreis“, 10 % → Freier Preis anhaken | Schalter neben Extras, Hinweis zur Eingabe beim Verkauf. Festpreis und + Extra gesperrt, Speichern aktiv. |
+| K04 Freier Preis | S → Sortiment → Speisen → + Artikel → „Tagespreis“, 10 % → Freier Preis anhaken | „Bei Verkauf“ ersetzt das Festpreisfeld. Schalter neben Extras angehakt, Hinweis „Text und Preis werden beim Verkauf eingegeben.“ sichtbar, + Extra gesperrt, Speichern aktiv. |
 | K05 Verwerfen | K04 → Schließen | Vorderster Bestätigungsdialog mit Weiter bearbeiten und rotem Verwerfen. |
 | K06 Aktion leer | S → Sortiment → Aktionen → + Aktion | Neue Aktion links ausgewählt, Validierung oberhalb des Formulars, Abbrechen aktiv und Übernehmen sichtbar gesperrt. |
 | K07 Aktion vollständig | K06 → Name „Mittagsmenü“, Taste „Menü“, Preis 7,00 → Bosna und Cola jeweils über + Komponente hinzufügen → Preis aufteilen → Farbe per Tab fokussieren | Gruppe, Farbe und Symbol als bündige Selects, Sichtbar an, Archiviert aus. Komponentenwahl, Aufteilen, 10 % zu 4,40 € und 20 % zu 2,60 €, je Betrag und Entfernen. Übernehmen aktiv. |
@@ -196,7 +212,7 @@ Testantworten für Sim nach [Geräteauswahl](../tests/devices-panel.test.ts), [F
 | W03 Start gesperrt | Sim ContinuityGate beim Start mit continuity-Antwort mode hold, hold transfer, evidence lastReceipt, fiscalReceipts 3 | Kontinuität prüfen, QR-Textfeld leer, unabhängige Bestätigung frei, Freigabe gesperrt. |
 | W04 ★ Abgleich nötig | Sim wie blocked-full aus recovery-layout.py, Buchung mit Speicherfehler abschließen | „Buchungsstatus ungeklärt“, Positionen, Summe, Zahlungsart und Schritte im Rollbereich. Erneut prüfen bleibt fest erreichbar. |
 | W05 ★ Wiederanlauf | Sim wie recovered-plain aus recovery-layout.py, recoverCheckout liefert bestätigten Verkauf 128 | Gesperrte Kasse, Status und Hilfe, Kopie, Küchenbon, Neue Bestellung. Hauptaktion auch nach Scrollen erreichbar. |
-| W06 Reservierung | Z09 → Desktop vor Abschluss schließen und mit demselben Testprofil neu starten | Zahlung abgleichen, Warnung vor Doppelzahlung, beide Beträge, externe Bestätigung, Zahlung klären, gesperrte Buchung. |
+| W06 Reservierung | [Zwei Starts im selben Profil](#w06-mit-zwei-starts-im-selben-profil) → im ersten Fenster Z09 unbestätigt schließen → im zweiten Fenster vor jeder Eingabe aufnehmen | „Zahlung abgleichen“, Warnung vor Doppelzahlung, 2,80 € Karte und 5,00 € bar, externe Bestätigung leer, Zahlung klären aktiv, Buchung gesperrt. |
 
 ## Belege und Eingabehilfen
 
