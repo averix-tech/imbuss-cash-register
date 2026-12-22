@@ -426,7 +426,7 @@ def trading_day(screenshot_dir):
         rapid_order(proc, ["kaesekrainer", "pommes", "cola"])
         h.tap(137, 215, ready=True)  # Käsekrainer +1
         open_payment(proc)
-        h.tap(265, 442)  # 20 € gegeben
+        h.tap(325, 395)  # 20 € gegeben
         h.reserve(proc, home, "cash", SALES[0]["cash"])
         assert reserved_lines(home) == SALES[0]["lines"], reserved_lines(home)
         h.settle(proc)
@@ -452,7 +452,7 @@ def trading_day(screenshot_dir):
         timed("Bestellung 3: externe Karte")
         rapid_order(proc, ["duerum", "ayran"])
         open_payment(proc)
-        h.tap(217, 249)
+        h.tap(217, 206)
         h.reserve(proc, home, "card", SALES[1]["card"])
         h.confirm_card(proc, home, 435)
         h.settle(proc)
@@ -465,9 +465,9 @@ def trading_day(screenshot_dir):
         h.tap(622, h.button_y(proc, 622, 400, 520, RESUME), ready=True)
         h.wait_screen(proc, lines_visible(2), "Wiederaufgenommene Bestellung fehlt")
         open_payment(proc)
-        h.tap(345, 249)  # Bar + Karte
-        h.enter(proc, 220, 281, euro(SALES[2]["card"]))
-        h.tap(85, 490)  # Passend
+        h.tap(345, 206)  # Bar + Karte
+        h.enter(proc, 220, 250, euro(SALES[2]["card"]))
+        h.tap(85, 432)  # Passend
         h.reserve(proc, home, "card", SALES[2]["card"])
         assert reserved_lines(home) == SALES[2]["lines"], reserved_lines(home)
         h.confirm_card(proc, home, 376)
@@ -483,7 +483,7 @@ def trading_day(screenshot_dir):
         h.tap(333, 319, ready=True)  # versehentlichen Kornspitz entfernen
         h.wait_screen(proc, lines_visible(1), "Korrektur nicht sichtbar")
         open_payment(proc)
-        h.tap(85, 442)  # Passend
+        h.tap(85, 395)  # Passend
         h.reserve(proc, home, "cash", SALES[3]["cash"])
         assert reserved_lines(home) == SALES[3]["lines"], reserved_lines(home)
         h.settle(proc)

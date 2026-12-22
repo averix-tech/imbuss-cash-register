@@ -4,6 +4,8 @@ Stand v0.4.0, Vergleich `7fd1410..2a3f7dd`. Diese Liste beschreibt den Sollzusta
 
 ## Aufnahme
 
+[Automatischer Durchlauf unter Linux](../tests/desktop/README.md#aufnahmen-der-bedienelemente) mit `npm run desktop:build` und `npm run capture`. Die lokale Galerie enthält die Fensterbilder und die zusätzlichen Rollpositionen. [Prüfprotokoll](../tests/desktop/capture/README.md).
+
 118 Zustände ergeben 248 Fensteraufnahmen vor den ergänzenden Scrollbildern. Für einen kurzen Vergleich mit dem Bestand zuerst R02, K01 und S01 öffnen, dann die neuen Aktionsfelder in K06 und K07.
 
 - **Jede ID** jeweils bei **940×640** und **1024×768** aufnehmen. **★** zusätzlich bei **1366×768**. Maße sind die sichtbare App-Fläche in CSS-Pixeln, ohne Fensterrahmen. 100 % Zoom, Faktor 1, helles Systemdesign, de-AT, Europe/Vienna. 940×640 ist das Minimum aus [tauri.conf.json](../src-tauri/tauri.conf.json). Für Vorher und Nachher dieselbe Engine, Schrift, Uhrzeit und Daten verwenden.

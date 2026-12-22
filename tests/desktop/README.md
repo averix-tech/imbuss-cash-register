@@ -260,3 +260,45 @@ Mit `RKSV_SCREENSHOT=1` legt der Test Bilder unter `/tmp` ab. Der reguläre
 Release-Build enthält weder den Testablauf noch einen auswählbaren Simulator.
 Der Ablauf verwendet Testdaten ohne Kommunikation mit FinanzOnline und
 ohne physischen Druck.
+
+## Aufnahmen der Bedienelemente
+
+Die [Zielbilder](../../docs/bedienelemente.md) lassen sich mit der gebauten App und den
+oben genannten Linux-Werkzeugen aufnehmen. Zusätzlich wird Chromium im Suchpfad
+(oder `CHROMIUM` als absoluter Pfad) benötigt. Playwright Core kommt mit `npm ci`.
+Im Projektverzeichnis ausführen.
+
+```sh
+npm run desktop:build
+npm run capture
+```
+
+Der zweite Befehl nennt einen neuen Ordner unter `$TMPDIR`. Dort öffnet
+`index.html` die lokale Galerie. Die Vorschau führt zum PNG in Originalgröße.
+Die Links daneben zeigen weitere Positionen im Rollbereich. `index.json`
+enthält je Datei ID, Ansicht, Zustand, Breite, Höhe, Design, Engine,
+Rollposition und SHA-256. Die Kontrolle überprüft alle 118 IDs, die 248
+erforderlichen Bilder, die PNG-Maße und doppelte Hauptbilder.
+
+- [Chromium](capture/run.mjs) lädt die gebaute Nuxt-App aus `.output/public`.
+  Playwright beantwortet die Anfragen aus diesem Ordner und sperrt externe
+  Abrufe. [Lokale Testantworten](capture/fixture.js) ersetzen Desktop-Befehle,
+  einschließlich Druck und Zahlung. Der Lauf verwendet de-AT, Wien,
+  22.12.2026 um 12 Uhr, Faktor 1 und das vorhandene helle Design.
+  [Die Abläufe](capture/scenarios.mjs) bedienen die Oberfläche und warten auf
+  Schrift und Tippschutz. Die Dropdowns erscheinen geschlossen.
+- W06 läuft in der Linux-Release-App mit Systemzeit. Pro Größe wird ein
+  eigenes Testprofil zweimal gestartet. SQLite muss nach dem Neustart eine
+  unbestätigte Karte über 2,80 € und 5,00 € bar ausweisen. Die Buchung bleibt
+  offen. Für die kleinere Aufnahme wird das Fenster vor dem Foto verkleinert.
+- Nur die kontrollierten Testdaten sind für die Bilder vorgesehen. Die
+  Hardware, die Windows-Druckwarteschlange und die fiskalische Inbetriebnahme
+  bleiben außerhalb dieser Prüfung. Die visuelle Beurteilung folgt separat.
+
+Für einen einzelnen Vergleich lässt sich eine Gruppe in einem eigenen Ordner
+ausführen, zum Beispiel die Katalogbearbeitung bei 940 × 640.
+
+```sh
+bilder=$(mktemp -d)
+WIDTH=940 node tests/desktop/capture/run.mjs "$bilder" catalog offers
+```

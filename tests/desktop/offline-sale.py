@@ -307,7 +307,7 @@ def enter(proc, x, y, value):
 def settlement_header(rgb):
     """Kopf des Abschlussdialogs „Vorgang lokal gesichert“ ist sichtbar."""
     ink = bytes.fromhex("122840")
-    return sum(rgb[(1024*y+720)*3:(1024*y+720)*3+3] == ink for y in range(90, 300)) > 68
+    return sum(rgb[(1024*y+720)*3:(1024*y+720)*3+3] == ink for y in range(66, 300)) > 68
 
 
 def settlement_ready(proc):
@@ -371,7 +371,7 @@ def settle(proc, twice=False):
 def cash_payment(proc, home, amount):
     tap(190, 680, ready=True)
     wait_screen(proc, lambda rgb: rgb.count(FOOD) < 1000, "Zahlungsdialog fehlt")
-    tap(86, 454)
+    tap(86, 395)
     reserve(proc, home, "cash", amount)
 
 
@@ -777,7 +777,10 @@ def catalog_and_archive():
         tap(926, 555)  # Violett
         tap(945, 673)
         enter(proc, 668, 725, "Mais")
-        enter(proc, 809, 726, "1,10")
+        key("Tab")
+        xdo("key", "ctrl+a", "type", "1,10")
+        quiet(proc)
+        assert field_text(Gtk.Clipboard.get(Gdk.SELECTION_CLIPBOARD)) == "1,10"
         tap(482, 553)  # eine Position nach oben
         tap(437, 239)  # Bosna ausblenden
         tap(945, 33)
@@ -841,7 +844,7 @@ def review_phase_two(proc, directory):
     xdo("windowsize", "--sync", wid, 1024, 768)
     xdo("windowfocus", wid)
     wait_screen(proc, lambda rgb: rgb.count(bytes.fromhex("fff4de")) > 10000, "Bestandsprüfung fehlt")
-    y = button_y(proc, 874, 530, 755, bytes.fromhex("dce5ef"))
+    y = button_y(proc, 874, 530, 755, bytes.fromhex("7fa5e6"))
     if SCREENSHOT_DIR:
         image = SCREENSHOT_DIR / f"imbuss-bestandspruefung-{os.getpid()}.png"
         quiet(proc)
@@ -957,9 +960,9 @@ def parked_split_and_reversal():
         tap(692, button_y(proc, 687, 330, 440, bytes.fromhex("edf4ff")))
         tap(180, 682, ready=True)
         step("Parken: geteilte Zahlung")
-        tap(345, 251)  # Bar + Karte
-        enter(proc, 164, 281, "2,56")
-        tap(188, 490)  # 10 Euro gegeben
+        tap(345, 206)  # Bar + Karte
+        enter(proc, 164, 250, "2,56")
+        tap(188, 432)  # 10 Euro gegeben
         reserve(proc, home, "card", 256)
         before = quiet(proc)
         click(662, 591)  # ohne Kartenbestätigung gesperrt
@@ -1001,7 +1004,7 @@ def parked_split_and_reversal():
         tap(664, 32, ready=True)
         tap(616, button_y(proc, 536, 365, 510, bytes.fromhex("edf4ff")))
         tap(184, 680, ready=True)
-        tap(217, 260)  # Karte
+        tap(217, 206)  # Karte
         reserve(proc, home, "card", 490)
         confirm_card(proc, home, 435)
         with closing(sqlite3.connect(home / APP_ID / "checkout.sqlite3")) as journal:
@@ -1122,7 +1125,7 @@ def interrupted_payment():
             tap(690, 160)
             if method == "card":
                 tap(190, 680, ready=True)
-                tap(217, 260)
+                tap(217, 206)
                 reserve(proc, home, method, 490)
                 confirm_card(proc, home, 436)
                 key("Escape")
@@ -1217,24 +1220,68 @@ def interrupted_sale():
     print("Abbruch vor und nach COMMIT geprüft. Dieselbe Buchungs-ID und genau eine Bosna.")
 
 
+def capture_reservation():
+    """W06: Dieselbe unbestätigte Reservierung in einem zweiten Prozess prüfen."""
+    SCREENSHOT_DIR.mkdir(parents=True, exist_ok=True)
+    for width, height in [(940, 640), (1024, 768)]:
+        home = tmp / f"reservation-{width}"
+        step(f"W06: geteilte Zahlung vor Neustart {width}")
+        with launch(home) as proc:
+            main_window(proc)
+            open_shift(proc, home)
+            tap(682, 167)
+            tap(692, 538)
+            tap(180, 682)
+            tap(345, 206)
+            enter(proc, 164, 250, "2,80")
+            tap(100, 432)
+            reserve(proc, home, "card", 280)
+        step(f"W06: Neustart {width}")
+        with launch(home) as proc:
+            main_window(proc)
+            settlement_ready(proc)
+            with closing(sqlite3.connect(home / APP_ID / "checkout.sqlite3")) as journal:
+                request, confirmed = journal.execute("SELECT request,card_confirmed FROM reservation").fetchone()
+                assert confirmed == 0
+                payments = json.loads(request)["payments"]
+                assert {p["method"]: p["amountCents"] for p in payments} == {"card": 280, "cash": 500}
+                assert all(p["amountCents"] == p["tenderedCents"] for p in payments)
+            wid = xdo("getwindowfocus")
+            xdo("windowsize", "--sync", wid, width, height)
+            xdo("mousemove", 1, 1)
+            quiet(proc)
+            path = SCREENSHOT_DIR / f"W06-{width}x{height}.png"
+            subprocess.run(["scrot", "-oz", "-a", f"0,0,{width},{height}", str(path)], check=True)
+            print(f"W06: {path}")
+            if width == 940:
+                xdo("mousemove", 460, 420, "click", "5", "mousemove", 1, 1)
+                quiet(proc)
+                lower = path.with_stem(path.stem + "-unten")
+                subprocess.run(["scrot", "-oz", "-a", f"0,0,{width},{height}", str(lower)], check=True)
+
+
 if __name__ == "__main__":
     with tempfile.TemporaryDirectory(prefix="imbuss-desktop-") as workdir:
         tmp = Path(workdir)
         try:
             parser = argparse.ArgumentParser()
-            parser.add_argument("--group", choices=["catalog", "payments"])
+            parser.add_argument("--group", choices=["catalog", "payments", "reservation"])
             parser.add_argument("--screenshot-dir", type=Path,
-                                help="Bildschirmfotos nach Abbruch von Druck und Kartenzahlung ablegen")
+                                help="Bildschirmfotos der Wiederaufnahme ablegen")
             args = parser.parse_args()
             group = args.group
             SCREENSHOT_DIR = args.screenshot_dir
-            if group != "payments":
+            if group == "reservation":
+                if not SCREENSHOT_DIR:
+                    parser.error("--group reservation benötigt --screenshot-dir")
+                capture_reservation()
+            if group in (None, "catalog"):
                 dialog_transitions()
                 catalog_limit()
                 catalog_symbols()
                 catalog_gallery_double_tap()
                 catalog_and_archive()
-            if group != "catalog":
+            if group in (None, "payments"):
                 phase_two_payments()
                 startup_errors()
                 double_tap()
