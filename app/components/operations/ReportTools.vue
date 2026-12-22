@@ -19,6 +19,7 @@ const locked = computed(() => busy.value || reportLoading.value || printing.valu
 const message = ref('')
 const paper = ref('')
 const anchor = ref(reportDate.value)
+const endInvalid = computed(() => preset.value === 'Zeitraum' && !!end.value && anchor.value > end.value)
 const distinct = computed(() => new Set(report.value?.operators?.map(o => o.employeeId)).size)
 watch(reportDate, date => {
   if (preset.value === 'Tag') anchor.value = date
@@ -34,10 +35,7 @@ function load(next: Preset) {
   if (locked.value || !anchor.value) return
   preset.value = next
   const range = interval(anchor.value, next, end.value)
-  if (range.from > range.to) {
-    message.value = 'Bitte das Enddatum prüfen.'
-    return
-  }
+  if (range.from > range.to) return
   message.value = ''
   void props.ops.loadReport(range.from, { ...range, detail: next === 'Tag', employeeId: employee.value || undefined })
 }
@@ -70,13 +68,15 @@ async function print(part: 'report' | 'groups' | Shift) {
       @click="name === 'Zeitraum' ? preset = name : load(name)">{{ name }}</button>
     <div v-if="preset === 'Zeitraum'" class="report-range">
       <label class="field">Von <input class="ui-field" v-model="anchor" type="date"></label>
-      <label class="field">Bis <input class="ui-field" v-model="end" type="date"></label>
+      <label class="field">Bis <input class="ui-field" v-model="end" type="date"
+        :aria-invalid="endInvalid" :aria-describedby="endInvalid ? 'report-end-error' : undefined"></label>
       <button class="ui-button ui-primary" :disabled="locked || !anchor || !end" @click="load(preset)">Anzeigen</button>
     </div>
     <select class="ui-select" v-if="staff?.people.value.length" v-model="employee" :disabled="locked" aria-label="Bediener" @change="load(preset)">
       <option value="">Alle Bediener</option>
       <option v-for="person in staff.people.value" :key="person.id" :value="person.id">{{ person.name }}</option>
     </select>
+    <p v-if="endInvalid" id="report-end-error" class="field-error" role="alert">Bitte das Enddatum prüfen.</p>
     <div v-if="report" class="report-print">
       <button class="ui-button ui-secondary" :disabled="locked || blocked" @click="print('report')">Kassenbericht drucken</button>
       <button class="ui-button ui-secondary" :disabled="locked || blocked" @click="print('groups')">Gruppenprüfung drucken</button>
@@ -116,7 +116,7 @@ async function print(part: 'report' | 'groups' | Shift) {
 <style scoped src="./operations.css"></style>
 <style scoped>
 .report-tools, .report-range, .report-print { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
-.report-print { flex-basis: 100%; }
+.report-print, .report-tools > .field-error { flex-basis: 100%; }
 .report-tools select { max-width: 240px; }
 .report-range { flex: 1 0 min(100%, 500px); }
 td { overflow-wrap: anywhere; white-space: normal; }

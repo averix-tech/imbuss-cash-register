@@ -173,7 +173,7 @@ button:where(:not(.ui-button)):disabled { cursor: default; opacity: .55; }
 .field input:where(:not(.ui-field))[aria-invalid="true"] { border-color: #d92d20; background: #fff6f5; }
 .money-input { text-align: right; max-width: 260px; }
 .field-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
-.field-error { color: #b42318; font-size: .88rem; font-weight: 700; }
+.field-error, .ops-dialog :deep(.field-error) { color: #b42318; font-size: .88rem; font-weight: 700; }
 .presets { display: flex; flex-wrap: wrap; gap: 6px; }
 .presets .chip { min-height: 46px; padding-inline: 12px; }
 .close-form { display: flex; flex-direction: column; gap: 10px; }

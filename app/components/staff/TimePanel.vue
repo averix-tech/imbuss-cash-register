@@ -17,6 +17,7 @@ const timer = setInterval(() => { now.value = Date.now() }, 30000)
 onUnmounted(() => clearInterval(timer))
 const rows = ref<Entry[]>()
 const report = computed(() => rows.value && summary(rows.value, from.value, to.value, now.value))
+const endInvalid = computed(() => !to.value || (!!from.value && (from.value > to.value || report.value === null)))
 const selected = ref<Entry>()
 const day = ref('')
 const time = ref('')
@@ -90,13 +91,15 @@ function download() {
     <h3>Arbeitszeit</h3>
     <fieldset :disabled="busy">
       <label>Mitarbeiter <select class="ui-select" v-model="employee"><option v-for="p in available" :key="p.id" :value="p.id">{{ p.name }}</option></select></label>
-      <label>Von <input class="ui-field" v-model="from" type="date"></label>
-      <label>Bis <input class="ui-field" v-model="to" type="date"></label>
+      <label>Von <input class="ui-field" v-model="from" type="date" :aria-invalid="!from"
+        :aria-describedby="!from ? 'time-range-error' : undefined"></label>
+      <label>Bis <input class="ui-field" v-model="to" type="date" :aria-invalid="endInvalid"
+        :aria-describedby="endInvalid ? 'time-range-error' : undefined"></label>
       <button class="ui-button ui-secondary" @click="load">Aktualisieren</button>
       <button class="ui-button ui-secondary" :disabled="!report" @click="download">CSV exportieren</button>
+      <p v-if="!from || endInvalid" id="time-range-error" class="field-error" role="alert">Bitte den Zeitraum prüfen.</p>
     </fieldset>
     <p v-if="message" role="status">{{ message }}</p>
-    <p v-if="report === null">Bitte den Zeitraum prüfen.</p>
     <template v-if="report">
       <strong>Arbeitszeit {{ hours(report.work) }} · Pause {{ hours(report.pause) }} (Std.:Min.)</strong>
       <div v-for="entry in report.rows" :key="entry.id" class="entry">
@@ -119,6 +122,7 @@ function download() {
 </template>
 
 <style scoped>
+.field-error { flex-basis: 100%; }
 fieldset { display: flex; flex-wrap: wrap; border: 0; gap: 8px; align-items: end; padding: 12px 0; }
 label { display: grid; gap: 4px; }
 button, label, select { max-width: 220px; }

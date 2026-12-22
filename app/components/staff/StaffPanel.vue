@@ -64,15 +64,19 @@ async function save() {
       </label>
       <label v-if="draft.hasPin" class="ui-choice"><input class="ui-check" v-model="removePin" type="checkbox"> PIN entfernen</label>
       <label class="ui-choice"><input class="ui-check" v-model="draft.active" type="checkbox"> Aktiv</label>
-      <button class="ui-button ui-primary" type="submit" :disabled="busy || !draft.name">Speichern</button>
-      <button class="ui-button ui-secondary" type="button" :disabled="busy" @click="draft = undefined; pin = ''">Abbrechen</button>
+      <div class="actions">
+        <button class="ui-button ui-primary" type="submit" :disabled="busy || !draft.name">Speichern</button>
+        <button class="ui-button ui-secondary" type="button" :disabled="busy" @click="draft = undefined; pin = ''">Abbrechen</button>
+      </div>
     </form>
     <p v-if="error" role="alert">{{ error }}</p>
   </section>
 </template>
 
 <style scoped>
-.people, form { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 16px; align-items: end; }
+.people { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 16px; align-items: end; }
 .people button { overflow-wrap: anywhere; }
-label:not(.ui-choice) { display: grid; gap: 4px; min-width: 0; }
+form { display: flex; flex-wrap: wrap; align-items: end; gap: 12px; }
+.actions { display: flex; gap: 12px; margin-left: auto; }
+label:not(.ui-choice) { flex: 1 1 200px; display: grid; gap: 4px; min-width: 0; }
 </style>

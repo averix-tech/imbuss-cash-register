@@ -13,8 +13,12 @@ Headless-Chromium und prüft die gemessenen Rechtecke:
   den Preis trifft die eigene Taste.
 * 1024 × 768 Standardsortiment: das ursprüngliche Raster mit drei Spalten
   passt ohne Scrollen.
+* Bei geteilter Zahlung bleiben die Zifferntasten beim Eingeben am selben Ort.
+  Zwei Tipps auf dieselbe Stelle ergeben 22 € Karte und 9,50 € bar.
 * 940 × 640 Aktionseditor: die Tasten folgen dem Katalog, Eingabe und
-  native Auswahl haben dieselbe Höhe und Rundung.
+  native Auswahl haben dieselbe Höhe und Rundung. Ungültige Preise sind markiert.
+* 940 × 640 und 1024 × 768: Warengruppenaktionen und Aufpreise bis zum
+  Höchstpreis passen in die verfügbaren Spalten.
 * 940 × 640 und 1024 × 768 Sortimentsverwaltung mit Käsekrainer zum
   Höchstpreis 1.000.000,00 € und Kaffee-Symbol bei geöffneter Symbolgalerie:
   In Editor- und Galerievorschau stehen Name, Preis und Illustration in
@@ -54,7 +58,11 @@ VIEWS = {
     "register-lang": (940, 640),
     "extras": (940, 640),
     "register-standard": (1024, 768),
+    "split-940": (940, 640),
+    "split-1024": (1024, 768),
     "offers": (940, 640),
+    "compact-940": (940, 640),
+    "compact-1024": (1024, 768),
     "symbol-940": (940, 640),
     "symbol-1024": (1024, 768),
 }
@@ -128,6 +136,43 @@ async function measureGrid() {
   }
 }
 
+async function measureSplit() {
+  const button = (selector: string) => document.querySelector<HTMLButtonElement>(selector)!
+  await until(() => !!button('.product-button:not(:disabled)'))
+  button('.product-button').click()
+  await frame()
+  button('.checkout-button').click()
+  await until(() => !!button('[data-mode=split]'))
+  button('[data-mode=split]').click()
+  await until(() => !!document.querySelector('.cash-pad [role=alert]'))
+  const card = document.querySelector<HTMLInputElement>('#payment-card-amount')!
+  card.focus()
+  await fontsReady()
+  await frame()
+  const two = [...document.querySelectorAll('.cash-pad button')].find(key => key.textContent === '2')!
+  const first = rect(two)
+  // Beide Tipps treffen dieselbe Bildschirmkoordinate, auch wenn sich die Taste verschiebt.
+  const x = first.left + first.width / 2
+  const y = first.top + first.height / 2
+  const positions = [first]
+  for (let i = 0; i < 2; i++) {
+    const hit = document.elementFromPoint(x, y) as HTMLElement
+    hit.click()
+    await frame()
+    positions.push(rect(two))
+  }
+  button('.quick-button').click()
+  await frame()
+  positions.push(rect(two))
+  return {
+    viewport: { width: innerWidth, height: innerHeight },
+    positions,
+    card: card.value,
+    cash: document.querySelector<HTMLInputElement>('#payment-cash-given')!.value,
+    ready: !button('.confirm-button').disabled,
+  }
+}
+
 async function measureExtras() {
   await until(() => document.querySelectorAll('.extra-option').length > 0)
   await fontsReady()
@@ -171,6 +216,30 @@ function previewParts(tile: Element, prefix: string) {
   }
 }
 
+async function measureCompact() {
+  await until(() => !!document.querySelector('.money.small input'))
+  await fontsReady()
+  await frame()
+  const categories = document.querySelector('.categories')!
+  const actions = categories.querySelector('.button-row')!
+  const add = categories.querySelector('.add-category')!
+  const extras = document.querySelector('.extra-list')!
+  extras.scrollIntoView({ block: 'center' })
+  return {
+    viewport: { width: innerWidth, height: innerHeight },
+    iconWidth: rect(add.querySelector('svg')!).width,
+    categoryOverflow: categories.scrollWidth - categories.clientWidth,
+    actionWidths: [...actions.querySelectorAll('button')].map(button => rect(button).width),
+    actionSpace: actions.clientWidth - actions.scrollWidth,
+    prices: [...extras.querySelectorAll<HTMLInputElement>('.money.small input')].map(input => ({
+      value: input.value,
+      clipped: input.scrollWidth > input.clientWidth,
+      prefixGap: rect(input).left + parseFloat(getComputedStyle(input).paddingLeft) - rect(input.previousElementSibling!).right,
+      inside: rect(input).right <= rect(extras).right,
+    })),
+  }
+}
+
 async function measureOffers() {
   const open = document.querySelector<HTMLButtonElement>('.head-actions button')!
   open.click()
@@ -182,10 +251,34 @@ async function measureOffers() {
     const style = getComputedStyle(el)
     return { height: rect(el).height, radius: style.borderRadius, weight: style.fontWeight, font: style.fontFamily }
   }
+  const apply = document.querySelector<HTMLButtonElement>('.offers header button:last-child')!
+  const enter = async (input: HTMLInputElement, value: string) => {
+    input.value = value
+    input.dispatchEvent(new Event('input', { bubbles: true }))
+    await frame()
+  }
+  const price = document.querySelector<HTMLInputElement>('.offers input[inputmode="decimal"]')!
+  await enter(document.querySelector<HTMLInputElement>('.offers input')!, 'Menü')
+  await enter(price, '10,00')
+  const add = document.querySelector<HTMLButtonElement>('.offers .fields button')!
+  add.click()
+  add.click()
+  await frame()
+  const component = document.querySelectorAll<HTMLInputElement>('.offers input[inputmode="decimal"]')[1]!
+  const errors = []
+  for (const [field, valid] of [[price, '10,00'], [component, '5,00']] as const) {
+    const normal = getComputedStyle(field).borderColor
+    await enter(field, 'x')
+    const marked = field.getAttribute('aria-invalid') === 'true' && getComputedStyle(field).borderColor !== normal
+    const blocked = apply.disabled && !!document.querySelector('.offers [role=alert]')
+    await enter(field, valid)
+    errors.push({ marked, blocked, restored: field.getAttribute('aria-invalid') === 'false' && !apply.disabled })
+  }
   return {
     viewport: { width: innerWidth, height: innerHeight },
+    errors,
     open: control(open),
-    apply: control(document.querySelector('.offers header button:last-child')!),
+    apply: control(apply),
     field: control(document.querySelector('.offers input')!),
     select: control(document.querySelector('.offers select')!),
   }
@@ -230,9 +323,22 @@ async function measureSymbols() {
 }
 
 try {
-  if (view === 'offers') {
+  if (view.startsWith('split-')) {
+    const catalog = createDefaultCatalog()
+    catalog.products[0]!.unitPriceCents = 3150
+    createApp({ render: () => h(RegisterScreen, { storage: storage(catalog), saveSale: noop }) }).mount('#app')
+    measureSplit().then(report, fail)
+  } else if (view === 'offers') {
     createApp({ render: () => h(CatalogManager, { catalog: createDefaultCatalog() }) }).mount('#app')
     measureOffers().then(report, fail)
+  } else if (view.startsWith('compact-')) {
+    const catalog = createDefaultCatalog()
+    catalog.products[0]!.extras = [
+      { id: 'sauce', name: 'Sauce', priceCents: 10_000 },
+      { id: 'kaese', name: 'Extra Käse', priceCents: 100_000_000 },
+    ]
+    createApp({ render: () => h(CatalogManager, { catalog }) }).mount('#app')
+    measureCompact().then(report, fail)
   } else if (view.startsWith('symbol-')) {
     const catalog = createDefaultCatalog()
     catalog.products[0] = { ...catalog.products[0]!, unitPriceCents: 100_000_000, buttonArt: 'kaffee' }
@@ -304,7 +410,9 @@ class QuietHandler(http.server.SimpleHTTPRequestHandler):
 
 
 def chromium_args(binary, profile, size, extra):
-    args = [binary, "--headless=new", "--disable-gpu", "--no-first-run", "--hide-scrollbars",
+    # In der Sortimentsverwaltung beansprucht die senkrechte Bildlaufleiste Platz.
+    scrollbar_flags = [] if "view=compact-" in extra[-1] else ["--hide-scrollbars"]
+    args = [binary, "--headless=new", "--disable-gpu", "--no-first-run", *scrollbar_flags,
             "--force-device-scale-factor=1", f"--user-data-dir={profile}",
             f"--window-size={size[0]},{size[1]}", "--virtual-time-budget=20000", *extra]
     if NO_SANDBOX[0]:
@@ -483,7 +591,26 @@ def main():
                 data = render(chromium, tmp / f"profile-{view}", url, size)
                 if view == "extras":
                     check_extras(data, size)
+                elif view.startswith("split-"):
+                    positions = data["positions"]
+                    check(all(box == positions[0] for box in positions),
+                          f"{view}: Zifferntaste 2 verschiebt sich: {positions}")
+                    check(data["card"] == "22" and data["cash"] == "9,50" and data["ready"],
+                          f"{view}: falsche Aufteilung nach zwei Tipps und Passend: {data['card']} / {data['cash']}")
+                elif view.startswith("compact-"):
+                    check(data["viewport"] == {"width": size[0], "height": size[1]}, f"{view}: falsche Ansicht")
+                    check(data["iconWidth"] >= 18, f"{view}: Symbol zu klein ({data['iconWidth']} px)")
+                    check(data["categoryOverflow"] <= 0 and data["actionSpace"] >= 0,
+                          f"{view}: Warengruppen scrollen waagrecht")
+                    check(len(data["actionWidths"]) == 3 and min(data["actionWidths"]) >= 44,
+                          f"{view}: Warengruppenaktionen zu klein")
+                    check([p["value"] for p in data["prices"]] == ["100,00", "1000000,00"], f"{view}: falsche Preise")
+                    for price in data["prices"]:
+                        check(not price["clipped"] and price["prefixGap"] >= 2 and price["inside"],
+                              f"{view}: Aufpreis nicht vollständig lesbar: {price}")
                 elif view == "offers":
+                    for label, result in zip(("Aktionspreis", "Komponentenpreis"), data["errors"]):
+                        check(all(result.values()), f"{label}: Fehleranzeige oder Korrektur fehlerhaft: {result}")
                     check(data["apply"] == data["open"], f"Übernehmen weicht von Aktionen ab: {data}")
                     check(data["field"] == data["select"], f"Auswahl weicht vom Eingabefeld ab: {data}")
                     for key in ("open", "field"):

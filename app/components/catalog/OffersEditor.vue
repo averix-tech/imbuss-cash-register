@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { BUTTON_ART_KEYS, BUTTON_COLORS, cloneCatalog, splitPrice, validateCatalog, type Bundle, type Catalog } from '../../domain/catalog'
+import { BUTTON_ART_KEYS, BUTTON_COLORS, checkPrice, cloneCatalog, splitPrice, validateCatalog, type Bundle, type Catalog } from '../../domain/catalog'
 import { createRequestId, formatEuro } from '../../domain/register'
 import { centsToEuroInput, parseEuroToCents } from '../register/euro'
 import { COLOR_LABELS } from './palette'
@@ -77,7 +77,7 @@ function add() {
           <label>Symbol
             <select class="ui-select" v-model="current.buttonArt"><option value="auto">Automatisch</option><option v-for="a in BUTTON_ART_KEYS" :key="a" :value="a">{{ ART_LABELS[a] }}</option></select>
           </label>
-          <label>Aktionspreis in € <input class="ui-field" v-model="price" inputmode="decimal" @input="split"></label>
+          <label>Aktionspreis in € <input class="ui-field" v-model="price" :aria-invalid="!!checkPrice(current.priceCents, 1, 'Aktionspreis')" inputmode="decimal" @input="split"></label>
         </div>
         <label class="flag"><input class="ui-check" v-model="current.visible" type="checkbox"> Sichtbar</label>
         <label class="flag"><input class="ui-check" v-model="current.archived" type="checkbox"> Archiviert</label>
@@ -88,7 +88,7 @@ function add() {
         </div>
         <div v-for="(item, i) in current.items" :key="i" class="fields">
           <span>{{ item.name }} · {{ item.vatRate }} %</span>
-          <input class="ui-field" v-model="prices[i]" :aria-label="item.name + ' in Euro'" inputmode="decimal"
+          <input class="ui-field" v-model="prices[i]" :aria-invalid="!!checkPrice(item.priceCents, 1, 'Komponentenpreis')" :aria-label="item.name + ' in Euro'" inputmode="decimal"
             @input="item.priceCents = parseEuroToCents(($event.target as HTMLInputElement).value) ?? 0">
           <button class="ui-button ui-secondary ui-remove" type="button" @click="current.items.splice(i, 1); split()">Entfernen</button>
         </div>

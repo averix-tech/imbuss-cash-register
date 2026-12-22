@@ -38,7 +38,9 @@ Trefferflächen für lange Gruppen- und Extranamen bei 940 × 640 sowie das
 Standardraster bei 1024 × 768. Für beide Fenstergrößen prüft der Test die
 Vorschauen in Editor und Symbolgalerie mit dem Höchstpreis von 1.000.000,00 €
 und dem Kaffee-Symbol. Er misst auch, wann die USt-Schaltflächen nach dem
-Schließen der Galerie wieder erreichbar sind.
+Schließen der Galerie wieder erreichbar sind. Bei geteilter Zahlung tippt er
+zweimal auf dieselbe Bildschirmposition und prüft, dass die Taste „2“ beim
+Wechsel der Fehlermeldung stehen bleibt und 22 € als Kartenanteil erscheinen.
 
 Mit `python3 tests/desktop/recovery-layout.py` prüft Chromium die Wiederaufnahme
 bei 940 × 640, 1024 × 720 und 1366 × 768 mit und ohne Signaturausfall.

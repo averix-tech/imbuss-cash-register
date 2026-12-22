@@ -265,7 +265,7 @@ function checkName(value: unknown, label: string, controls: RegExp): string | nu
   return null
 }
 
-function checkPrice(value: unknown, minimum: 0 | 1, label: string): string | null {
+export function checkPrice(value: unknown, minimum: 0 | 1, label: string): string | null {
   if (typeof value !== 'number' || !Number.isSafeInteger(value)) return `${label} muss ein Betrag in Euro und Cent sein.`
   if (value < minimum) return minimum === 1 ? `${label} muss größer als 0 € sein.` : `${label} darf nicht negativ sein.`
   if (value > MAX_PRICE_CENTS) return `${label} darf höchstens 1.000.000,00 € betragen.`

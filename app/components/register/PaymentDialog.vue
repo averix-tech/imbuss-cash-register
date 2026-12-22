@@ -586,7 +586,23 @@ h2 { font-size: 1.3rem; letter-spacing: -.03em; }
   gap: 14px;
   padding-inline: 16px;
 }
-.cash-pad { display: grid; align-self: center; gap: 10px; font-weight: 700; }
+.cash-pad { display: grid; gap: 10px; font-weight: 700; }
+@media (min-width: 721px) {
+  /* Änderungen an Rückgeld und Hinweisen dürfen die Trefferflächen nicht verschieben.
+     Der Dialog begrenzt die Höhe auf den verfügbaren Platz. */
+  .dialog-body:has(.cash-pad) {
+    height: 440px;
+    grid-template-rows: minmax(0, 1fr);
+    scrollbar-gutter: stable;
+  }
+  .split .dialog-body { height: 540px; }
+  .cash-pad {
+    align-self: stretch;
+    grid-template-rows: minmax(0, 1fr) auto minmax(0, 1fr);
+  }
+  .cash-pad > span { align-self: end; }
+  .cash-pad > .notice { align-self: start; }
+}
 @media (max-width: 1030px) {
   .mode-switch .mode-button { padding-inline: 4px; font-size: .9rem; }
   .mode-button svg { display: none; }
