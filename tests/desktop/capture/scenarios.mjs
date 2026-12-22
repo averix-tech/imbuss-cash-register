@@ -1,4 +1,17 @@
+/* global IntersectionObserver */
 import assert from 'node:assert/strict'
+
+// Playwright's isVisible() alone also accepts content clipped by an inner scroll area.
+async function assertInView(locator) {
+  const ratio = await locator.evaluate((element) => new Promise((resolve) => {
+    const observer = new IntersectionObserver(([entry]) => {
+      observer.disconnect()
+      resolve(entry.intersectionRatio)
+    })
+    observer.observe(element)
+  }))
+  assert.ok(ratio > 0.99, `${locator} is clipped in the primary capture`)
+}
 
 export function scenarios({ p, width, loc, click, fill, button, press, tab, show, focus, start, shot }) {
   const product = (name) => click(p.getByText(name, { exact: true }).and(loc('.product-button *')))
@@ -256,6 +269,8 @@ export function scenarios({ p, width, loc, click, fill, button, press, tab, show
     await click('.offers .ui-primary')
     await click('.cm-head .save-button')
     await product('Menü')
+    await show(loc('.order-line').first())
+    await assertInView(loc('.order-lines').getByText('Mittagsmenü', { exact: true }))
     await shot('R14', '7,00')
     if (!small) return
     await click('.checkout-button')
@@ -513,8 +528,17 @@ export function scenarios({ p, width, loc, click, fill, button, press, tab, show
         await ops()
         await tab('fiscal')
         await shot('F01', 'Speichern und weiter')
+        await start('business')
+        await ops()
+        await tab('fiscal')
+        await click(loc('.stepper button').filter({ hasText: 'Betriebsdaten & Kassen-ID' }))
         await fill('.tax-input', 'x')
         await press('Speichern und weiter')
+        assert.equal(await loc('.business-form .field-error').count(), 1)
+        await loc('.business-form .actions').evaluate((el) => el.scrollIntoView({ block: 'end' }))
+        await assertInView(loc('.tax-input + .field-error'))
+        await assertInView(button('Änderungen verwerfen'))
+        await assertInView(button('Speichern und weiter'))
         await shot('F02')
         await start('pin')
         await click('.open-card-pin')

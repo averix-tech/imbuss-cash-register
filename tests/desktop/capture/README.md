@@ -16,6 +16,11 @@ Geprüft wurde die Oberfläche von `3c1b0e8` mit [lokalen Testdaten](../../../do
 | `bash tests/desktop/trading-day.sh` | Vier Verkäufe, ein Storno, 27,70 € Umsatz, 124,60 € Soll. Zusatzlauf mit Bedienerwechsel, Münzliste, Ladenversuch und Wochenbericht bestanden. |
 | `npm run capture` | 118 Zustände, jeweils 940 × 640 und 1024 × 768. 12 zusätzliche Fensterbilder bei 1366 × 768. Alle 248 Hauptbilder und 195 Scrollbilder über die Galerielinks geladen und dekodiert. W06 nach zwei Starts pro Größe mit unveränderter, unbestätigter Reservierung. |
 
+## Nachprüfung der Hauptbilder
+
+- **F02** öffnet die gespeicherten Testdaten vor dem Startbeleg erneut. Bei beiden Größen prüft der Lauf, dass nur die Steuernummer einen Fehler zeigt und die Meldung, „Änderungen verwerfen“ und „Speichern und weiter“ gemeinsam sichtbar sind.
+- **R14** zeigt „Mittagsmenü“ am Anfang der Bestellliste. Der Lauf prüft die Sichtbarkeit des Gruppennamens bei allen drei Größen. Bei 940 × 640 zeigt `R14-940x640-unten.png` zusätzlich die Bedienung der zweiten Position.
+
 ## Rahmen und Grenzen
 
 - Linux, Node 26.13.1, Chromium 158.0.8127.18 und WebKitGTK unter Xvfb. Die Chromium-Sandbox war hier nicht verfügbar. Die Layoutprüfungen liefen lokal mit deaktivierter Sandbox.

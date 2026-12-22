@@ -97,7 +97,7 @@ Den ganzen Block einmal pro Fenstergröße ausführen. Im ersten Fenster Z09 her
 | R11 Aktualisieren | R09 → Wiederaufnehmen → Bosna + → Parken & öffnen | Bestehender Name, Aktualisieren, gespeicherte Fassung klar vom Entwurf getrennt. |
 | R12 Freier Artikel | A → Tagespreis | Titel mit USt, leere Felder Text und Preis in Euro, eingebetteter Dezimalblock, Abbrechen, Übernehmen gesperrt. |
 | R13 Preis gültig | R12 → „Suppe“ → Preisfeld antippen → per Block 3,50 | Preis fokussiert, Übernehmen aktiv, kein zweiter Zahlenblock. |
-| R14 ★ Aktion | A → Menü | Gruppenname „Mittagsmenü“ über Bosna und Cola mit verschiedenen Steuersätzen, Teilbeträgen und Summe 7,00 €. Keine Extras-Beschriftung an Komponenten. |
+| R14 ★ Aktion | A → Menü → Bestellliste zum Gruppenanfang scrollen | Gruppenname „Mittagsmenü“ über Bosna und Cola mit verschiedenen Steuersätzen, Teilbeträgen und Summe 7,00 €. Keine Extras-Beschriftung an Komponenten. |
 | R15 ★ Ohne Schicht | D | Gelber Schichtpunkt, „Schicht eröffnen“ als aktive Hauptaktion statt Kassieren. |
 | Z01 ★ Bar | B → Kassieren | Bar aktiv neben Karte und Bar + Karte. Leeres Bargeldfeld, Passend, 10/20/50/100/200 €, mittiger Zahlenblock, rechts Gesamt, offen 7,80 €, USt-Tabelle. Abbrechen, Zahlung vorbereiten gesperrt. |
 | Z02 Rückgeld | Z01 → 10 € | Rückgeld 2,20 € grün, „Stimmt so“ verfügbar, Vorbereitung aktiv. |
@@ -205,7 +205,7 @@ Testantworten für Sim nach [Geräteauswahl](../tests/devices-panel.test.ts), [F
 | G08 Cloud | G07 → Stripe Terminal → Neues Lesegerät koppeln ausklappen | Händlerkennung, Lesegerät-ID, Standort-ID und Kopplungscode leer, Testumgebung frei. Koppeln, Verbindung testen und Speichern gesperrt. |
 | G09 Lokal | G07 → Worldline | Terminal-ID, ZVT-Adresse und Port, Warntext mit unbestätigter Checkbox, Test und Speichern gesperrt. |
 | F01 Einrichtung | D → Betrieb → RKSV | Status mit Neu laden, sechs Schritte, Betriebsname, Steuernummer oder UID, Anschrift, Kassen-ID, Speichern und weiter. Folgeschritte gesperrt. |
-| F02 Fehler | F01 → Steuernummer „x“ → Speichern und weiter | Inlinefehler am Feld, Änderungen verwerfen und Hauptaktion zugänglich. |
+| F02 Fehler | Sim F01 mit gespeicherten Betriebsdaten (Stand West, Testweg 1, 12-345/6789, DEMO-1) ohne Startbeleg → Betriebsdaten & Kassen-ID erneut öffnen → Steuernummer „x“ → Speichern und weiter | Inlinefehler am Feld, Änderungen verwerfen und Hauptaktion zugänglich. |
 | F03 PIN fehlt | Sim S, fiscal.status wie production mit Startbeleg, signer.optionId atrust, cardPin.configured false, ohne Ausfall → Karten-PIN eingeben | Warnkarte, leeres maskiertes Feld, Längenhinweis und gesperrtes PIN speichern und prüfen. |
 | F04 Laufender Betrieb | Sim S mit Produktionsstatus wie F03, konfigurierter PIN, registerId DEMO-1, findSpecial und ohne fällige Belege → Betrieb → RKSV | Status, Sonderbelegsuche, Öffnen und Startbeleg, Übersicht, Sonderbelegaktionen und DEP-Export. |
 | F05 Ausfall | Sim F04 ab Kassenansicht mit outage seit 19.12.2026 10 Uhr Wien, Ursache „Leser offline“, drei unsignierte Belege → Ausfall & Wiederherstellung | Ausfallbeginn und Dauer, Ursache, Warnung, Wiederherstellen & Sammelbeleg erstellen. |

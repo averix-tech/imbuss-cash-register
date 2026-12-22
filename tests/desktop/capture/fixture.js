@@ -7,7 +7,7 @@ const mode = location.search.slice(1)
 const team = ['team', 'staff', 'full', 'print'].includes(mode)
 const tested = ['full', 'print'].includes(mode)
 const production = ['pin', 'live', 'outage', 'recovered'].includes(mode)
-const closed = ['demo', 'welcome', 'team', 'saving', 'printers'].includes(mode)
+const closed = ['demo', 'welcome', 'team', 'saving', 'printers', 'business'].includes(mode)
 const business = { name: 'Stand West', address: 'Testweg 1', registerId: 'DEMO-1' }
 const createdAt = '2026-12-22T10:50:00Z'
 const drawer = mode === 'drawer' ? { total: 2, manual: 1, withSale: 1 } : { total: 0, manual: 0, withSale: 0 }
@@ -74,6 +74,11 @@ const fiscal = {
   signer: production ? { optionId: 'atrust', state: 'ok' } : null,
   startReceipt: production ? { kind: 'start', receiptNumber: '1', createdAt, totalCents: 0 } : null,
   lastDepExportAt: production ? createdAt : null,
+}
+// F02 edits a saved profile before the start receipt locks the business fields.
+if (mode === 'business') {
+  fiscal.business = { name: business.name, address: business.address, taxNumber: '12-345/6789' }
+  fiscal.registerId = business.registerId
 }
 let catalog = mode === 'menu' ? JSON.parse(sessionStorage.catalog) : createDefaultCatalog()
 let parked = []
