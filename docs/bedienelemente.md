@@ -4,7 +4,7 @@ Stand v0.4.0, Vergleich `7fd1410..2a3f7dd`. Diese Liste beschreibt den Sollzusta
 
 ## Aufnahme
 
-[Automatischer Durchlauf unter Linux](../tests/desktop/README.md#aufnahmen-der-bedienelemente) mit `npm run desktop:build` und `npm run capture`. Die lokale Galerie enthält die Fensterbilder und die zusätzlichen Rollpositionen. [Prüfprotokoll](../tests/desktop/capture/README.md).
+[Automatischer Durchlauf unter Linux](../tests/desktop/README.md#aufnahmen-der-bedienelemente) mit `npm run desktop:build` und `npm run capture`. Die lokale Galerie enthält die Fensterbilder und die zusätzlichen Rollpositionen. [Prüfprotokoll](../tests/desktop/capture/README.md) · [Bildprüfung mit Befunden und Einzelwertung](bildpruefung.md).
 
 118 Zustände ergeben 248 Fensteraufnahmen vor den ergänzenden Scrollbildern. Für einen kurzen Vergleich mit dem Bestand zuerst R02, K01 und S01 öffnen, dann die neuen Aktionsfelder in K06 und K07.
 

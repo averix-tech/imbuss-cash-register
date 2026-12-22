@@ -1,0 +1,236 @@
+# Bildprüfung der Bedienelemente
+
+22.12.2026 · Phase 4 · Oberfläche `3c1b0e8`, Aufnahmestand `e5fce7a` einschließlich der korrigierten Hauptbilder F02 und R14.
+
+[Zielbilder und Bedienwege](bedienelemente.md) · [Aufnahmen wiederholen](../tests/desktop/README.md#aufnahmen-der-bedienelemente) · [Einzelwertung](#einzelwertung)
+
+**0 blocking** · **4 major** · **12 minor**
+
+In den geprüften Abläufen blieb jede benötigte Aktion erreichbar. Die vier schwerwiegenden Befunde betreffen irreführende Angaben, eine zu kleine Trefferfläche oder einen unsichtbaren Sperrzustand. Die zwölf kleineren Befunde betreffen lokale Unterschiede, bei denen der Ablauf verständlich und bedienbar bleibt. Die Reihenfolge innerhalb der Gruppen ist die empfohlene Prüfreihenfolge für Phase 5. Die Oberfläche bleibt in dieser Phase unverändert.
+
+## Priorität 1 · major
+
+| Nr. | Ansicht, Zustand und Bauteil | Beobachtung | Erwartung und Vergleich | Beispielbild |
+| --- | --- | --- | --- | --- |
+| M1 | Sortiment K04, freier Preis · CatalogManager | „Tagespreis“ steht mit **€ 0,01** in der Liste und oben in der Vorschau, obwohl das Formular „Bei Verkauf“ zeigt. Der interne Ersatzwert ist auch hinter K05 erkennbar. | Liste und Vorschau sollen wie die Artikeltaste in R14 den freien Preis kennzeichnen. Keine Änderung der Preisberechnung. | `K04-940x640-oben.png`, `K04-1024x768.png` |
+| M2 | Kasse R03/R04 und Z14, vollständige Kopfleiste · OperatorSwitch | Bei **1366×768** steht „Ant…“ im 74 px breiten Bedienerknopf. Der Name ist kürzer als viele reale Namen und besonders beim Bedienerwechsel wichtig. | „Anton“ wie in R03 bei 940 und 1024 vollständig zeigen. Datum, Uhr und Lade erreichbar halten. | `R03-1366x768.png`, `R04-1366x768-oben.png`, `Z14-1366x768.png` |
+| M3 | RKSV F01–F05, Statuszeile · FiscalPanel | „Status neu laden“ wirkt wie ein grauer Systemknopf mit eckigem Rand. Die Trefferfläche misst **36×31 px**, kleiner als selbst eine kompakte Listenaktion. | Wie das X im selben Dialog eine 46–48 px große Symboltaste mit hellem Grund, feinem Rand und 12 px Radius. | `F01-940x640.png`, `F04-1024x768.png` |
+| M4 | Belege Q02, Druckprüfung · ReceiptDialog | Das X ist gesperrt, sieht aber genauso aus wie das bedienbare X in Q01. Beide haben volle Deckkraft und dieselbe Fläche und Kontur. | Sperre wie am X in E11 durch Dämpfung kenntlich machen. Beide Antworttasten bleiben aktiv, Papier unverändert. | `Q02-940x640.png`, `Q02-1024x768-unten.png` |
+
+## Priorität 2 · minor
+
+| Nr. | Ansicht, Zustand und Bauteil | Beobachtung | Erwartung und Vergleich | Beispielbild |
+| --- | --- | --- | --- | --- |
+| N1 | Sortiment K06, neue Aktion · OffersEditor | „Aktion darf nicht leer sein“ bezieht sich auf den Namen. Nur der ebenfalls ungültige Preis ist rot, das Namensfeld bleibt neutral. | Wie F02 die gemeldete Eingabe durch roten Rand und hellrote Fläche zuordnen. Übernehmen bleibt gesperrt. | `K06-940x640.png`, `K06-1024x768.png` |
+| N2 | Kasse R07, Euro-Rabatt · OrderOptions | „9,00“ steht links, weit vom € entfernt. Trotz Fehlertext bleibt der Feldhintergrund neutral. | Betrag wie R13 rechts ausrichten, Fehler wie Z06 auch bei blauem Fokus am Feld markieren. | `R07-940x640.png`, `R07-1024x768.png` |
+| N3 | Geräte G05/G06, Testbon und Lade · DevicesPanel | Links fordert „Jetzt den Testbon drucken“ weiterhin zum Druck auf. Rechts wartet bereits die Rückfrage oder der Bon ist bestätigt und die Lade wird geprüft. | Nach dem Druck nur den aktuellen Prüfschritt hervorheben. Die grüne Speicherbestätigung darf bestehen bleiben. | `G05-940x640.png`, `G06-1024x768.png` |
+| N4 | Berichte B01–B08 · ReportTools | Mengen, Umsatz und Stornowerte samt Kopf stehen in Bediener-, Gruppen-, Artikel-, Aktions- und Freipreistabellen links. Besonders deutlich bei „Mittagsmenü“ und „Suppe“. | Numerische Spalten wie im Journal B06 und der USt-Tabelle rechtsbündig setzen. Namen links lassen. | `B05-940x640.png`, `B01-1024x768.png` |
+| N5 | Verlauf H01/H02, Treffer · SalesHistory | Zwischen „Anton“ und Uhrsymbol liegen 0 px. Die Zeitzeile beginnt 3 px höher als der Bedienername. | Gemeinsame Grundlinie und sichtbarer Abstand wie zwischen Uhr und Zeit. Zusammengehörige Angaben bei Bedarf als Gruppe umbrechen. | `H01-940x640.png`, `H02-1024x768.png` |
+| N6 | Verlauf H01/H02 und Dock I04/I05 · SalesHistory | Die fünf Filterlabels messen 12,8 px bei 3 px Abstand zum Feld. Sie sind kleiner und stehen enger als die Datumslabels im Bericht. | Wie B01 und P08 etwa 13,8–14,4 px mit 4–6 px Abstand. Die 52 px hohen Felder und deren gemeinsame Unterkante beibehalten. | `H01-1024x768.png`, `I04-940x640.png` |
+| N7 | Personal P10, doppelte Stunde · TimePanel | Über „Winterzeit“ fehlt die sichtbare Beschriftung zwischen „Wiener Zeit“ und „Grund“. „Zeitumstellung“ ist nur als zugänglicher Name hinterlegt. | Wie für Datum und Zeit eine sichtbare Bezeichnung oberhalb des Selects. Der Umbruch der Speicheraktion bei 940 ist in Ordnung. | `P10-940x640.png`, `P10-1024x768.png` |
+| N8 | Personal P01/P02, Anlegen und Bearbeiten · StaffPanel | „Speichern“ links, „Abbrechen“ rechts. Damit liegt der Abbruch an der gewohnten Stelle der Bestätigung. | In der Aktionsgruppe wie K07 und S03 die Nebenaktion links, die primäre rechts anordnen. Die blaue Auswahl der Person bleibt eigenständig. | `P01-940x640.png`, `P02-1024x768.png` |
+| N9 | Sortiment K01/K02/K04/K05/K08, Artikelliste · CatalogManager | Bei 940×640 bleiben etwa 73 px Textbreite. „Käsekrai“ und „ner“ sowie „Tagespre“ und „is“ stehen auf getrennten Zeilen. | Für die kurzen Standardnamen Platz wie bei 1024 schaffen, bei langen Namen zuerst Wortgrenzen nutzen. Die 40×42 px großen Zeilenaktionen erhalten. | `K01-940x640.png`, `K04-940x640.png` |
+| N10 | Kasse R05–R11, Dialogaktionen · LineEditor, OrderOptions, ParkedOrders | Die Aktionen in der Fußzeile messen 50 px, ebenso das Namensfeld und „Bestellung parken“. Die Rabattfelder messen 48 px. | Wie im Freipreisdialog R12 mindestens 52 px für reguläre Aktionen und einzeilige Formularfelder. Den kompakten Katalog und Zahlungsdialog getrennt behandeln. | `R05-940x640.png`, `R08-1024x768.png` |
+| N11 | Betrieb S08/S09/S13 und E03, Rückmeldung · OperationsDialog | Erfolgreicher Schichtabschluss, Einlage und gespeicherte Einstellungen erscheinen im hellblauen Infobanner. In S08 steht dieselbe Erfolgsaussage direkt darunter grün. | Erfolg wie in Z13 grün markieren, Information hellblau lassen. Bei der Übernahme S09 sollte die alte Abschlussmeldung die nächste Eröffnung nicht dominieren. | `S08-940x640.png`, `E03-1024x768.png` |
+| N12 | Betrieb S07/S10/S12, E01/E10/I07 · Schicht, Bewegung und Belegkopf | Bei 940×640 schneidet die feste Fußleiste die bereits sichtbare Aktionsreihe an. Von „Belegkopf speichern“ sind nur 28 der 52 px über der Leiste sichtbar. Auch „Abschluss bestätigen“ und „Einlage buchen“ sind teilweise verdeckt. | Wenn die Aktion erscheint, die ganze Reihe über der Leiste sichtbar machen. Jeweils im Bild `-unten` vollständig erreichbar. Kein dauerhafter Verlust der Bedienung. | `S07-940x640.png`, `S12-940x640.png`, `E01-940x640.png` |
+
+## Abgleich und bewusste Ausnahmen
+
+- **Referenzen.** R02 für die Reihenfolge der Kassenaktionen, K01 für den kompakten Editor, S01 für reguläre Formulare. K07 trifft die Katalogmaße mit 48 px Höhe, 12 px Radius und Gewicht 750 auf „Übernehmen“. Die Selects in E07 und E09 schließen wie E04, P02 und P09 bündig mit den 52-px-Feldern ab. DM Sans, 24–26 px große Häkchen und rechtsbündige Beträge bleiben erhalten, soweit oben nicht anders vermerkt.
+- **Zustände.** K07, E04, E09 und S03 zeigen den 3-px-Fokusring. Auswahl wie in Z07/Z15 und P02 bleibt von Fokus unterscheidbar. S02 zeigt den Mauszustand, I06 die gedrückte Taste. Die Wiederholung prüfte nach dem Loslassen genau eine „1“. R10, H03, S07 und W02 trennen die rote endgültige Aktion von Abbruch. E08 meldet die fehlende Gruppenauswahl, I04 den ungültigen Entwurf im Dock.
+- **Eigene Formen.** Dreispaltige farbige Produktkacheln, dunkle Navigation mit kompaktem Kopf, unterstrichene Tabs und 40–44 px hohe Zeilenaktionen sind beabsichtigt. Große Summen, grüne Rückgeldwerte und tabellarische Zahlen sind keine Formularlabels. Eingebettete und angedockte Tasten haben eigene Radien, 5 px Zwischenraum und mindestens 52 px Grundhöhe. Der Tastendruck in I06 verkleinert die Taste kurzzeitig.
+- **Scrollen und Papier.** Einzelne angeschnittene Listenzeilen an Rollgrenzen sind zulässig, wenn Folgeaufnahmen alle Werte und Bedienelemente zeigen. R04, R14, Z12, W04 und W06 sind Beispiele. Kein horizontaler Versatz der gesamten Ansicht festgestellt. Die Belege Q01–Q06 behalten 340 px Papierbreite und eigene Drucktypografie. Bewertet wurden auch die Bedienelemente außerhalb des Papiers.
+- **Umfang.** Alle 443 Fensterbilder in Vergleichsübersichten gesichtet, auffällige Stellen zusätzlich in Originalgröße geprüft. 440 Chromium-Ansichten mit den lokalen Szenarien erneut durchlaufen und sichtbare Elemente vermessen. W06 anhand der drei WebKitGTK-Bilder beurteilt. Helles Linux-Design bei 100 %. Keine Aussage zu Windows, realer Hardware, nativen Menüs oder Systemdruckdialogen. Die Rückkehr in Q02 ist simuliert.
+
+### Gegenproben
+
+Der Linux-Build mit `npm run desktop:build`, Lint und Typprüfung liefen erfolgreich. `npm test` meldete 601 bestandene Tests in 30 Dateien. `cargo test --manifest-path src-tauri/Cargo.toml --locked` meldete 226 bestandene und 6 ignorierte Tests. Die Layoutprüfungen in `tests/desktop` bestanden mit 10 Katalog-, 9 Wiederanlauf- und 5 Belegansichten sowie zwei einseitigen Druck-PDFs. Die lokalen Chromium-Prüfseiten liefen ohne Sandbox.
+
+## Einzelwertung
+
+118 Zustände · 443 Bilder · 248 Hauptbilder · 195 Scrollbilder. **290 OK**, **28 mit major**, **125 nur mit minor**. Jedes Bild zählt einmal nach dem höchsten Schweregrad.
+
+Die Dateinamen entsprechen dem lokalen Galerieindex `index.json`. **OK** bedeutet im sichtbaren Ausschnitt keine Abweichung vom jeweiligen Ziel. **M** verweist auf major, **N** auf minor. Mehrere Nummern bezeichnen mehrere Befunde im selben Bild. Die erste Spalte beschreibt den Vergleich über alle Rollpositionen des Zustands. In der Galerie führt etwa `index.html#K04` direkt zum Ablauf mit aufklappbarem Prüfziel.
+
+### Kasse
+
+| Zustand und Vergleich | 940×640 | 1024×768 | 1366×768 |
+| --- | --- | --- | --- |
+| **R01 Leer**<br>Drei Gruppen, leere Liste, Leeren und Kassieren gedämpft | `R01-940x640.png` **OK** | `R01-1024x768.png` **OK** | `R01-1366x768.png` **OK** |
+| **R02 Gefüllt**<br>7,80 €, Minus gesperrt, Karte über Kassieren | `R02-940x640.png` **OK** | `R02-1024x768.png` **OK** | `R02-1366x768.png` **OK** |
+| **R03 Alle Kürzel**<br>Zwei gleich breite Kürzel und eigene Ladentaste | `R03-940x640.png` **OK** | `R03-1024x768.png` **OK** | `R03-1366x768.png` **M2** |
+| **R04 Lange Bestellung**<br>Neun Positionen, letzte Zeile lesbar, 36,70 € fest | `R04-940x640.png` **OK**<br>`R04-940x640-oben.png` **OK**<br>`R04-940x640-oben1.png` **OK**<br>`R04-940x640-oben2.png` **OK**<br>`R04-940x640-oben3.png` **OK** | `R04-1024x768.png` **OK**<br>`R04-1024x768-oben.png` **OK**<br>`R04-1024x768-oben1.png` **OK**<br>`R04-1024x768-oben2.png` **OK** | `R04-1366x768.png` **M2**<br>`R04-1366x768-oben.png` **M2**<br>`R04-1366x768-oben1.png` **M2**<br>`R04-1366x768-oben2.png` **M2** |
+| **R05 Position**<br>Zwei Haken, Notizfokus und Vorschau 5,90 € | `R05-940x640.png` **N10**<br>`R05-940x640-unten.png` **N10** | `R05-1024x768.png` **N10** | – |
+| **R06 Rabatt**<br>Prozentwahl, Vorgaben und Vorschau 7,02 € | `R06-940x640.png` **N10**<br>`R06-940x640-oben.png` **N10**<br>`R06-940x640-unten.png` **N10** | `R06-1024x768.png` **N10** | – |
+| **R07 Rabattfehler**<br>Meldung, Striche für ungültige Werte, Übernehmen gesperrt | `R07-940x640.png` **N2 N10**<br>`R07-940x640-oben.png` **N2 N10** | `R07-1024x768.png` **N2 N10** | – |
+| **R08 Parken**<br>Tisch 2 und leere Parkliste | `R08-940x640.png` **N10** | `R08-1024x768.png` **N10** | – |
+| **R09 Gespeichert**<br>Wiederaufnahme und rotes Löschen getrennt | `R09-940x640.png` **N10** | `R09-1024x768.png` **N10** | – |
+| **R10 Löschen**<br>Tisch 2 und 7,80 € vor roter Bestätigung | `R10-940x640.png` **N10** | `R10-1024x768.png` **N10** | – |
+| **R11 Aktualisieren**<br>Aktualisieren und gespeicherter Stand getrennt | `R11-940x640.png` **N10** | `R11-1024x768.png` **N10** | – |
+| **R12 Freier Artikel**<br>Leere Felder, ein Block, Übernahme gedämpft | `R12-940x640.png` **OK** | `R12-1024x768.png` **OK** | – |
+| **R13 Preis gültig**<br>3,50 rechtsbündig, Fokus und aktive Übernahme | `R13-940x640.png` **OK** | `R13-1024x768.png` **OK** | – |
+| **R14 Aktion**<br>Menü über zwei Steuersätzen, zweite Position bei 940 nach Scrollen | `R14-940x640.png` **OK**<br>`R14-940x640-unten.png` **OK** | `R14-1024x768.png` **OK** | `R14-1366x768.png` **OK** |
+| **R15 Ohne Schicht**<br>Gelber Punkt und blaue Schichteröffnung | `R15-940x640.png` **OK** | `R15-1024x768.png` **OK** | `R15-1366x768.png` **OK** |
+
+### Zahlung
+
+| Zustand und Vergleich | 940×640 | 1024×768 | 1366×768 |
+| --- | --- | --- | --- |
+| **Z01 Bar**<br>Bar gewählt, sechs Vorgaben, 7,80 € offen | `Z01-940x640.png` **OK** | `Z01-1024x768.png` **OK** | `Z01-1366x768.png` **OK** |
+| **Z02 Rückgeld**<br>2,20 € grün und Vorbereitung aktiv | `Z02-940x640.png` **OK** | `Z02-1024x768.png` **OK** | – |
+| **Z03 Trinkgeld**<br>Grüner Haken, Trinkgeld und 0,00 € zurück | `Z03-940x640.png` **OK** | `Z03-1024x768.png` **OK** | – |
+| **Z04 Währung**<br>USD, Kurs 0,9200 und Rückgeld 1,40 € | `Z04-940x640.png` **OK** | `Z04-1024x768.png` **OK** | – |
+| **Z05 Geteilt**<br>Fokus auf 5,00 €, 2,80 € Karte offen | `Z05-940x640.png` **OK** | `Z05-1024x768.png` **OK** | `Z05-1366x768.png` **OK** |
+| **Z06 Ungültig**<br>Rotes Feld mit Fokusring, Meldung und Sperren | `Z06-940x640.png` **OK** | `Z06-1024x768.png` **OK** | – |
+| **Z07 Anbieter**<br>Stripe gewählt, Terminalstart ohne Block | `Z07-940x640.png` **OK** | `Z07-1024x768.png` **OK** | – |
+| **Z08 Abschluss bar**<br>Dunkler Kopf, grünes Rückgeld und Buchung | `Z08-940x640.png` **OK** | `Z08-1024x768.png` **OK** | – |
+| **Z09 Karte offen**<br>Bestätigung leer, Klären aktiv, Buchen gesperrt | `Z09-940x640.png` **OK** | `Z09-1024x768.png` **OK** | – |
+| **Z10 Karte bestätigt**<br>Bestätigung grün und Buchung aktiv | `Z10-940x640.png` **OK** | `Z10-1024x768.png` **OK** | – |
+| **Z11 Aufhebung**<br>Warnung, leere Freigabe und gedämpfte Aufhebung | `Z11-940x640.png` **OK** | `Z11-1024x768.png` **OK** | – |
+| **Z12 Abgleich**<br>Nachweis und zwei Optionen, Zurück bei 940 unten | `Z12-940x640.png` **OK**<br>`Z12-940x640-unten.png` **OK** | `Z12-1024x768.png` **OK** | – |
+| **Z13 Gebucht**<br>Grüner Erfolg und zwei Belegaktionen | `Z13-940x640.png` **OK** | `Z13-1024x768.png` **OK** | `Z13-1366x768.png` **OK** |
+| **Z14 Druckhinweis**<br>Druckwarnung getrennt vom Erfolg, Lade sichtbar | `Z14-940x640.png` **OK** | `Z14-1024x768.png` **OK** | `Z14-1366x768.png` **M2** |
+| **Z15 Manuelle Alternative**<br>Manuell gewählt, Hinweis und Vorbereitung gewechselt | `Z15-940x640.png` **OK** | `Z15-1024x768.png` **OK** | – |
+
+### Verlauf
+
+| Zustand und Vergleich | 940×640 | 1024×768 | 1366×768 |
+| --- | --- | --- | --- |
+| **H01 Gefiltert**<br>Fünf Filter, Kriterien, Steuern und Belegaktionen | `H01-940x640.png` **N5 N6**<br>`H01-940x640-unten.png` **N6** | `H01-1024x768.png` **N5 N6**<br>`H01-1024x768-unten.png` **N5 N6** | – |
+| **H02 Suchfehler**<br>Bis rot, Zeitfehler und Schließen sichtbar | `H02-940x640.png` **N6**<br>`H02-940x640-oben.png` **N5 N6**<br>`H02-940x640-unten.png` **N6** | `H02-1024x768.png` **N5 N6**<br>`H02-1024x768-unten.png` **N5 N6** | – |
+| **H03 Storno**<br>Grund fokussiert, Storno rot | `H03-940x640.png` **OK** | `H03-1024x768.png` **OK** | – |
+| **H04 Erstattung**<br>2,80 €, Freigabe leer, Bestätigung gesperrt | `H04-940x640.png` **OK** | `H04-1024x768.png` **OK** | – |
+
+### Sortiment
+
+| Zustand und Vergleich | 940×640 | 1024×768 | 1366×768 |
+| --- | --- | --- | --- |
+| **K01 Artikel**<br>Namensfokus, markierte Gruppe und beide USt-Wahlen | `K01-940x640.png` **N9**<br>`K01-940x640-unten.png` **N9**<br>`K01-940x640-unten1.png` **N9** | `K01-1024x768.png` **OK**<br>`K01-1024x768-unten.png` **OK** | – |
+| **K02 Extras**<br>Farbmarke, drei Extras, Aufpreise und Sortierung | `K02-940x640.png` **N9**<br>`K02-940x640-oben.png` **N9**<br>`K02-940x640-oben1.png` **N9**<br>`K02-940x640-unten.png` **N9** | `K02-1024x768.png` **OK**<br>`K02-1024x768-oben.png` **OK** | – |
+| **K03 Symbol**<br>Kaffee mit Haken und passender Vorschau | `K03-940x640.png` **OK** | `K03-1024x768.png` **OK** | – |
+| **K04 Freier Preis**<br>Freier Preis angehakt, Extra gesperrt, Hinweis sichtbar | `K04-940x640.png` **M1 N9**<br>`K04-940x640-oben.png` **M1 N9**<br>`K04-940x640-unten.png` **M1 N9** | `K04-1024x768.png` **M1**<br>`K04-1024x768-oben.png` **M1** | – |
+| **K05 Verwerfen**<br>Vordergrund mit Weiterbearbeiten und rotem Verwerfen | `K05-940x640.png` **M1 N9** | `K05-1024x768.png` **M1** | – |
+| **K06 Aktion leer**<br>Neue Aktion markiert, Übernehmen gedämpft | `K06-940x640.png` **N1** | `K06-1024x768.png` **N1** | – |
+| **K07 Aktion vollständig**<br>Farbfokus, Auswahlfelder bündig, 4,40 € und 2,60 € | `K07-940x640.png` **OK** | `K07-1024x768.png` **OK** | – |
+| **K08 Gesperrter Artikel**<br>Gesperrte Werte gedämpft, Symbol weiter verfügbar | `K08-940x640.png` **N9**<br>`K08-940x640-unten.png` **N9**<br>`K08-940x640-unten1.png` **N9** | `K08-1024x768.png` **OK**<br>`K08-1024x768-unten.png` **OK**<br>`K08-1024x768-unten1.png` **OK** | – |
+
+### Schicht
+
+| Zustand und Vergleich | 940×640 | 1024×768 | 1366×768 |
+| --- | --- | --- | --- |
+| **S01 Geschlossen**<br>Schichtstatus, drei Vorgaben und Münzliste | `S01-940x640.png` **OK** | `S01-1024x768.png` **OK** | – |
+| **S02 Eröffnung**<br>100,00 rechts und aktive Schichteröffnung unter Maus | `S02-940x640.png` **OK** | `S02-1024x768.png` **OK** | – |
+| **S03 Zählen**<br>15 Stückzahlen, Fokus am Hunderter, Komma gedämpft | `S03-940x640.png` **OK** | `S03-1024x768.png` **OK** | – |
+| **S04 Zählfehler**<br>Rotes Zählfeld mit Fokus und gesperrter Übernahme | `S04-940x640.png` **OK** | `S04-1024x768.png` **OK** | – |
+| **S05 Offen**<br>Soll 107,80 € neben Kassensturz | `S05-940x640.png` **OK**<br>`S05-940x640-unten.png` **OK** | `S05-1024x768.png` **OK** | – |
+| **S06 Fehlbetrag**<br>Roter Fehlbetrag, Warnung und leere Freigabe | `S06-940x640.png` **OK**<br>`S06-940x640-unten.png` **OK** | `S06-1024x768.png` **OK**<br>`S06-1024x768-unten.png` **OK** | – |
+| **S07 Bestätigung**<br>Grüner Ausgleich, Haken und rote Bestätigung | `S07-940x640.png` **N12**<br>`S07-940x640-unten.png` **OK** | `S07-1024x768.png` **OK**<br>`S07-1024x768-unten.png` **OK** | – |
+| **S08 Übergabe**<br>Abschlusswerte, Übergabe und Historie mit Anton | `S08-940x640.png` **N11**<br>`S08-940x640-oben.png` **N11**<br>`S08-940x640-unten.png` **N11** | `S08-1024x768.png` **N11**<br>`S08-1024x768-unten.png` **N11** | – |
+| **S09 Übernahme**<br>107,80 vorausgefüllt, Eröffnung separat | `S09-940x640.png` **N11**<br>`S09-940x640-oben.png` **N11**<br>`S09-940x640-unten.png` **N11** | `S09-1024x768.png` **N11**<br>`S09-1024x768-unten.png` **N11** | – |
+| **S10 Devisen zählen**<br>USD-Zeile, Zählfeld und gesperrter Abschluss | `S10-940x640.png` **N12**<br>`S10-940x640-unten.png` **OK** | `S10-1024x768.png` **OK**<br>`S10-1024x768-unten.png` **OK** | – |
+| **S11 Entnahme ungültig**<br>101 rot mit Begründung und gesperrter Buchung | `S11-940x640.png` **OK**<br>`S11-940x640-unten.png` **OK** | `S11-1024x768.png` **OK** | – |
+| **S12 Einlage**<br>Einlage blau, Münzrollen und Vorschau 105,00 € | `S12-940x640.png` **N12**<br>`S12-940x640-unten.png` **OK** | `S12-1024x768.png` **OK** | – |
+| **S13 Gebucht**<br>Grüne Bewegung mit Referenz und leere Betragsmaske | `S13-940x640.png` **N11**<br>`S13-940x640-oben.png` **N11**<br>`S13-940x640-unten.png` **N11** | `S13-1024x768.png` **N11** | – |
+| **S14 Ladenstatistik**<br>Zwei Öffnungen, beide Anteile und bündige Werte | `S14-940x640.png` **OK**<br>`S14-940x640-unten.png` **OK** | `S14-1024x768.png` **OK** | – |
+
+### Berichte
+
+| Zustand und Vergleich | 940×640 | 1024×768 | 1366×768 |
+| --- | --- | --- | --- |
+| **B01 Tag**<br>Tag, Bediener und drei Druckaktionen | `B01-940x640.png` **N4**<br>`B01-940x640-unten.png` **OK**<br>`B01-940x640-unten1.png` **N4**<br>`B01-940x640-unten2.png` **OK**<br>`B01-940x640-unten3.png` **OK**<br>`B01-940x640-unten4.png` **OK** | `B01-1024x768.png` **N4**<br>`B01-1024x768-unten.png` **OK**<br>`B01-1024x768-unten1.png` **N4**<br>`B01-1024x768-unten2.png` **OK** | – |
+| **B02 Woche**<br>Woche und Anton, Zeitraum ohne Einzelbuchungen | `B02-940x640.png` **N4**<br>`B02-940x640-oben.png` **N4**<br>`B02-940x640-unten.png` **OK**<br>`B02-940x640-unten1.png` **N4**<br>`B02-940x640-unten2.png` **OK** | `B02-1024x768.png` **N4**<br>`B02-1024x768-oben.png` **N4**<br>`B02-1024x768-unten.png` **OK**<br>`B02-1024x768-unten1.png` **N4** | – |
+| **B03 Eigener Zeitraum**<br>Gleiche Datumshöhen, Grenzen und Druckzeile | `B03-940x640.png` **N4**<br>`B03-940x640-oben.png` **N4**<br>`B03-940x640-unten.png` **OK**<br>`B03-940x640-unten1.png` **N4**<br>`B03-940x640-unten2.png` **OK** | `B03-1024x768.png` **N4**<br>`B03-1024x768-oben.png` **N4**<br>`B03-1024x768-unten.png` **OK**<br>`B03-1024x768-unten1.png` **N4** | – |
+| **B04 Datumsfehler**<br>Bis rot und Fehler am Zeitraum | `B04-940x640.png` **N4**<br>`B04-940x640-oben.png` **N4**<br>`B04-940x640-unten.png` **OK**<br>`B04-940x640-unten1.png` **N4**<br>`B04-940x640-unten2.png` **OK** | `B04-1024x768.png` **N4**<br>`B04-1024x768-oben.png` **N4**<br>`B04-1024x768-unten.png` **OK**<br>`B04-1024x768-unten1.png` **N4** | – |
+| **B05 Gruppen**<br>Vier Tabellen, Menü 7,00 € und Suppe 3,50 € | `B05-940x640.png` **N4**<br>`B05-940x640-oben.png` **N4**<br>`B05-940x640-unten.png` **OK**<br>`B05-940x640-unten1.png` **OK**<br>`B05-940x640-unten2.png` **OK**<br>`B05-940x640-unten3.png` **OK** | `B05-1024x768.png` **N4**<br>`B05-1024x768-oben.png` **N4**<br>`B05-1024x768-unten.png` **OK**<br>`B05-1024x768-unten1.png` **OK**<br>`B05-1024x768-unten2.png` **OK** | – |
+| **B06 Details**<br>Kopie, Ladenstatistik und Journal erreichbar | `B06-940x640.png` **OK**<br>`B06-940x640-oben.png` **N4**<br>`B06-940x640-oben1.png` **OK**<br>`B06-940x640-oben2.png` **OK**<br>`B06-940x640-oben3.png` **N4**<br>`B06-940x640-unten.png` **OK** | `B06-1024x768.png` **OK**<br>`B06-1024x768-oben.png` **N4**<br>`B06-1024x768-oben1.png` **OK**<br>`B06-1024x768-oben2.png` **N4**<br>`B06-1024x768-unten.png` **OK** | – |
+| **B07 Monatswahl**<br>Monatswahl und 01.–31.12.2026 | `B07-940x640.png` **N4**<br>`B07-940x640-oben.png` **N4**<br>`B07-940x640-unten.png` **OK**<br>`B07-940x640-unten1.png` **N4**<br>`B07-940x640-unten2.png` **OK** | `B07-1024x768.png` **N4**<br>`B07-1024x768-oben.png` **N4**<br>`B07-1024x768-unten.png` **OK**<br>`B07-1024x768-unten1.png` **N4** | – |
+| **B08 Jahreswahl**<br>Jahreswahl und 01.01.–31.12.2026 | `B08-940x640.png` **N4**<br>`B08-940x640-oben.png` **N4**<br>`B08-940x640-unten.png` **OK**<br>`B08-940x640-unten1.png` **N4**<br>`B08-940x640-unten2.png` **OK** | `B08-1024x768.png` **N4**<br>`B08-1024x768-oben.png` **N4**<br>`B08-1024x768-unten.png` **OK**<br>`B08-1024x768-unten1.png` **N4** | – |
+
+### Einstellungen
+
+| Zustand und Vergleich | 940×640 | 1024×768 | 1366×768 |
+| --- | --- | --- | --- |
+| **E01 Belegkopf**<br>Anschrift fokussiert, drei Felder in mittiger Karte | `E01-940x640.png` **N12**<br>`E01-940x640-unten.png` **OK** | `E01-1024x768.png` **OK** | – |
+| **E02 Standard**<br>Automatisch markiert und eigene Währungsaktionen | `E02-940x640.png` **OK**<br>`E02-940x640-unten.png` **OK** | `E02-1024x768.png` **OK**<br>`E02-1024x768-unten.png` **OK** | – |
+| **E03 Tastatur an**<br>Immer gewählt, Speichern bestätigt | `E03-940x640.png` **N11**<br>`E03-940x640-unten.png` **N11** | `E03-1024x768.png` **N11**<br>`E03-1024x768-unten.png` **N11** | – |
+| **E04 Währung**<br>Kursfokus, 0,9200 und bündige Zeile | `E04-940x640.png` **OK**<br>`E04-940x640-unten.png` **OK** | `E04-1024x768.png` **OK**<br>`E04-1024x768-unten.png` **OK** | – |
+| **E05 Ungültiger Kurs**<br>Kurs rot mit Hinweis, Speichern gedämpft | `E05-940x640.png` **OK**<br>`E05-940x640-unten.png` **OK** | `E05-1024x768.png` **OK**<br>`E05-1024x768-unten.png` **OK** | – |
+| **E06 Druckdialog**<br>Druckdialog ohne bedingte Felder | `E06-940x640.png` **OK**<br>`E06-940x640-oben.png` **OK** | `E06-1024x768.png` **OK**<br>`E06-1024x768-oben.png` **OK** | – |
+| **E07 Betrag**<br>Drei lesbare Selects und 10,00 rechts | `E07-940x640.png` **OK**<br>`E07-940x640-oben.png` **OK** | `E07-1024x768.png` **OK**<br>`E07-1024x768-oben.png` **OK** | – |
+| **E08 Zahlungsart leer**<br>Beide Häkchen leer, Gruppenhinweis und Sperre | `E08-940x640.png` **OK**<br>`E08-940x640-oben.png` **OK** | `E08-1024x768.png` **OK**<br>`E08-1024x768-oben.png` **OK** | – |
+| **E09 Zahlungsart gewählt**<br>Bar markiert, Küchenbon fokussiert und Speichern aktiv | `E09-940x640.png` **OK**<br>`E09-940x640-oben.png` **OK** | `E09-1024x768.png` **OK**<br>`E09-1024x768-oben.png` **OK** | – |
+| **E10 Belegkopf gesperrt**<br>Hinweis zum Startbeleg und gedämpfte Werte | `E10-940x640.png` **N12**<br>`E10-940x640-unten.png` **OK** | `E10-1024x768.png` **OK** | – |
+| **E11 Speichern läuft**<br>Wahl und Schließen gesperrt, keine Erfolgsmeldung | `E11-940x640.png` **OK**<br>`E11-940x640-unten.png` **OK** | `E11-1024x768.png` **OK**<br>`E11-1024x768-unten.png` **OK** | – |
+
+### Personal
+
+| Zustand und Vergleich | 940×640 | 1024×768 | 1366×768 |
+| --- | --- | --- | --- |
+| **P01 Erster Eintrag**<br>Leitung gesperrt, Aktiv markiert, Speichern gedämpft | `P01-940x640.png` **N8** | `P01-1024x768.png` **N8** | – |
+| **P02 Bearbeiten**<br>Berta gewählt, PIN gedämpft und zwei Haken | `P02-940x640.png` **N8**<br>`P02-940x640-unten.png` **N8** | `P02-1024x768.png` **N8**<br>`P02-1024x768-unten.png` **N8** | – |
+| **P03 Bedienerwahl**<br>Abwesend, Kommen und zwei aktive Personen | `P03-940x640.png` **OK** | `P03-1024x768.png` **OK** | – |
+| **P04 PIN**<br>Maskierter Fokus mit zwei Zeichen, Anmelden gesperrt | `P04-940x640.png` **OK** | `P04-1024x768.png` **OK** | – |
+| **P05 Berechtigung**<br>Leitungshinweis und eigene Arbeitszeit | `P05-940x640.png` **OK**<br>`P05-940x640-unten.png` **OK** | `P05-1024x768.png` **OK** | – |
+| **P06 Dienst**<br>Pause und Gehen getrennt vom Wechsel | `P06-940x640.png` **OK** | `P06-1024x768.png` **OK** | – |
+| **P07 Pause**<br>Pausenstatus und Pause Ende bei offener Auswahl | `P07-940x640.png` **OK** | `P07-1024x768.png` **OK** | – |
+| **P08 Arbeitszeit**<br>Datum, Export, Arbeits- und Pausensumme | `P08-940x640.png` **OK**<br>`P08-940x640-oben.png` **OK**<br>`P08-940x640-unten.png` **OK** | `P08-1024x768.png` **OK**<br>`P08-1024x768-oben.png` **OK** | – |
+| **P09 Korrektur**<br>Zeit und Datum bündig, ohne Grund keine Freigabe | `P09-940x640.png` **OK**<br>`P09-940x640-oben.png` **OK**<br>`P09-940x640-oben1.png` **OK**<br>`P09-940x640-unten.png` **OK** | `P09-1024x768.png` **OK**<br>`P09-1024x768-oben.png` **OK** | – |
+| **P10 Doppelte Stunde**<br>Winterzeit im Fokus, Speichern bei 940 in Folgezeile | `P10-940x640.png` **N7**<br>`P10-940x640-oben.png` **OK**<br>`P10-940x640-oben1.png` **OK**<br>`P10-940x640-unten.png` **N7** | `P10-1024x768.png` **N7**<br>`P10-1024x768-oben.png` **N7** | – |
+
+### Einrichtung und Geräte
+
+| Zustand und Vergleich | 940×640 | 1024×768 | 1366×768 |
+| --- | --- | --- | --- |
+| **G01 Willkommen**<br>Fünf Schritte, Demo-Hinweis und Wiederherstellung | `G01-940x640.png` **OK**<br>`G01-940x640-unten.png` **OK** | `G01-1024x768.png` **OK** | – |
+| **G02 Geräteschritt**<br>Geräteschritt und zugehörige Aktion hervorgehoben | `G02-940x640.png` **OK**<br>`G02-940x640-unten.png` **OK** | `G02-1024x768.png` **OK** | – |
+| **G03 Geräte leer**<br>Leere Liste, Speichern und Test gedämpft | `G03-940x640.png` **OK** | `G03-1024x768.png` **OK** | – |
+| **G04 Geräteauswahl**<br>Test 1 markiert, Lade angehakt, Verwerfen vor Speichern | `G04-940x640.png` **OK** | `G04-1024x768.png` **OK** | – |
+| **G05 Testbon**<br>Beide Antworten zum Testbon, Ladentest wartet | `G05-940x640.png` **N3**<br>`G05-940x640-unten.png` **N3** | `G05-1024x768.png` **N3** | – |
+| **G06 Lade**<br>Bestätigung grün und beide Antworten zur Lade | `G06-940x640.png` **N3**<br>`G06-940x640-unten.png` **N3** | `G06-1024x768.png` **N3** | – |
+| **G07 Terminal**<br>Manuell unter fünf Anbietern ausgewählt | `G07-940x640.png` **OK** | `G07-1024x768.png` **OK** | – |
+| **G08 Cloud**<br>Kopplung offen, alle drei Folgeaktionen gesperrt | `G08-940x640.png` **OK**<br>`G08-940x640-unten.png` **OK** | `G08-1024x768.png` **OK**<br>`G08-1024x768-unten.png` **OK** | – |
+| **G09 Lokal**<br>Worldline gewählt, Warnung und leere Bestätigung | `G09-940x640.png` **OK** | `G09-1024x768.png` **OK** | – |
+
+### RKSV
+
+| Zustand und Vergleich | 940×640 | 1024×768 | 1366×768 |
+| --- | --- | --- | --- |
+| **F01 Einrichtung**<br>Sechs Schritte und vier Felder, Speichern bei 940 unten | `F01-940x640.png` **M3**<br>`F01-940x640-unten.png` **OK** | `F01-1024x768.png` **M3** | – |
+| **F02 Fehler**<br>Steuernummer rot, Verwerfen und Speichern sichtbar | `F02-940x640.png` **OK**<br>`F02-940x640-oben.png` **M3**<br>`F02-940x640-unten.png` **OK** | `F02-1024x768.png` **M3**<br>`F02-1024x768-oben.png` **M3**<br>`F02-1024x768-unten.png` **OK** | – |
+| **F03 PIN fehlt**<br>PIN-Warnung, Längenhinweis und Sperre | `F03-940x640.png` **M3**<br>`F03-940x640-unten.png` **OK**<br>`F03-940x640-unten1.png` **OK**<br>`F03-940x640-unten2.png` **OK** | `F03-1024x768.png` **M3**<br>`F03-1024x768-unten.png` **OK**<br>`F03-1024x768-unten1.png` **OK** | – |
+| **F04 Laufender Betrieb**<br>Belegsuche, Sonderbelege und Export | `F04-940x640.png` **M3**<br>`F04-940x640-unten.png` **OK**<br>`F04-940x640-unten1.png` **OK** | `F04-1024x768.png` **M3**<br>`F04-1024x768-unten.png` **OK**<br>`F04-1024x768-unten1.png` **OK** | – |
+| **F05 Ausfall**<br>Beginn, Dauer, Ursache und Sammelbelegaktion | `F05-940x640.png` **M3**<br>`F05-940x640-unten.png` **OK**<br>`F05-940x640-unten1.png` **OK**<br>`F05-940x640-unten2.png` **OK**<br>`F05-940x640-unten3.png` **OK** | `F05-1024x768.png` **M3**<br>`F05-1024x768-unten.png` **OK**<br>`F05-1024x768-unten1.png` **OK**<br>`F05-1024x768-unten2.png` **OK** | – |
+
+### Wiederherstellung
+
+| Zustand und Vergleich | 940×640 | 1024×768 | 1366×768 |
+| --- | --- | --- | --- |
+| **W01 Sicherung**<br>Zwei Formulare, Warnung und Freigabe zur Bestellung | `W01-940x640.png` **OK**<br>`W01-940x640-oben.png` **OK**<br>`W01-940x640-unten.png` **OK** | `W01-1024x768.png` **OK**<br>`W01-1024x768-oben.png` **OK** | – |
+| **W02 Wiederherstellung**<br>Prüfstand, Haken und rote letzte Rückfrage | `W02-940x640.png` **OK**<br>`W02-940x640-oben.png` **OK**<br>`W02-940x640-unten.png` **OK** | `W02-1024x768.png` **OK** | – |
+| **W03 Start gesperrt**<br>Leeres QR-Feld und gesperrte Freigabe | `W03-940x640.png` **OK** | `W03-1024x768.png` **OK** | – |
+| **W04 Abgleich nötig**<br>40,50 € mit Schritten, Erneut prüfen fest | `W04-940x640.png` **OK**<br>`W04-940x640-unten.png` **OK** | `W04-1024x768.png` **OK** | `W04-1366x768.png` **OK**<br>`W04-1366x768-unten.png` **OK** |
+| **W05 Wiederanlauf**<br>Gesperrte Kasse, Belegaktionen und Neue Bestellung | `W05-940x640.png` **OK** | `W05-1024x768.png` **OK** | `W05-1366x768.png` **OK** |
+| **W06 Reservierung**<br>Warnungen, 2,80 € Karte, 5,00 € bar, Buchen gesperrt | `W06-940x640.png` **OK**<br>`W06-940x640-unten.png` **OK** | `W06-1024x768.png` **OK** | – |
+
+### Belege
+
+| Zustand und Vergleich | 940×640 | 1024×768 | 1366×768 |
+| --- | --- | --- | --- |
+| **Q01 Original**<br>Demo, Anton, Rückgeld und beide Steuerzeilen | `Q01-940x640.png` **OK**<br>`Q01-940x640-unten.png` **OK** | `Q01-1024x768.png` **OK**<br>`Q01-1024x768-unten.png` **OK** | – |
+| **Q02 Druckprüfung**<br>Frage und beide Antworten außerhalb der Papierrolle | `Q02-940x640.png` **M4**<br>`Q02-940x640-unten.png` **M4** | `Q02-1024x768.png` **M4**<br>`Q02-1024x768-unten.png` **M4** | – |
+| **Q03 Kopie**<br>Kopiemarkierung und Kopie drucken | `Q03-940x640.png` **OK**<br>`Q03-940x640-unten.png` **OK** | `Q03-1024x768.png` **OK**<br>`Q03-1024x768-unten.png` **OK** | – |
+| **Q04 Küche**<br>Nachdruckwarnung und Positionen ohne Preise | `Q04-940x640.png` **OK** | `Q04-1024x768.png` **OK** | – |
+| **Q05 Fremdwährung**<br>USD und Kurs innerhalb der Papierbreite | `Q05-940x640.png` **OK**<br>`Q05-940x640-unten.png` **OK** | `Q05-1024x768.png` **OK**<br>`Q05-1024x768-unten.png` **OK** | – |
+| **Q06 Aktionsbeleg**<br>Mittagsmenü über Komponenten und beiden Steuersätzen | `Q06-940x640.png` **OK**<br>`Q06-940x640-unten.png` **OK** | `Q06-1024x768.png` **OK**<br>`Q06-1024x768-unten.png` **OK** | – |
+
+### Eingabehilfen
+
+| Zustand und Vergleich | 940×640 | 1024×768 | 1366×768 |
+| --- | --- | --- | --- |
+| **I01 Text**<br>Umschalt markiert, Text und Fokus über dem Dock | `I01-940x640.png` **OK**<br>`I01-940x640-unten.png` **OK** | `I01-1024x768.png` **OK** | – |
+| **I02 Zeichen**<br>Sonderzeichen, Euro und Rückweg zu ABC | `I02-940x640.png` **OK** | `I02-1024x768.png` **OK** | – |
+| **I03 Dezimal**<br>Ein Block, 5,00 und breite Null | `I03-940x640.png` **OK** | `I03-1024x768.png` **OK** | – |
+| **I04 Datum ungültig**<br>TTMMJJJJ, 31022026 und roter Hinweis im Dock | `I04-940x640.png` **N6** | `I04-1024x768.png` **N6** | – |
+| **I05 Zeit**<br>HHMM und 0930 vor Übernahme | `I05-940x640.png` **N6** | `I05-1024x768.png` **N6** | – |
+| **I06 Eingebettet**<br>Gedrückte 1 im einzigen eingebauten Block | `I06-940x640.png` **OK** | `I06-1024x768.png` **OK** | – |
+| **I07 Aus**<br>Fokus am Betriebsnamen ohne Dock | `I07-940x640.png` **N12**<br>`I07-940x640-unten.png` **OK** | `I07-1024x768.png` **OK** | – |
