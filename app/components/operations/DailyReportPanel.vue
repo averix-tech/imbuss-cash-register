@@ -30,6 +30,7 @@ const emit = defineEmits<{ copy: [receipt: ReportReceipt] }>()
 
 const { report, reportDate, reportLoading, reportError, busy } = props.ops
 
+const pendingRange = ref(false)
 const dateText = ref(reportDate.value)
 watch(reportDate, (value) => { dateText.value = value })
 
@@ -99,12 +100,13 @@ function step(days: number): void {
       <button type="button" class="ui-button ui-secondary secondary-button icon-text reload-report" :disabled="locked" @click="load(reportDate)">
         <RefreshCw :size="18" aria-hidden="true" /> Aktualisieren
       </button>
-      <button type="button" class="ui-button ui-primary primary-button icon-text export-csv" :disabled="locked || !report || failedChecks.length > 0" @click="ops.exportReport()">
+      <button type="button" class="ui-button ui-primary primary-button icon-text export-csv" :disabled="locked || !report || pendingRange || failedChecks.length > 0" @click="ops.exportReport()">
         <Download :size="19" aria-hidden="true" /> CSV exportieren
       </button>
     </div>
 
-    <ReportTools v-if="ops.periods" :ops="ops" :blocked="!!failedChecks.length" :print-report="printReport" />
+    <ReportTools v-if="ops.periods" :today="today" :ops="ops" :blocked="!!failedChecks.length" :print-report="printReport"
+      @pending-range="pendingRange = $event" />
     <p v-if="reportError" class="banner banner--error report-error" role="alert">{{ reportError }}</p>
     <p v-if="reportLoading" class="muted">Tagesbericht wird geladen …</p>
 

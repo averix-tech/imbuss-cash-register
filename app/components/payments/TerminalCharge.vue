@@ -68,10 +68,10 @@ onUnmounted(() => { closed = true; clearTimeout(timer) })
 <template>
   <div class="terminal">
     <strong>{{ providerLabels[state.provider] }}</strong>
-    <div role="status" aria-live="polite">
+    <div role="status" aria-live="polite" :class="{ 'ui-warning': warning || state.status === 'unknown' }">
       <template v-if="busy && state.status === 'new'">Terminalanzeige beachten. Auf Aufforderung Karte vorlegen.</template>
       <template v-else>{{ warning || labels[state.status] }}</template>
-      <p v-if="state.message && !warning">{{ state.message }}</p>
+      <p v-if="state.message && !warning && !(state.status === 'unknown' && state.message === 'Status unbekannt')">{{ state.message }}</p>
       <p v-if="state.reference">Referenz · {{ state.reference }}</p>
     </div>
     <button class="ui-button ui-secondary" v-if="warning" :disabled="busy" @click="run('status')">Gespeicherten Status prüfen</button>

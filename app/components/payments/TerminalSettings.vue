@@ -99,7 +99,10 @@ onMounted(() => {
               </label>
               <button class="ui-button ui-secondary" :disabled="busy || !draft.merchant || !code || (draft.provider === 'stripe' && !location)" @click="run('pair')">Lesegerät koppeln</button>
             </details>
-            <label v-if="local" class="check"><input class="ui-check" v-model="trusted" type="checkbox" :disabled="busy"> Der Anbieter hat ZVT mit Belegdruck freigeschaltet. Das Terminal ist im isolierten Kassennetz. Port 20007 überträgt auch das Passwort unverschlüsselt.</label>
+            <template v-if="local">
+              <p id="zvt-warning" class="ui-warning" role="alert">Port 20007 überträgt auch das Passwort unverschlüsselt.</p>
+              <label class="check"><input class="ui-check" v-model="trusted" aria-describedby="zvt-warning" type="checkbox" :disabled="busy"> Der Anbieter hat ZVT mit Belegdruck freigeschaltet. Das Terminal ist im isolierten Kassennetz.</label>
+            </template>
             <label v-else class="check"><input class="ui-check" v-model="draft.test" type="checkbox" :disabled="busy"> Nur Testumgebung prüfen · Keine Aktivierung</label>
           </div>
         </template>
@@ -127,8 +130,9 @@ footer { border-top: 1px solid var(--line); justify-content: flex-end; flex-wrap
 .fields { display: grid; grid-template-columns: repeat(auto-fit,minmax(min(240px,100%),1fr)); gap: 14px; }
 details { grid-column: 1 / -1; }
 summary { line-height: 48px; color: #164eb2; font-weight: 700; cursor: pointer; }
-details button, details input { margin-top: 8px; }
-.hint, .check { grid-column: 1 / -1; }
+details label { display: block; }
+details label + label, details button { margin-top: 12px; }
+.hint, .check, .ui-warning { grid-column: 1 / -1; }
 .hint, .error { padding: 12px; border-radius: 10px; background: #eef5ff; color: #27496f; }
 .hint strong { display: block; user-select: text; }
 .error { background: #ffebeb; color: #942627; }
@@ -137,4 +141,9 @@ details button, details input { margin-top: 8px; }
 header button { width: 46px; min-height: 46px; padding: 0; }
 .ui-field { display: block; margin-top: 6px; }
 .check { align-items: flex-start; }
+@media (max-height: 700px) {
+  .body { padding-block: 10px; gap: 10px; }
+  .fields { row-gap: 10px; }
+  .hint { padding-block: 8px; }
+}
 </style>

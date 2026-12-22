@@ -65,8 +65,8 @@ async function save() {
       <label v-if="draft.hasPin" class="ui-choice"><input class="ui-check" v-model="removePin" type="checkbox"> PIN entfernen</label>
       <label class="ui-choice"><input class="ui-check" v-model="draft.active" type="checkbox"> Aktiv</label>
       <div class="actions">
-        <button class="ui-button ui-primary" type="submit" :disabled="busy || !draft.name">Speichern</button>
         <button class="ui-button ui-secondary" type="button" :disabled="busy" @click="draft = undefined; pin = ''">Abbrechen</button>
+        <button class="ui-button ui-primary" type="submit" :disabled="busy || !draft.name">Speichern</button>
       </div>
     </form>
     <p v-if="error" role="alert">{{ error }}</p>

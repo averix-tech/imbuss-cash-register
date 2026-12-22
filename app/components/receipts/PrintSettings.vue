@@ -40,7 +40,8 @@ function save() {
         </select>
       </label>
       <label v-if="automatic === 'fromAmount'">Ab Betrag in Euro <input class="ui-field" v-model="minimum" :aria-invalid="!!ruleError" inputmode="decimal"></label>
-      <div v-if="automatic === 'byMethod'">
+      <div v-if="automatic === 'byMethod'" role="group" aria-label="Zahlungsarten"
+        :aria-invalid="!!ruleError" :aria-describedby="ruleError ? 'print-rule-error' : undefined">
         <label class="ui-choice"><input class="ui-check" v-model="cash" type="checkbox"> Bar</label>
         <label class="ui-choice"><input class="ui-check" v-model="card" type="checkbox"> Karte</label>
       </div>
@@ -62,5 +63,6 @@ function save() {
 h3, .field-error, button { grid-column: 1 / -1; }
 label:not(.ui-choice) { display: grid; min-width: 0; gap: 4px; }
 .print-settings div { display: flex; gap: 8px; }
+.print-settings [aria-invalid="true"] .ui-choice { border-color: #d92d20; background: #fff6f5; }
 .print-settings .ui-choice { flex: 1; padding-inline: 8px; }
 </style>

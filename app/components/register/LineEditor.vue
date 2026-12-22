@@ -384,7 +384,7 @@ textarea {
 }
 .secondary-button,
 .primary-button {
-  min-height: 50px;
+  min-height: 52px;
   padding: 0 18px;
   border-radius: 12px;
   font-weight: 750;

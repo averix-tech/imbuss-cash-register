@@ -1,6 +1,6 @@
 # Bedienelemente der Kasse · Zielbilder
 
-Stand v0.4.0, Vergleich `7fd1410..2a3f7dd`. Diese Liste beschreibt den Sollzustand für Umsetzung und Bildvergleich. Texte, Reihenfolge der Arbeitsschritte, Berechtigungen, Prüfungen, Buchungen und Drucklayout bleiben erhalten.
+Stand v0.4.0, Vergleich `7fd1410..2a3f7dd`. Diese Liste beschreibt den Sollzustand für Umsetzung und Bildvergleich. Die Nachprüfung in [Phase 5](bildpruefung.md#nachpruefung) ergänzt die sichtbaren Hinweise und Sperren. Berechtigungen, Buchungen und Drucklayout bleiben erhalten.
 
 ## Aufnahme
 
@@ -90,7 +90,7 @@ Den ganzen Block einmal pro Fenstergröße ausführen. Im ersten Fenster Z09 her
 | R04 ★ Lange Bestellung | R03 → nach Bosna und Cola je einmal in dieser Reihenfolge antippen → Käsekrainer → Dürüm → Falafel-Dürüm → Leberkäs-Semmel → Ayran → Mineralwasser → Apfelsaft gespritzt. Bestellliste ganz nach unten scrollen. | Zähler 9, letzte Zeile „Apfelsaft gespritzt“ vollständig sichtbar. Die Liste scrollt unabhängig. Gesamtsumme 36,70 €, beide Kürzel und Kassieren bleiben sichtbar. |
 | R05 Position | B → Extras bei Bosna → Extra Käse und Scharf → Notiz „ohne Zwiebel“ fokussieren | Haken und Plus unterscheiden Auswahl, Aufpreis und kostenlos lesbar. Menge 1, Grundpreis 4,90 €, neue Position 5,90 €, Zeichenzähler, X, Abbrechen und Übernehmen. |
 | R06 Rabatt | B → Notiz und Rabatt → „Tisch 2“ → Prozent → 10 % | Kein Rabatt, Prozent, Euro und Vorgaben 5/10/20 %. Vorschau 7,80 € minus 0,78 € ergibt 7,02 €. Hinweis, Abbrechen, Übernehmen. |
-| R07 Rabattfehler | R06 → Euro → 9,00 | Eurofeld mit Einheit, Fehlermeldung im Dialog, keine gültige neue Summe, Übernehmen gesperrt. |
+| R07 Rabattfehler | R06 → Euro → 9,00 | Eurofeld rechtsbündig und rot markiert, Fehlermeldung im Dialog, keine gültige neue Summe, Übernehmen gesperrt. |
 | R08 Parken | B → Parken & öffnen → „Tisch 2“ eingeben | Namensfeld, Bestellung parken, leere Liste mit Anzahl, Schließen. |
 | R09 Gespeichert | R08 → Bestellung parken → Parken & öffnen | Hinweis zur leeren Bestellung, Liste mit Tisch 2, Zeilen, Menge, Betrag, Wiederaufnehmen und Löschen. |
 | R10 Löschen | R09 → Löschen | Bestätigung mit Name und Betrag, Abbrechen neben rotem Endgültig löschen. |
@@ -110,12 +110,12 @@ Den ganzen Block einmal pro Fenstergröße ausführen. Im ersten Fenster Z09 her
 | Z09 Karte offen | Z05 → Zahlung vorbereiten | Beträge wie Z05, externe Bestätigung leer, Buchen gesperrt, Zahlung klären erreichbar. |
 | Z10 Karte bestätigt | Z09 → externe Zahlung im Demoablauf bestätigen | Grüne Bestätigung ersetzt Checkbox, Bargeld erhalten & buchen aktiv. |
 | Z11 Aufhebung | Z09 → Zahlung klären | Warntext, Freigabe zur Erstattung leer, Zurück und gesperrtes Vorgang aufheben. |
-| Z12 Abgleich | Sim R03 → Stripe Terminal, charge liefert unknown ohne Referenz → Mit Anbieter abgleichen | Statushinweis, Prüfnachweis und zwei Ergebnisoptionen, Übernahme gesperrt, Zurück. Siehe [Terminaltests](../tests/terminal.test.ts). |
+| Z12 Abgleich | Sim R03 → Stripe Terminal, charge liefert unknown ohne Referenz → Mit Anbieter abgleichen | Gelber Warnhinweis vor erneuter Zahlung, Prüfnachweis und zwei Ergebnisoptionen, Übernahme gesperrt, Zurück. Siehe [Terminaltests](../tests/terminal.test.ts). |
 | Z13 ★ Gebucht | V | Erfolg mit Nummer, Betrag und Rückgeld. Beleg und Küchenbon, leere neue Bestellung. |
 | Z14 ★ Druckhinweis | Sim V mit geprüftem Gerät wie R03, receiptPrint direct, automatic always, printReceipt lehnt mit „Testdruck fehlgeschlagen“ ab | Schließbarer gelber Druckhinweis und separater Verkaufserfolg, Lade öffnen auch beim Beleg. |
 | Z15 Manuelle Alternative | Z07 → Karte manuell | Aktive Auswahl wechselt auf Karte manuell. Externer Hinweis und Zahlung vorbereiten erscheinen. |
 | H01 Gefiltert | V → Verlauf → V-1, heutiges Datum, Von 00:00, Bis 23:59, Betrag 7,80 → Suchen | Fünf beschriftete Felder (Beleg-Nr. auf 1 normalisiert), Suchen, Zurücksetzen, „Gefiltert“ mit Kriterien. Treffer zeigt Anton, Zeit, Artikel, Zahlung, Steuer, Kopie, Küchenbon und Stornieren. |
-| H02 Suchfehler | H01 → Von 14:00, Bis 13:00 → Suchen | „Endzeit liegt vor der Anfangszeit.“ unter den Feldern, Schließen erreichbar. |
+| H02 Suchfehler | H01 → Von 14:00, Bis 13:00 → Suchen | „Endzeit liegt vor der Anfangszeit.“ und „Bisherige Treffer“ mit 00:00–23:59, Schließen erreichbar. |
 | H03 Storno | H01 → Stornieren → „Fehlbestellung“ | Rückzahlungsbetrag, Pflichtgrund, Abbrechen und rote Stornierung bestätigen. |
 | H04 Erstattung | Z10 → buchen → Verlauf → Verkauf stornieren mit Grund „Test“ → Verlauf → Kartenerstattung bestätigen | Verknüpfte Gegenbuchung, Kartenbetrag 2,80 €, Prüfcheckbox, Abbrechen und gesperrtes Erstattung bestätigen. |
 
@@ -126,9 +126,9 @@ Den ganzen Block einmal pro Fenstergröße ausführen. Im ersten Fenster Z09 her
 | K01 Artikel | S → Sortiment → Speisen → Bosna → Artikelname fokussieren | Gruppen, Archiv und Artikel mit Auswahl, Anlegen, Verschieben und Sichtbarkeit. Vorschau, Symbol ändern, Archivieren, Name, Preis, Tastenbeschriftung, Gruppe, beide USt-Sätze. Aktionen, Schließen und Speichern im Kopf. |
 | K02 Extras | K01 → zu Extras & Beilagen scrollen | Farbauswahl mit Haken, Extras mit Name, Aufpreis, Sortierung, Entfernen und + Extra. Bei vorhandenen Extras entfällt der Freipreisschalter. |
 | K03 Symbol | K01 → Symbol ändern → Kaffee & Tee | Symbolraster, ausgewählte Illustration mit Haken und aktualisierte Vorschau, Abbrechen und Übernehmen. |
-| K04 Freier Preis | S → Sortiment → Speisen → + Artikel → „Tagespreis“, 10 % → Freier Preis anhaken | „Bei Verkauf“ ersetzt das Festpreisfeld. Schalter neben Extras angehakt, Hinweis „Text und Preis werden beim Verkauf eingegeben.“ sichtbar, + Extra gesperrt, Speichern aktiv. |
+| K04 Freier Preis | S → Sortiment → Speisen → + Artikel → „Tagespreis“, 10 % → Freier Preis anhaken | „Bei Verkauf“ ersetzt das Festpreisfeld. Liste und Vorschau zeigen „Freier Preis“. Schalter neben Extras angehakt, Hinweis „Text und Preis werden beim Verkauf eingegeben.“ sichtbar, + Extra gesperrt, Speichern aktiv. |
 | K05 Verwerfen | K04 → Schließen | Vorderster Bestätigungsdialog mit Weiter bearbeiten und rotem Verwerfen. |
-| K06 Aktion leer | S → Sortiment → Aktionen → + Aktion | Neue Aktion links ausgewählt, Validierung oberhalb des Formulars, Abbrechen aktiv und Übernehmen sichtbar gesperrt. |
+| K06 Aktion leer | S → Sortiment → Aktionen → + Aktion | Neue Aktion links ausgewählt, Name und Preis rot markiert, Abbrechen aktiv, Preis aufteilen und Übernehmen sichtbar gesperrt. |
 | K07 Aktion vollständig | K06 → Name „Mittagsmenü“, Taste „Menü“, Preis 7,00 → Bosna und Cola jeweils über + Komponente hinzufügen → Preis aufteilen → Farbe per Tab fokussieren | Gruppe, Farbe und Symbol als bündige Selects, Sichtbar an, Archiviert aus. Komponentenwahl, Aufteilen, 10 % zu 4,40 € und 20 % zu 2,60 €, je Betrag und Entfernen. Übernehmen aktiv. |
 | K08 Gesperrter Artikel | B → Sortiment → Speisen → Bosna | Hinweis zur offenen Bestellung. Name, Preis, USt und Archivieren gedämpft, Beschriftung und Symbol weiter zugänglich. |
 
@@ -155,7 +155,7 @@ Ab hier bedeutet **Betrieb** oben „Schicht“ öffnen. Gemeinsamer Rahmen mit 
 | B01 Tag | S08 → Tagesbericht | Datum Wien mit Pfeilen, Heute, Aktualisieren, CSV exportieren, Tag aktiv, Woche, Monat, Jahr, Zeitraum. Alle Bediener, Druck von Kassenbericht, Gruppenprüfung und SCH-1. |
 | B02 Woche | B01 → Woche → Anton wählen | Woche ausgewählt, Bediener sichtbar, Auswertung für Anton, Bedienertabelle und Zusammenfassung ohne Einzelbuchungen. |
 | B03 Eigener Zeitraum | B01 → Zeitraum → Von gestern, Bis heute → Anzeigen | Zwei gleich hohe Datumsfelder mit Anzeigen, umgebrochene Druckaktionen, Ergebnis mit beiden Grenzen. |
-| B04 Datumsfehler | B03 → Von heute, Bis gestern → Anzeigen | „Bitte das Enddatum prüfen.“ sichtbar bei der Leiste. |
+| B04 Datumsfehler | B03 → Von heute, Bis gestern | „Bitte das Enddatum prüfen.“ und geladener Zeitraum aus B03 sichtbar. Anzeigen, CSV und Druck gesperrt. |
 | B05 Gruppen | A → Menü und Tagespreis „Suppe“ 3,50 → bar passend buchen → Betrieb → Tagesbericht → Warengruppen | Tabellen für Warengruppen, Artikel, Aktionen und freie Artikel. Rechtsbündige Mengen und Beträge, Menü 7,00 €, Suppe 3,50 €. |
 | B06 Details | B01 → nach unten zu den Belegen | Kennzahlen und Prüfergebnis oberhalb, Belegzeile mit Kopie, Ladenstatistik, Eröffnung und Journal. |
 | B07 Monatswahl | B01 → Monat | Monat hervorgehoben, Zeitraum vom ersten bis zum letzten Monatstag. |
@@ -174,12 +174,12 @@ Ab hier bedeutet **Betrieb** oben „Schicht“ öffnen. Gemeinsamer Rahmen mit 
 | E05 Ungültiger Kurs | E04 → Kurs 0 | Prüfhinweis, Währungen speichern gesperrt. |
 | E06 Druckdialog | D → Optionen → Bondruck | Ausgabe „Druckdialog“ und Bondruck speichern, bedingte Felder ausgeblendet. |
 | E07 Betrag | E06 → Direkt (Windows) → Kundenbeleg „Ab Betrag“ → 10,00 → Küchenbon „Bei jedem Verkauf“ | Drei Selects mit lesbaren Werten, Betragsfeld mit Euro-Label, Bondruck speichern aktiv. |
-| E08 Zahlungsart leer | E06 → Direkt (Windows) → Nach Zahlungsart | Bar und Karte leer, keine Betragszeile, Küchenbon „Nie automatisch“, Speichern gesperrt. |
+| E08 Zahlungsart leer | E06 → Direkt (Windows) → Nach Zahlungsart | Bar und Karte leer und rot markiert, keine Betragszeile, Küchenbon „Nie automatisch“, Speichern gesperrt. |
 | E09 Zahlungsart gewählt | E08 → Bar anhaken → Küchenbon per Tab fokussieren | Bar markiert, Karte frei, Fokus am Select, Bondruck speichern aktiv. |
 | E10 Belegkopf gesperrt | Sim F04 → Belegkopf | Hinweis zum Startbeleg, alle drei gespeicherten Werte und Speichern sichtbar gesperrt. |
 | E11 Speichern läuft | Sim E02 → Immer, Antwort von settings.save bis nach der Aufnahme zurückhalten | Tastaturwahl und Schließen vorübergehend gesperrt, keine Erfolgsmeldung. |
 | P01 Erster Eintrag | D → Team → + Mitarbeiter | Name leer, Rolle Leitung gesperrt, optionale PIN, Aktiv markiert, Speichern gesperrt und Abbrechen. |
-| P02 Bearbeiten | M → Team → Berta → PIN entfernen anhaken | Personen mit Rollen und Inaktiv-Markierung, + Mitarbeiter, Rolle als Select, PIN deaktiviert, beide Häkchen, Speichern und Abbrechen. |
+| P02 Bearbeiten | M → Team → Berta → PIN entfernen anhaken | Personen mit Rollen und Inaktiv-Markierung, + Mitarbeiter, Rolle als Select, PIN deaktiviert, beide Häkchen, Abbrechen vor Speichern. |
 | P03 Bedienerwahl | M → Anton in der Kopfleiste | Dialog mit Anton, Abwesend, Kommen, zwei aktiven Personen und Schließen. Emil fehlt. |
 | P04 PIN | P03 → Berta → zwei Testziffern antippen | Maskierter Fokus, Zahlenblock ohne Kommafunktion, Anmelden gesperrt und Schließen erreichbar. |
 | P05 Berechtigung | P04 → Anmeldung abschließen → Team | Leitungshinweis, gesperrte Personenliste, eigene Arbeitszeit, keine Verwaltungsaktionen. |
@@ -187,7 +187,7 @@ Ab hier bedeutet **Betrieb** oben „Schicht“ öffnen. Gemeinsamer Rahmen mit 
 | P07 Pause | P06 → Pause | In Pause und Pause Ende, Bedienerauswahl bleibt offen. |
 | P08 Arbeitszeit | P07 → Pause Ende → Gehen → Schließen → Team → Arbeitszeit | Mitarbeiterwahl, Von/Bis, Aktualisieren, CSV exportieren, Arbeits- und Pausensumme, Einträge mit Korrigieren. |
 | P09 Korrektur | P08 → Kommen-Zeile → Korrigieren | Datum, Wiener Zeit, leerer Grund und gesperrtes Korrektur speichern direkt am Eintrag. |
-| P10 Doppelte Stunde | P09 → Datum 25.10.2026, Wiener Zeit 02:30, Grund „Test“ → Winterzeit wählen | Zusatzwahl Sommerzeit/Winterzeit fügt sich in die Feldreihe, Speichern sichtbar. Entwurf offen lassen. |
+| P10 Doppelte Stunde | P09 → Datum 25.10.2026, Wiener Zeit 02:30, Grund „Test“ → Winterzeit wählen | Zusatzwahl Sommerzeit/Winterzeit mit Label „Zeitumstellung“ fügt sich in die Feldreihe, Speichern sichtbar. Entwurf offen lassen. |
 
 ## Einrichtung, Geräte, Fiskalbetrieb und Wiederherstellung
 
@@ -203,7 +203,7 @@ Testantworten für Sim nach [Geräteauswahl](../tests/devices-panel.test.ts), [F
 | G06 Lade | G05 → Ausdruck vollständig → Lade öffnen, Testantwort erfolgreich | Bestätigter Bon grün, Nicht geöffnet und Lade ist offen zusammen. |
 | G07 Terminal | D → Betrieb → Kartenterminal | Manuell aktiv, SumUp, Stripe Terminal, Worldline und hobex als Anbietergruppe, Anleitung, Schließen und Speichern. |
 | G08 Cloud | G07 → Stripe Terminal → Neues Lesegerät koppeln ausklappen | Händlerkennung, Lesegerät-ID, Standort-ID und Kopplungscode leer, Testumgebung frei. Koppeln, Verbindung testen und Speichern gesperrt. |
-| G09 Lokal | G07 → Worldline | Terminal-ID, ZVT-Adresse und Port, Warntext mit unbestätigter Checkbox, Test und Speichern gesperrt. |
+| G09 Lokal | G07 → Worldline | Terminal-ID, ZVT-Adresse und Port, gelber Warntext über unbestätigter Checkbox, Test und Speichern gesperrt. |
 | F01 Einrichtung | D → Betrieb → RKSV | Status mit Neu laden, sechs Schritte, Betriebsname, Steuernummer oder UID, Anschrift, Kassen-ID, Speichern und weiter. Folgeschritte gesperrt. |
 | F02 Fehler | Sim F01 mit gespeicherten Betriebsdaten (Stand West, Testweg 1, 12-345/6789, DEMO-1) ohne Startbeleg → Betriebsdaten & Kassen-ID erneut öffnen → Steuernummer „x“ → Speichern und weiter | Inlinefehler am Feld, Änderungen verwerfen und Hauptaktion zugänglich. |
 | F03 PIN fehlt | Sim S, fiscal.status wie production mit Startbeleg, signer.optionId atrust, cardPin.configured false, ohne Ausfall → Karten-PIN eingeben | Warnkarte, leeres maskiertes Feld, Längenhinweis und gesperrtes PIN speichern und prüfen. |

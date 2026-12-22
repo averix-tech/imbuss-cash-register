@@ -50,6 +50,14 @@ textarea.ui-field { min-height: 72px; resize: vertical; }
   background: #fff6f5;
 }
 
+.ui-warning {
+  padding: 10px 12px;
+  border-radius: 10px;
+  background: #fff1d6;
+  color: #7a4100;
+  font-weight: 650;
+}
+
 .ui-key {
   min-height: 52px;
   min-width: 52px;

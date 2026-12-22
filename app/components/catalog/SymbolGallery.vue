@@ -16,6 +16,7 @@ const props = defineProps<{
   name: string
   label: string
   priceCents: number
+  openPrice?: boolean
   modelValue: ButtonArt
   /** Stil der Kassentaste (Farbvariablen --tile, --border, --accent). */
   toneStyle: Record<string, string>
@@ -134,7 +135,7 @@ onUnmounted(() => window.removeEventListener('keydown', onWindowKeydown))
         </div>
         <div class="gallery-preview" :style="toneStyle" aria-hidden="true">
           <span class="gp-name">{{ label }}</span>
-          <span class="gp-price">{{ formatEuro(priceCents) }}</span>
+          <span class="gp-price">{{ openPrice ? 'Freier Preis' : formatEuro(priceCents) }}</span>
           <ProductArt class="gp-art" :product-id="productId" :name="name" :art="modelValue" />
         </div>
       </header>

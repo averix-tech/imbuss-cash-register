@@ -100,7 +100,7 @@ watch(notice, (value) => { if (value && !error.value) reveal(() => noticeBox.val
       <p class="fiscal-badge" :class="`fiscal-badge--${badge.kind}`" aria-live="polite">
         <component :is="BADGE_ICONS[badge.kind as keyof typeof BADGE_ICONS]" :size="18" aria-hidden="true" /> {{ badge.text }}
       </p>
-      <button type="button" class="icon-button reload-status" :disabled="busy" aria-label="Status neu laden" @click="fiscal.init">
+      <button type="button" class="ui-button ui-secondary icon-button reload-status" :disabled="busy" aria-label="Status neu laden" @click="fiscal.init">
         <RefreshCw :size="20" />
       </button>
     </header>

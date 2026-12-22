@@ -574,9 +574,9 @@ def staff_trading_day():
                       [(10000, "Anton", 0)])
         h.expect_rows(proc, conn, "SELECT denomination_cents,quantity FROM shift_cash_counts WHERE phase='close' AND quantity>0",
                       [(10000, 1)])
-        h.tap(131, 348, ready=True)
+        h.tap(131, 298, ready=True)  # Schicht übergeben unter dem Abschluss
         h.tap(622, 371)  # Berta
-        h.tap(730, 496, ready=True)
+        h.tap(730, 444, ready=True)  # Wechselgeld übernehmen und eröffnen
         h.expect_rows(proc, conn, "SELECT opened_by_name,opening_cents FROM shifts WHERE open_slot=1",
                       [("Berta", 10000)])
         timed("Wochenbericht mit Bedienern und Ladenversuch")

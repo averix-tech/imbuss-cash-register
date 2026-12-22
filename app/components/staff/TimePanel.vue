@@ -109,9 +109,11 @@ function download() {
           <fieldset :disabled="busy">
             <label>Datum <input class="ui-field" v-model="day" type="date"></label>
             <label>Wiener Zeit <input class="ui-field" v-model="time" type="time" @input="choice = 0"></label>
-            <select class="ui-select" v-if="options.length === 2" v-model="choice" aria-label="Zeitumstellung">
-              <option :value="0">Sommerzeit</option><option :value="1">Winterzeit</option>
-            </select>
+            <label v-if="options.length === 2">Zeitumstellung
+              <select class="ui-select" v-model="choice">
+                <option :value="0">Sommerzeit</option><option :value="1">Winterzeit</option>
+              </select>
+            </label>
             <label>Grund <input class="ui-field" v-model="note" required maxlength="500"></label>
             <button class="ui-button ui-primary" type="submit" :disabled="!note.trim() || !options[choice]">Korrektur speichern</button>
           </fieldset>

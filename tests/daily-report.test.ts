@@ -670,3 +670,31 @@ it('weist Fremdwährung im Bericht und CSV getrennt aus', () => {
   const report: DailyReport = { ...emptyReport(), foreign: { USD: { units: 4001, euroCents: 3650 } } }
   expect(dailyReportCsv(report)).toContain('USD;40,01;36,50')
 })
+
+it('trennt geänderte Zeiträume vom geladenen Bericht und sperrt die Ausgabe bis zum Laden', async () => {
+  const storage = reportStorage(emptyReport)
+  storage.periodReport = vi.fn(async ({ from, to }) => ({
+    ...emptyReport(from), endDate: to, detail: false, journalGross: 0, checkedReceipts: 0, groups: [], articles: [],
+  }))
+  const wrapper = mount(OperationsDialog, { props: { storage, initialTab: 'report' } })
+  await flushPromises()
+  await wrapper.findAll('.report-tools button').find(button => button.text() === 'Zeitraum')!.trigger('click')
+  const [from, to] = wrapper.findAll('.report-range input')
+  const load = wrapper.get('.report-range button')
+  const output = () => wrapper.findAll('.export-csv:enabled, .report-print button:enabled')
+  await to!.setValue('2026-12-18')
+  expect(wrapper.get('#report-end-error').text()).toContain('Enddatum')
+  expect(load.attributes('disabled')).toBeDefined()
+  expect(output()).toHaveLength(0)
+  expect(storage.periodReport).not.toHaveBeenCalled()
+  await from!.setValue('2026-12-17')
+  expect(load.attributes('disabled')).toBeUndefined()
+  expect(output()).toHaveLength(0)
+  await load.trigger('click')
+  await flushPromises()
+  expect(wrapper.get('.loaded-range').text()).toContain('17.12.2026 – 18.12.2026')
+  expect(output()).toHaveLength(3)
+  await from!.setValue('')
+  expect(output()).toHaveLength(0)
+  expect(wrapper.get('.loaded-range').text()).toContain('17.12.2026 – 18.12.2026')
+})

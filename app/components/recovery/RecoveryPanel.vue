@@ -234,8 +234,7 @@ function count(n: number, one: string, many: string): string {
               <TriangleAlert :size="18" aria-hidden="true" />
               <span v-if="openDraft.state === 'unparked'">
                 Die offene Bestellung ({{ count(openDraft.itemCount, 'Artikel', 'Artikel') }}, {{ formatEuro(openDraft.totalCents) }})
-                ist nicht geparkt und fehlt in dieser Sicherung. Zuerst den Schichtdialog schließen, unter „Parken &amp; öffnen“ mit Namen parken
-                und dann sichern.
+                ist nicht geparkt und fehlt in dieser Sicherung. Vorher unter „Parken &amp; öffnen“ mit Namen parken.
               </span>
               <span v-else-if="openDraft.totalCents === null">
                 Änderungen an der geparkten Bestellung „{{ openDraft.name }}“ fehlen in dieser Sicherung.
@@ -379,6 +378,9 @@ function count(n: number, one: string, many: string): string {
 .result .secondary-button { margin-top: 8px; }
 .draft-warning { display: flex; flex-direction: column; gap: 8px; }
 .draft-warning .warning { margin: 0; }
+@media (max-height: 700px) {
+  .draft-warning .confirm-check, .draft-warning .warning { padding-block: 6px; }
+}
 .export-written-path { overflow-wrap: anywhere; font-weight: 650; }
 .backup-summary dd { white-space: normal; overflow-wrap: anywhere; text-align: right; }
 .restore-zone { display: flex; flex-direction: column; gap: 10px; }

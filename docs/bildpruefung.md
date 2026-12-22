@@ -1,5 +1,37 @@
 # Bildprüfung der Bedienelemente
 
+<a id="nachpruefung"></a>
+
+## Nachprüfung · Phase 5
+
+22.12.2026 · Die 7 großen und 16 kleinen Befunde wurden korrigiert und erneut aufgenommen. Die [Einzelwertung](#einzelwertung) unten dokumentiert den **Ausgangsstand**. Die Kennungen in der folgenden Tabelle führen über den [lokalen Galerieindex](../tests/desktop/README.md#aufnahmen-der-bedienelemente) zu den neuen Aufnahmen, etwa `index.html#H02`.
+
+| Befund | Nachprüfung und Ergebnis |
+| --- | --- |
+| M1 | K04/K05 · Artikelliste und Vorschau zeigen „Freier Preis“. Das gilt auch in der Symbolwahl. Der interne Centwert bleibt unverändert. |
+| M2 | R03/R04/Z14 · Bei 1366×768 ist Anton vollständig lesbar. Die Kopfleiste hat kleinere Zwischenräume. Lade und Uhr bleiben sichtbar. |
+| M3 | F01/F02/F04/F05 · Die helle Taste zum Neuladen misst 48×48 px. |
+| M4 | Q01/Q02 · Bei der Druckprüfung ist das gesperrte X gedämpft. Beide Antworten bleiben verfügbar. |
+| M5 | Z12 · Die gelbe Warnung vor erneuter Zahlung steht einmal über der Prüfanleitung. Nachweis und Auswahl bleiben erforderlich. |
+| M6 | H01/H02 · Neben dem Zeitfehler nennt „Bisherige Treffer“ die angewandten Kriterien einschließlich 00:00–23:59. Die Aktionen gelten weiter für genau diese Treffer. |
+| M7 | B03/B04 · Der geladene Zeitraum bleibt sichtbar. Bei vertauschten Grenzen sind Anzeigen, Druck und CSV gesperrt. Ein geänderter gültiger Zeitraum erfordert zuerst „Anzeigen“. |
+| N1, N14 | K06/K07 · Name und Preis sind bei Fehlern rot markiert. „Preis aufteilen“ erfordert einen gültigen Preis und mindestens zwei Komponenten. Hinzufügen bleibt möglich. |
+| N2, N10 | R05–R11 · Reguläre Felder und Aktionen sind mindestens 52 px hoch. Der Rabatt steht rechts, bei 9,00 € auf 7,80 € mit Fehlerfarbe und getrenntem Fokusring. |
+| N3 | G05/G06 · Beim Testdruck verschwindet die vorherige Druckaufforderung. |
+| N4 | B01–B08 · Mengen, Beträge und ihre Spaltenköpfe sind rechtsbündig, Namen linksbündig. |
+| N5, N6 | H01/H02/I04/I05 · Name und Zeit stehen mit Abstand auf gleicher Höhe. Die Filter haben 0,86 rem große Labels und 4 px Abstand. |
+| N7 | B02/P10 · „Bediener“ und „Zeitumstellung“ bleiben über der Auswahl sichtbar. |
+| N8 | P01/P02 · Abbrechen steht vor Speichern, auch in der Tab-Reihenfolge. |
+| N9 | K01/K04/K08 · Bei 940×640 passen Käsekrainer und Tagespreis in eine Zeile der Liste. Die Zeilenaktionen behalten ihre Größe. |
+| N11 | S08/S09/S13/E03 · Die Ergebnisanzeige ersetzt die doppelte Abschlussmeldung. Differenzfarben bleiben erhalten. Erfolge erscheinen grün, Informationen wie ein abgebrochener Export blau. |
+| N12 | S07/S10/S12/E01/E10/I07/W01 · Weniger Leerraum bei geringer Fensterhöhe. Die Aufnahme prüft die vollständige Sichtbarkeit der Abschluss-, Buchungs- und Speicheraktionen. |
+| N13, N16 | G08/G09 · 12 px Abstand zwischen den Kopplungsfeldern. Die gelbe Warnung zu Port 20007 steht über der unbestätigten Checkbox. |
+| N15 | E08/E09 · Leere Zahlungsartenauswahl rot markiert, gewählte Zahlungsart blau, Fokus separat sichtbar. |
+
+**Grenzen.** Lange Listen und Dialoge behalten innere Rollbereiche, darunter „Zurück“ bei Z12 am kleinsten Fenster. Sehr lange Bedienernamen dürfen weiterhin gekürzt werden. Das [Prüfprotokoll](../tests/desktop/capture/README.md) beschreibt Umgebung und Gegenproben. Windows, echte Zahlungsterminals und Drucker wurden nicht geprüft.
+
+## Ausgangsstand · Phase 4
+
 22.12.2026 · Phase 4 · Oberfläche `3c1b0e8`, Aufnahmestand `e5fce7a` einschließlich der korrigierten Hauptbilder F02 und R14.
 
 [Zielbilder und Bedienwege](bedienelemente.md) · [Aufnahmen wiederholen](../tests/desktop/README.md#aufnahmen-der-bedienelemente) · [Einzelwertung](#einzelwertung)

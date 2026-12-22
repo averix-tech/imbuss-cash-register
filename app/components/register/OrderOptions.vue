@@ -222,6 +222,8 @@ onUnmounted(() => {
             <div class="input-row">
               <input
                 id="order-options-percent"
+                class="ui-field"
+                :aria-invalid="!!calculation.error"
                 v-model="percentInput"
                 type="text"
                 inputmode="numeric"
@@ -251,6 +253,8 @@ onUnmounted(() => {
             <div class="input-row">
               <input
                 id="order-options-euro"
+                class="ui-field"
+                :aria-invalid="!!calculation.error"
                 ref="euroField"
                 v-model="euroInput"
                 type="text"
@@ -370,10 +374,8 @@ h3 { display: flex; align-items: center; gap: 6px; font-size: 1rem; }
   font-size: .95rem;
   font-weight: 700;
 }
-textarea,
-input {
+textarea {
   width: 100%;
-  min-height: 48px;
   padding: 10px 12px;
   border: 1px solid #cfdbea;
   border-radius: 12px;
@@ -430,7 +432,7 @@ button.icon-button {
 .input-area { display: flex; flex-direction: column; gap: 6px; }
 .input-area label { font-size: .9rem; font-weight: 650; color: var(--muted, #53687f); }
 .input-row { display: flex; align-items: center; gap: 8px; }
-.input-row input { flex: 1; font-size: 1.15rem; font-weight: 700; }
+.input-row input { flex: 1; text-align: right; font-size: 1.15rem; font-weight: 700; }
 .suffix { font-size: 1.15rem; font-weight: 750; color: var(--muted, #53687f); }
 .quick-row { display: flex; flex-wrap: wrap; gap: 6px; }
 .quick-button {
@@ -475,7 +477,7 @@ button.icon-button {
 }
 .secondary-button,
 .primary-button {
-  min-height: 50px;
+  min-height: 52px;
   padding: 0 18px;
   border-radius: 12px;
   font-weight: 750;

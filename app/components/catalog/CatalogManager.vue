@@ -697,7 +697,7 @@ onUnmounted(() => {
               <span class="row-text">
                 <span class="row-label">{{ displayName(entry) }}</span>
                 <span class="row-meta">
-                  {{ entry.unitPriceCents > 0 ? formatEuro(entry.unitPriceCents) : 'Preis fehlt' }}
+                  {{ entry.openPrice ? 'Freier Preis' : entry.unitPriceCents > 0 ? formatEuro(entry.unitPriceCents) : 'Preis fehlt' }}
                   <template v-if="selectedCategoryId === ARCHIVE"> · {{ categoryLabel(entry.categoryId) }}</template>
                   <template v-else-if="!entry.visible"> · ausgeblendet</template>
                   <template v-if="blockedIds.has(entry.productId)"> · in offener Bestellung</template>
@@ -786,7 +786,7 @@ onUnmounted(() => {
         <div class="preview-wrap">
           <div class="preview-tile" :style="toneFor(product)" aria-hidden="true">
             <span class="preview-name">{{ displayName(product) }}</span>
-            <span class="preview-price">{{ formatEuro(product.unitPriceCents) }}</span>
+            <span class="preview-price">{{ product.openPrice ? 'Freier Preis' : formatEuro(product.unitPriceCents) }}</span>
             <ProductArt class="preview-art" :product-id="product.productId" :name="product.name" :art="product.buttonArt" />
           </div>
           <div class="preview-actions">
@@ -1044,6 +1044,7 @@ onUnmounted(() => {
       :name="galleryProduct.name"
       :label="displayName(galleryProduct)"
       :price-cents="galleryProduct.unitPriceCents"
+      :open-price="galleryProduct.openPrice"
       :model-value="galleryProduct.buttonArt"
       :tone-style="toneFor(galleryProduct)"
       @update:model-value="setArt"
@@ -1281,11 +1282,11 @@ input[aria-invalid="true"] { border-color: #d24b42; background: #fff6f5; }
   grid-template-columns: minmax(0, 1fr) 44px;
   align-content: center;
   align-items: center;
-  column-gap: 8px;
+  column-gap: 4px;
   row-gap: 4px;
   width: 190px;
   min-height: 82px;
-  padding: 8px 12px 8px 14px;
+  padding: 8px;
   border: 1px solid var(--border);
   border-radius: 13px;
   background: var(--tile);
@@ -1409,8 +1410,9 @@ input[aria-invalid="true"] { border-color: #d24b42; background: #fff6f5; }
 .confirm .button-row { justify-content: flex-end; margin-top: 6px; }
 
 @media (min-width: 901px) and (max-width: 1000px) {
-  .cm-body { grid-template-columns: 192px 285px minmax(0, 1fr); gap: 8px; padding-inline: 10px; }
+  .cm-body { grid-template-columns: 192px 300px minmax(0, 1fr); gap: 8px; padding-inline: 10px; }
   .column { padding: 10px; }
+  .product-row .product-select { gap: 6px; padding-inline: 5px; }
 }
 @media (max-width: 900px) {
   .cm-body { grid-template-columns: 1fr; overflow-y: auto; }

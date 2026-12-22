@@ -198,6 +198,7 @@ async function testPrint(): Promise<void> {
   if (!canTest.value || printStep.value === 'check') return
   revoke()
   busy.value = 'print'
+  saveNotice.value = ''
   printError.value = ''
   drawerStep.value = 'idle'
   drawerError.value = ''

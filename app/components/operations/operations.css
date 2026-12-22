@@ -106,7 +106,7 @@ button:where(:not(.ui-button)):disabled { cursor: default; opacity: .55; }
   outline-offset: 2px;
 }
 .ops-tab:focus-visible { outline-offset: -3px; }
-.ops-head .icon-button { min-height: 48px; width: 48px; padding: 0; background: #f5f8fc; }
+.ops-head .icon-button, .reload-status { flex: none; min-height: 48px; width: 48px; padding: 0; background: #f5f8fc; }
 :is(.secondary-button, .primary-button, .danger-button):where(:not(.ui-button)) {
   display: inline-flex;
   align-items: center;
@@ -131,6 +131,7 @@ button:where(:not(.ui-button)):disabled { cursor: default; opacity: .55; }
 }
 .report-panel .banner { margin: 0 !important; }
 .banner--error { background: #ffebeb; color: #942627; }
+.banner--success { background: #e3f6ea; color: #17603a; }
 .banner--info { background: #e8f1ff; color: #164eb2; }
 .muted { color: var(--muted, #53687f); font-size: .92rem; line-height: 1.4; }
 
@@ -328,6 +329,13 @@ ul.movement-list { list-style: none; padding: 0; display: flex; flex-direction: 
 
 .cash-summary.tipped { grid-template-columns: repeat(5, minmax(0, 1fr)); }
 .movement-recovery { overflow-wrap: anywhere; }
+
+@media (max-height: 700px) {
+  .ops-head, .ops-actions, .ops-body { padding-block: 6px; }
+  .profile, .shift-grid .card, .recovery-grid .card { padding-block: 10px; gap: 8px; }
+  .shift-grid .close-form, .recovery-grid .close-form { gap: 6px; }
+  .shift-grid .balance div { padding-block: 3px; }
+}
 
 @media (max-width: 1120px) {
   .ops-tab { font-size: .9rem; }

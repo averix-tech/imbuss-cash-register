@@ -53,6 +53,7 @@ button:focus-visible { outline: 3px solid #175cd3; outline-offset: 2px; }
   border-radius: 12px;
   background: #f5f8fc;
 }
+.receipt-icon-button:disabled { opacity: .55; cursor: default; }
 .receipt-preview {
   flex: 1 1 auto;
   min-height: 0;

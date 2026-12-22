@@ -53,7 +53,7 @@ export function useOperations(
   const reportError = ref('')
   const busy = ref(false)
   const error = ref('')
-  const notice = ref('')
+  const notice = ref<{ text: string, tone: 'success' | 'info' }>()
   const attempt = ref<Attempt | null>(null)
 
   function requestIdFor(action: ActionKind, key: string): string {
@@ -120,7 +120,7 @@ export function useOperations(
     if (busy.value || recovery.value || shiftError.value) return null
     busy.value = true
     error.value = ''
-    notice.value = ''
+    notice.value = undefined
     const requestId = requestIdFor(action, key)
     try {
       const result = await send(requestId)
@@ -167,7 +167,7 @@ export function useOperations(
     if (!result) return false
     shift.value = result
     lastClosed.value = null
-    notice.value = 'Schicht eröffnet.'
+    notice.value = { tone: 'success', text: 'Schicht eröffnet.' }
     return true
   }
 
@@ -178,7 +178,8 @@ export function useOperations(
     const requestId = requestIdFor('movement', key)
     const request = { requestId, shiftId: current.shiftId, kind, amountCents, reason, ...(employeeId && { employeeId }) }
     busy.value = true
-    error.value = notice.value = ''
+    error.value = ''
+    notice.value = undefined
     try {
       let result: Shift
       try {
@@ -200,7 +201,7 @@ export function useOperations(
       attempt.value = null
       shift.value = result
       onChanged()
-      notice.value = kind === 'deposit' ? 'Einlage gebucht.' : 'Entnahme gebucht.'
+      notice.value = { tone: 'success', text: kind === 'deposit' ? 'Einlage gebucht.' : 'Entnahme gebucht.' }
       return true
     } catch (cause) {
       shiftLoaded.value = false
@@ -225,7 +226,7 @@ export function useOperations(
       await movementJournal.acknowledge(request.requestId, saved)
       recovery.value = null
       attempt.value = null
-      notice.value = saved ? 'Buchung abgeglichen.' : 'Vormerkung verworfen.'
+      notice.value = { tone: 'success', text: saved ? 'Buchung abgeglichen.' : 'Vormerkung verworfen.' }
     } catch (cause) {
       shiftLoaded.value = false
       shiftError.value = errorText(cause, 'Abgleich fehlgeschlagen.')
@@ -259,7 +260,6 @@ export function useOperations(
     shift.value = null
     lastClosed.value = result
     history.value = [result, ...history.value.filter(entry => entry.shiftId !== result.shiftId)]
-    notice.value = 'Schicht abgeschlossen.'
     void loadHistory()
     return true
   }
@@ -274,7 +274,8 @@ export function useOperations(
     const token = ++reportToken
     reportLoading.value = true
     report.value = null
-    notice.value = reportError.value = ''
+    notice.value = undefined
+    reportError.value = ''
     try {
       const loaded = period && storage.periodReport ? await storage.periodReport(period) : await storage.dailyReport(date)
       if (period && loaded.endDate !== period.to) throw new Error('Das Enddatum stimmt nicht mit der Auswahl überein.')
@@ -301,10 +302,12 @@ export function useOperations(
     }
     busy.value = true
     reportError.value = ''
-    notice.value = ''
+    notice.value = undefined
     try {
       const saved = await storage.exportCsv(reportFilename(current.date, current.endDate), dailyReportCsv(current))
-      notice.value = saved ? `CSV gespeichert: ${saved}` : 'Export abgebrochen.'
+      notice.value = saved
+        ? { tone: 'success', text: `CSV gespeichert: ${saved}` }
+        : { tone: 'info', text: 'Export abgebrochen.' }
       return saved !== null
     } catch (cause) {
       reportError.value = errorText(cause, 'CSV-Export fehlgeschlagen.')

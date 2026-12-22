@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { BUTTON_ART_KEYS, BUTTON_COLORS, checkPrice, cloneCatalog, splitPrice, validateCatalog, type Bundle, type Catalog } from '../../domain/catalog'
+import { BUTTON_ART_KEYS, BUTTON_COLORS, checkName, checkPrice, cloneCatalog, splitPrice, validateCatalog, type Bundle, type Catalog } from '../../domain/catalog'
 import { createRequestId, formatEuro } from '../../domain/register'
 import { centsToEuroInput, parseEuroToCents } from '../register/euro'
 import { COLOR_LABELS } from './palette'
@@ -66,7 +66,7 @@ function add() {
       </nav>
       <section v-if="current">
         <div class="fields">
-          <label>Name <input class="ui-field" v-model.trim="current.name"></label>
+          <label>Name <input class="ui-field" v-model.trim="current.name" :aria-invalid="!!checkName(current.name, 'Aktion')"></label>
           <label>Taste <input class="ui-field" v-model.trim="current.buttonLabel"></label>
           <label>Warengruppe
             <select class="ui-select" v-model="current.categoryId"><option v-for="c in catalog.categories" :key="c.id" :value="c.id">{{ c.label }}</option></select>
@@ -84,7 +84,8 @@ function add() {
         <div class="fields">
           <select class="ui-select" v-model="productId" aria-label="Komponente"><option v-for="p in products" :key="p.productId" :value="p.productId">{{ p.name }}</option></select>
           <button class="ui-button ui-secondary" type="button" @click="add">+ Komponente</button>
-          <button class="ui-button ui-secondary" type="button" @click="split">Preis aufteilen</button>
+          <button class="ui-button ui-secondary" type="button"
+            :disabled="current.items.length < 2 || !!checkPrice(current.priceCents, 1, 'Aktionspreis')" @click="split">Preis aufteilen</button>
         </div>
         <div v-for="(item, i) in current.items" :key="i" class="fields">
           <span>{{ item.name }} · {{ item.vatRate }} %</span>

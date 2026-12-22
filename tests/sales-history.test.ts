@@ -547,3 +547,19 @@ it('sucht nach Betrag und Uhrzeit mit dem heutigen Wiener Datum', async () => {
   const date = new Intl.DateTimeFormat('sv-SE', { timeZone: 'Europe/Vienna' }).format()
   expect(wrapper.emitted('search')).toEqual([[{ number: '', date, amountCents: 1234, timeFrom: '14:30', timeTo: '14:31' }]])
 })
+
+it('zeigt bei ungültiger Zeitspanne die angewandten Filter der bisherigen Treffer', async () => {
+  const filters = { date: '2026-12-19', number: '7', timeFrom: '12:00', timeTo: '13:00' }
+  const wrapper = mount(SalesHistory, {
+    props: { sales: [makeSale()], filters, searchNumber: filters.number, searchDate: filters.date },
+  })
+  await wrapper.get('.search-from').setValue('14:00')
+  await wrapper.get('.history-search').trigger('submit')
+  expect(wrapper.emitted('search')).toBeUndefined()
+  expect(wrapper.get('.search-error').text()).toContain('Endzeit')
+  expect(wrapper.get('.search-active').text()).toContain('Bisherige Treffer · 12:00–13:00')
+  await wrapper.get('.search-from').setValue('12:15')
+  await wrapper.get('.history-search').trigger('submit')
+  expect(wrapper.emitted('search')?.[0]?.[0]).toMatchObject({ ...filters, timeFrom: '12:15' })
+  expect(wrapper.find('.search-error').exists()).toBe(false)
+})

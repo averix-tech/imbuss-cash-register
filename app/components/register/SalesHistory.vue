@@ -395,12 +395,15 @@ onUnmounted(() => {
           <RotateCcw :size="17" aria-hidden="true" /> Zurücksetzen
         </button>
         <p v-if="commissioned" class="search-active">Nur Ziffern suchen die gedruckte Belegnummer. Vorgangsnummern mit V- oder S- eingeben.</p>
-        <p v-if="searchError" class="notice notice--error search-error" role="alert">{{ searchError }}</p>
-        <p v-else-if="searchActive" class="search-active" role="status">
-          Gefiltert<template v-if="filters?.amountCents !== undefined"> · {{ formatEuro(filters.amountCents) }}</template>
-          <template v-if="filters?.timeFrom || filters?.timeTo"> · {{ filters.timeFrom || '00:00' }}–{{ filters.timeTo || '23:59' }}</template>
-          <template v-if="searchNumber"> · {{ commissioned && /^[VS]-/.test(searchNumber) ? 'Vorgang' : 'Beleg-Nr.' }} {{ searchNumber }}</template><template v-if="searchDate"> · Datum {{ searchDate.split('-').reverse().join('.') }}</template>
-        </p>
+        <div v-if="searchError || searchActive" class="search-feedback">
+          <p v-if="searchError" class="notice notice--error search-error" role="alert">{{ searchError }}</p>
+          <p class="search-active" role="status">
+            {{ searchError ? 'Bisherige Treffer' : 'Gefiltert' }}<template v-if="!searchActive"> · ohne Filter</template>
+            <template v-if="filters?.amountCents !== undefined"> · {{ formatEuro(filters.amountCents) }}</template>
+            <template v-if="filters?.timeFrom || filters?.timeTo"> · {{ filters.timeFrom || '00:00' }}–{{ filters.timeTo || '23:59' }}</template>
+            <template v-if="searchNumber"> · {{ commissioned && /^[VS]-/.test(searchNumber) ? 'Vorgang' : 'Beleg-Nr.' }} {{ searchNumber }}</template><template v-if="searchDate"> · Datum {{ searchDate.split('-').reverse().join('.') }}</template>
+          </p>
+        </div>
       </form>
 
       <div class="dialog-body">
@@ -423,10 +426,12 @@ onUnmounted(() => {
             <header class="sale-head">
               <div>
                 <h3>{{ saleLabel(sale) }}</h3>
-                <p v-if="sale.employeeName" class="sale-time">Bediener: {{ sale.employeeName }}</p>
-                <p v-if="sale.timestamp" class="sale-time">
-                  <Clock3 :size="14" aria-hidden="true" /> {{ sale.timestamp }}
-                </p>
+                <div class="sale-meta">
+                  <span v-if="sale.employeeName" class="sale-time">Bediener: {{ sale.employeeName }}</span>
+                  <span v-if="sale.timestamp" class="sale-time">
+                    <Clock3 :size="14" aria-hidden="true" /> {{ sale.timestamp }}
+                  </span>
+                </div>
               </div>
               <div class="sale-head-right">
                 <span v-if="sale.reversed" class="badge-reversed">Storniert</span>
@@ -820,6 +825,7 @@ button.icon-button {
   gap: 12px;
 }
 .sale-head h3 { font-size: 1.08rem; }
+.sale-meta { display: flex; flex-wrap: wrap; align-items: center; gap: 2px 12px; }
 .sale-time {
   display: inline-flex;
   align-items: center;
@@ -940,10 +946,10 @@ button.icon-button {
   border-bottom: 1px solid var(--line, #dde4ed);
   background: #f7f9fc;
 }
-.search-field { display: flex; min-width: 0; flex-direction: column; gap: 3px; font-size: .8rem; font-weight: 700; color: var(--muted, #53687f); }
+.search-field { display: flex; min-width: 0; flex-direction: column; gap: 4px; font-size: .86rem; font-weight: 700; color: var(--muted, #53687f); }
 .search-field input { padding-inline: 8px; }
-.search-error,
-.search-active { grid-column: 1 / -1; margin: 0; }
+.search-feedback, .history-search > .search-active { grid-column: 1 / -1; }
+.search-feedback { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 12px; }
 .search-active { color: #164eb2; font-size: .86rem; font-weight: 700; }
 .refund-button { border-color: #b9d5fa; background: #edf4ff; color: #164eb2; }
 .notice { padding: 9px 11px; border-radius: 10px; font-size: .9rem; font-weight: 600; }

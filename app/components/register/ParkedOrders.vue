@@ -454,7 +454,7 @@ button.icon-button {
 .park-row input {
   flex: 1;
   min-width: 0;
-  min-height: 50px;
+  min-height: 52px;
   padding: 10px 12px;
   border: 1px solid #cfdbea;
   border-radius: 12px;
@@ -471,7 +471,7 @@ button.icon-button {
   align-items: center;
   justify-content: center;
   gap: 7px;
-  min-height: 50px;
+  min-height: 52px;
   padding: 0 15px;
   border-radius: 12px;
   font-weight: 750;

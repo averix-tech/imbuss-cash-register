@@ -62,6 +62,8 @@ export function scenarios({ p, width, loc, click, fill, button, press, tab, show
       await shot('R02', '7,80')
       await order('full')
       await shot('R03', 'Stripe Terminal')
+      assert.ok(await loc('.topbar .operator').evaluate(el => el.scrollWidth <= el.clientWidth))
+      await assertInView(loc('.manual-drawer'))
       for (const name of [
         'Käsekrainer',
         'Dürüm',
@@ -171,6 +173,8 @@ export function scenarios({ p, width, loc, click, fill, button, press, tab, show
         await click('.card-terminal')
         await press('Mit Anbieter abgleichen')
         await shot('Z12')
+        assert.match(await loc('.terminal .ui-warning').innerText(), /Keine weitere Zahlung anfordern/)
+        assert.doesNotMatch(await loc('.terminal').innerText(), /Status unbekannt/)
       },
       async usd() {
         await payment('usd')
@@ -185,6 +189,7 @@ export function scenarios({ p, width, loc, click, fill, button, press, tab, show
         await ops()
         await press('Schicht abschließen')
         await shot('S10', 'USD')
+        await assertInView(loc('.confirm-close'))
       },
       async history() {
         await sale()
@@ -192,6 +197,7 @@ export function scenarios({ p, width, loc, click, fill, button, press, tab, show
         await shot('Q01', 'Beleg drucken')
         await press('Beleg drucken')
         await shot('Q02', 'Nicht gedruckt')
+        assert.ok(await loc('.receipt-icon-button').isDisabled())
         await sale()
         await click('.nav-button.history')
         await filter()
@@ -208,6 +214,7 @@ export function scenarios({ p, width, loc, click, fill, button, press, tab, show
         await click('.cancel-storno')
         await filter('14:00', '13:00')
         await shot('H02', 'Endzeit liegt')
+        assert.match(await loc('.history-search [role=status]').innerText(), /Bisherige Treffer.*00:00–23:59/)
       },
     })
   const catalog = () => click('.nav-button.catalog')
@@ -256,6 +263,8 @@ export function scenarios({ p, width, loc, click, fill, button, press, tab, show
     await press('Aktionen')
     await press('+ Aktion')
     await shot('K06')
+    assert.ok(await button('Preis aufteilen').isDisabled())
+    assert.equal(await loc('.offers .fields input').first().getAttribute('aria-invalid'), 'true')
     await fill('.offers .fields input >> nth=0', 'Mittagsmenü')
     await fill('.offers .fields input >> nth=1', 'Menü')
     await fill('.offers .fields input >> nth=2', '7,00')
@@ -310,6 +319,8 @@ export function scenarios({ p, width, loc, click, fill, button, press, tab, show
         await shot('K03')
         await free()
         await shot('K04', 'Bei Verkauf')
+        assert.equal(await loc('.preview-price').innerText(), 'Freier Preis')
+        assert.equal(await loc('.product-row.selected .row-meta').innerText(), 'Freier Preis')
         await click('.cm-head .secondary-button >> nth=1')
         await shot('K05', 'Weiter bearbeiten')
         await order()
@@ -342,6 +353,7 @@ export function scenarios({ p, width, loc, click, fill, button, press, tab, show
         await fill('.counted-input', '107,80')
         await click('.confirm-check input')
         await shot('S07')
+        await assertInView(loc('.confirm-close'))
         await click('.confirm-close')
         await shot('S08', 'Schicht übergeben')
         await click('.handover')
@@ -375,7 +387,9 @@ export function scenarios({ p, width, loc, click, fill, button, press, tab, show
         ]) {
           await fill('.report-range input >> nth=0', '2026-12-' + from)
           await fill('.report-range input >> nth=1', '2026-12-' + to)
-          await press('Anzeigen')
+          if (id === 'B03') await press('Anzeigen')
+          else if (await loc('.report-range button:enabled, .export-csv:enabled, .report-print button:enabled').count())
+            throw Error('Invalid period allows loading or output')
           await shot(id)
         }
       },
@@ -393,6 +407,7 @@ export function scenarios({ p, width, loc, click, fill, button, press, tab, show
         await fill('.movement-amount', '5')
         await press('Münzrollen')
         await shot('S12')
+        await assertInView(loc('.movement-submit'))
         await click('.movement-submit')
         await shot('S13', '105,00')
       },
@@ -403,6 +418,7 @@ export function scenarios({ p, width, loc, click, fill, button, press, tab, show
           await loc('.profile input').nth(i).fill(value)
         await focus('.profile input >> nth=1')
         await shot('E01')
+        await assertInView(loc('.profile button'))
         await tab('settings')
         await shot('E02')
         await press('Immer')
@@ -522,6 +538,8 @@ export function scenarios({ p, width, loc, click, fill, button, press, tab, show
         await shot('G08')
         await press('Worldline')
         await shot('G09')
+        await assertInView(loc('#zvt-warning'))
+        await assertInView(loc('[aria-describedby=zvt-warning]'))
       },
       async fiscal() {
         await start('demo')
@@ -549,6 +567,7 @@ export function scenarios({ p, width, loc, click, fill, button, press, tab, show
         await shot('F04', 'Startbeleg')
         await tab('business')
         await shot('E10', 'festgeschrieben')
+        await assertInView(loc('.profile button'))
         await start('outage')
         await click('.fiscal-alert-open')
         await shot('F05', 'Leser offline')
@@ -561,6 +580,7 @@ export function scenarios({ p, width, loc, click, fill, button, press, tab, show
         await tab('backup')
         await show('#export-title')
         await shot('W01')
+        await assertInView(loc('.export-button'))
         await start('demo')
         await ops()
         await tab('backup')
@@ -603,6 +623,7 @@ export function scenarios({ p, width, loc, click, fill, button, press, tab, show
         await loc('.profile input').first().tap()
         assert.equal(await loc('.input-dock').count(), 0)
         await shot('I07')
+        await assertInView(loc('.profile button'))
         await order()
         await ops()
         await tab('settings')

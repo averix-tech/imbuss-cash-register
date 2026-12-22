@@ -258,7 +258,7 @@ function checkId(value: unknown, label: string): string | null {
   return null
 }
 
-function checkName(value: unknown, label: string, controls: RegExp): string | null {
+export function checkName(value: unknown, label: string, controls = CONTROL): string | null {
   if (typeof value !== 'string' || trimVisibleText(value) === null) return `${label} darf nicht leer sein.`
   if (controls.test(value)) return `${label} darf keine Steuerzeichen enthalten.`
   if (utf8ByteLength(value.trim()) > MAX_NAME_BYTES) return `${label} ist zu lang (höchstens ${MAX_NAME_BYTES} Byte).`

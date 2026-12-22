@@ -615,8 +615,10 @@ def dialog_transitions():
                     "Übernehmen im Positionsdialog nicht sichtbar")
         double_close(655, 592)
         tap(484, 28)
-        tap(364, 285)
+        tap(393, 268, ready=True)  # Sichtbarkeit der zweiten Artikelzeile ändern
         tap(704, 43)
+        wait_screen(proc, lambda rgb: region(rgb, 604, 371).count(bytes.fromhex("b42318")) > 100,
+                    "Verwerfen im Bestätigungsdialog nicht sichtbar")
         double_close(604, 371)
     print("Zwei Doppeltipps mit 160 ms Abstand, Bestellbereich und Summe unverändert.")
 

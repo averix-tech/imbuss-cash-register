@@ -1,5 +1,17 @@
 # Prüfprotokoll · 22.12.2026
 
+## Abschlussprüfung · Phase 5
+
+[Änderungen und Vergleich je Befund](../../../docs/bildpruefung.md#nachpruefung) · [Aufnahmen wiederholen](../README.md#aufnahmen-der-bedienelemente)
+
+- `npm run capture` ergab 118 Zustände mit 248 Hauptbildern und 179 Scrollbildern. Katalog, Verlauf und Eingabedock nach der letzten Anpassung erneut aufgenommen und den Index neu erstellt. Alle 427 Bildlinks lokal geprüft. Die kompakteren Ansichten benötigen weniger Scrollbilder als im Ausgangsstand.
+- Sichtkontrolle der betroffenen Ansichten und ihrer Nachbarzustände bei 940×640 und 1024×768, zusätzlich der vollen Kopfleiste bei 1366×768. Die Aufnahme prüft unter anderem die Trefferfläche über der Fußleiste, die Warnung in Z12 und die Sperren in B04. Nach Korrektur des Zeitraums und „Anzeigen“ waren CSV und beide Druckaktionen wieder verfügbar.
+- `npm run lint`, `npm run typecheck`, `npm test` (603 bestanden), `npm run build` und `npm run desktop:build` bestanden. Rust mit `cargo test --manifest-path src-tauri/Cargo.toml --locked` ergab 226 bestandene und 6 ignorierte Tests. Alle 24 Layoutansichten bestanden. Beide Druck-PDFs hatten eine Seite.
+- Die Linux-Desktopgruppen `catalog` und `payments` bestanden. Nach Prozessabbruch beim Druck blieb genau ein Verkauf über 7,80 € erhalten. `bash tests/desktop/trading-day.sh` prüfte vier Verkäufe, ein Storno, 27,70 € Umsatz, Nachdruck und Neustart sowie die Übergabe mit Münzliste und den Wochenbericht. Die Testkoordinaten für Artikelsichtbarkeit und Übergabe folgen der geänderten Anordnung. Vor dem Doppeltipp prüft der Test die rote Verwerfen-Taste.
+- Simulierte Desktop-Antworten für die Chromium-Bilder, WebKitGTK für W06 und die Desktopabläufe. Die Einschränkungen zu Hardware und Windows gelten weiterhin.
+
+## Ausgangsstand · Phase 3
+
 Geprüft wurde die Oberfläche von `3c1b0e8` mit [lokalen Testdaten](../../../docs/bedienelemente.md#testdaten).
 [Anleitung zur Wiederholung](../README.md#aufnahmen-der-bedienelemente). Die Bilder und beide Indizes bleiben außerhalb des Projekts.
 
@@ -26,4 +38,4 @@ Geprüft wurde die Oberfläche von `3c1b0e8` mit [lokalen Testdaten](../../../do
 - Linux, Node 26.13.1, Chromium 158.0.8127.18 und WebKitGTK unter Xvfb. Die Chromium-Sandbox war hier nicht verfügbar. Die Layoutprüfungen liefen lokal mit deaktivierter Sandbox.
 - Die Galerie zeigt das vorhandene helle Design. Die Chromium-Aufnahmen verwenden simulierte Desktop-Antworten. Die Systemdruck-Rückkehr in Q02 ist nachgebildet. Der separate Linux-Test brach den echten GTK-Dialog ab und verwendete für Ausgaben ausschließlich das Datei-Backend.
 - Keine Echtdaten, externen Zahlungen, Geräteaufträge oder produktiven Fiskalvorgänge. Windows, echte Hardware und die optische Freigabe bleiben ungeprüft.
-- Für den Bildvergleich R03 bei 1366 × 768 beachten. In der vollen Kopfleiste wird der kurze Bedienername „Anton“ gekürzt.
+- R03 zeigte im Ausgangsstand „Ant…“ bei 1366 × 768. Die Nachprüfung zeigt „Anton“.

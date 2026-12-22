@@ -81,12 +81,13 @@ const keyboardModes = { auto: 'Automatisch', always: 'Immer', off: 'Aus' }
 async function saveSettings(next: Settings) {
   if (!props.storage.settings || locked.value) return
   busy.value = true
-  error.value = notice.value = ''
+  error.value = ''
+  notice.value = undefined
   try {
     await props.storage.settings.save(createRequestId(), next)
     emit('settings', next)
     emit('changed')
-    notice.value = 'Einstellungen gespeichert.'
+    notice.value = { tone: 'success', text: 'Einstellungen gespeichert.' }
   } catch (cause) {
     error.value = errorText(cause, 'Einstellungen konnten nicht gespeichert werden.')
   } finally {
@@ -118,7 +119,8 @@ async function openCopy(row: ReportReceipt) {
   if (!props.getReceipt || locked.value || tab.value !== 'report' || !report.value?.receipts.includes(row)) return
   opener = document.activeElement instanceof HTMLElement ? document.activeElement : null
   busy.value = true
-  notice.value = error.value = ''
+  notice.value = undefined
+  error.value = ''
   try {
     const sale = await props.getReceipt(row.saleId)
     const receipt = buildReceipt(sale, 'copy')
@@ -129,7 +131,7 @@ async function openCopy(row: ReportReceipt) {
       throw new Error('Beleg weicht vom Tagesbericht ab. Bitte Bericht aktualisieren und Journal prüfen.')
     }
     if (await props.directCopy?.(sale)) {
-      notice.value = 'Kopie gesendet. Ausdruck prüfen.'
+      notice.value = { tone: 'info', text: 'Kopie gesendet. Ausdruck prüfen.' }
       return
     }
     copy.value = sale
@@ -178,11 +180,12 @@ async function loadProfile() {
 async function saveProfile() {
   if (!props.storage.saveBusiness || busy.value || !loaded.value) return
   busy.value = true
-  error.value = notice.value = ''
+  error.value = ''
+  notice.value = undefined
   try {
     await props.storage.saveBusiness(profile.value)
     emit('completed', 'business')
-    notice.value = 'Belegkopf für neue Belege gespeichert.'
+    notice.value = { tone: 'success', text: 'Belegkopf für neue Belege gespeichert.' }
     emit('changed')
   } catch (cause) {
     error.value = errorText(cause, 'Belegkopf konnte nicht gespeichert werden.')
@@ -197,7 +200,8 @@ const locked = computed(() => busy.value || recoveryBusy.value || fiscalBusy.val
 
 function select(next: OperationsTab): void {
   if (locked.value || tab.value === next) return
-  notice.value = error.value = ''
+  notice.value = undefined
+  error.value = ''
   tab.value = next
   if (next === 'business') void loadProfile()
 }
@@ -296,7 +300,7 @@ onUnmounted(() => {
       </nav>
 
       <p v-if="error" class="banner banner--error ops-error" role="alert">{{ error }}</p>
-      <p v-if="notice" class="banner banner--info ops-notice" role="status">{{ notice }}</p>
+      <p v-if="notice" class="banner ops-notice" :class="`banner--${notice.tone}`" role="status">{{ notice.text }}</p>
 
       <div
         :id="`ops-panel-${tab}`"
