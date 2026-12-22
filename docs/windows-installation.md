@@ -151,7 +151,7 @@ gilt: nur Installer verwenden, deren Prüfsumme mit der aus dem Buildjob
 2. USB-Stick einstecken. PowerShell öffnen und die Prüfsumme kontrollieren:
 
    ```powershell
-   powershell -ExecutionPolicy Bypass -File E:\verify-installer.ps1 -Path E:\Imbuss_0.4.0_x64-setup.exe
+   powershell -ExecutionPolicy Bypass -File E:\verify-installer.ps1 -Path E:\Imbuss_0.4.1_x64-setup.exe
    ```
 
    Nur bei „Prüfsumme stimmt.“ und Übereinstimmung mit dem separat bezogenen Buildwert fortfahren. Eine mitgelieferte Prüfsumme allein belegt keine Herkunft.
@@ -164,7 +164,7 @@ gilt: nur Installer verwenden, deren Prüfsumme mit der aus dem Buildjob
    Desktopverknüpfung starten.
 
 Unbeaufsichtigte Installation durch Administratoren:
-`Imbuss_0.4.0_x64-setup.exe /S`. Der Rechner benötigt auch dafür kein Netz.
+`Imbuss_0.4.1_x64-setup.exe /S`. Der Rechner benötigt auch dafür kein Netz.
 
 ## 5. Erster Start und Einrichtung
 

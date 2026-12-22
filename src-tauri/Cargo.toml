@@ -1,6 +1,6 @@
 [package]
 name = "imbuss"
-version = "0.4.0"
+version = "0.4.1"
 edition = "2021"
 publish = false
 
@@ -21,8 +21,8 @@ jiff = "0.2"
 argon2 = "0.5"
 chacha20poly1305 = "0.10"
 zeroize = "1"
-reqwest = {version = "0.12", default-features=false, features=["rustls-tls","blocking","json"]}
-uuid = {version="1",features=["v4"]}
+reqwest = {version = "0.12", default-features=false, features= ["rustls-tls", "blocking", "json"] }
+uuid = {version="1",features= ["v4"] }
 
 [profile.dev]
 debug = 0
