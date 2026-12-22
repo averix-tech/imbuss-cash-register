@@ -132,7 +132,7 @@ async function close(): Promise<void> {
           <span>Wechselgeld (Anfangsbestand) in €</span>
           <input
             v-model="openingText"
-            class="money-input opening-input" @input="openingCounts = undefined"
+            class="ui-field money-input opening-input" @input="openingCounts = undefined"
             type="text"
             inputmode="decimal"
             autocomplete="off"
@@ -146,14 +146,14 @@ async function close(): Promise<void> {
             v-for="preset in OPENING_PRESETS"
             :key="preset"
             type="button"
-            class="chip"
+            class="ui-button ui-secondary chip"
             :disabled="busy"
             @click="openingCounts = undefined; openingText = centsToEuroInput(preset)"
           >
             {{ formatEuro(preset) }}
           </button>
         </div>
-        <button type="submit" class="primary-button open-button" :disabled="staff?.required.value || busy || openingCents === null">
+        <button type="submit" class="ui-button ui-primary primary-button open-button" :disabled="staff?.required.value || busy || openingCents === null">
           <PlayCircle :size="19" aria-hidden="true" /> {{ busy ? 'Wird gespeichert …' : 'Schicht eröffnen' }}
         </button>
       </form>
@@ -193,7 +193,7 @@ async function close(): Promise<void> {
             </li>
           </ul>
         </div>
-        <button type="button" class="secondary-button" :disabled="busy" @click="emit('movement')">
+        <button type="button" class="ui-button ui-secondary secondary-button" :disabled="busy" @click="emit('movement')">
           Einlage oder Entnahme buchen
         </button>
       </section>
@@ -203,7 +203,7 @@ async function close(): Promise<void> {
         <p v-if="!closing" class="muted">
           Zählen Sie am Schichtende das Bargeld in der Lade und schließen Sie die Schicht ab.
         </p>
-        <button v-if="!closing" type="button" class="primary-button start-close" :disabled="busy" @click="startClose">
+        <button v-if="!closing" type="button" class="ui-button ui-primary primary-button start-close" :disabled="busy" @click="startClose">
           <LockKeyhole :size="19" aria-hidden="true" /> Schicht abschließen
         </button>
         <form v-else class="close-form" @submit.prevent="close">
@@ -211,7 +211,7 @@ async function close(): Promise<void> {
             <span>Gezählter Istbestand in €</span>
             <input
               v-model="countedText"
-              class="money-input counted-input" @input="closingCounts = undefined"
+              class="ui-field money-input counted-input" @input="closingCounts = undefined"
               type="text"
               inputmode="decimal"
               autocomplete="off"
@@ -224,7 +224,7 @@ async function close(): Promise<void> {
             @apply="(rows, total) => { closingCounts = rows; countedText = centsToEuroInput(total); confirmClose = false }" />
           <label v-for="(h, code) in shift.foreign" :key="code" class="field">
             Gezählte {{ code }} (Soll {{ centsToEuroInput(h.units) }}) · vollständig entnehmen
-            <input v-model="foreignText[code]" inputmode="decimal" :disabled="busy">
+            <input class="ui-field" v-model="foreignText[code]" inputmode="decimal" :disabled="busy">
           </label>
           <p v-if="countedInvalid" class="field-error" role="alert">Bitte einen gültigen Betrag eingeben.</p>
           <dl class="balance compare">
@@ -245,14 +245,14 @@ async function close(): Promise<void> {
             Die Differenz wird mit dem Abschluss dauerhaft gespeichert. Bitte vorher nachzählen.
           </p>
           <label class="confirm-check">
-            <input v-model="confirmClose" type="checkbox" :disabled="staff?.required.value || busy || countedCents === null">
+            <input class="ui-check" v-model="confirmClose" type="checkbox" :disabled="staff?.required.value || busy || countedCents === null">
             Ich habe den Bargeldbestand gezählt und schließe die Schicht verbindlich ab.
           </label>
           <div class="actions">
-            <button type="button" class="secondary-button cancel-close" :disabled="busy" @click="cancelClose">Abbrechen</button>
+            <button type="button" class="ui-button ui-secondary secondary-button cancel-close" :disabled="busy" @click="cancelClose">Abbrechen</button>
             <button
               type="submit"
-              class="danger-button confirm-close"
+              class="ui-button ui-danger danger-button confirm-close"
               :disabled="staff?.required.value || busy || foreignCounts === null || countedCents === null || !confirmClose"
             >
               {{ busy ? 'Wird gespeichert …' : 'Abschluss bestätigen' }}

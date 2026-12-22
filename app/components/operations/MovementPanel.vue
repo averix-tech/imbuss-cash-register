@@ -77,7 +77,7 @@ async function submit(): Promise<void> {
     <section v-else-if="!shift" class="card">
       <h3>Keine Schicht offen</h3>
       <p class="muted">Einlagen und Entnahmen werden immer einer offenen Schicht zugeordnet.</p>
-      <button type="button" class="primary-button" :disabled="busy" @click="emit('openShift')">Zur Schichteröffnung</button>
+      <button type="button" class="ui-button ui-primary primary-button" :disabled="busy" @click="emit('openShift')">Zur Schichteröffnung</button>
     </section>
 
     <div v-else class="shift-grid">
@@ -87,7 +87,7 @@ async function submit(): Promise<void> {
           <button
             type="button"
             role="radio"
-            class="kind-button kind-deposit"
+            class="ui-button ui-secondary ui-choice kind-button kind-deposit"
             :aria-checked="kind === 'deposit'"
             :disabled="busy"
             @click="choose('deposit')"
@@ -98,7 +98,7 @@ async function submit(): Promise<void> {
           <button
             type="button"
             role="radio"
-            class="kind-button kind-withdrawal"
+            class="ui-button ui-secondary ui-choice kind-button kind-withdrawal"
             :aria-checked="kind === 'withdrawal'"
             :disabled="busy"
             @click="choose('withdrawal')"
@@ -113,7 +113,7 @@ async function submit(): Promise<void> {
             <span>Betrag in €</span>
             <input
               v-model="amountText"
-              class="money-input movement-amount"
+              class="ui-field money-input movement-amount"
               type="text"
               inputmode="decimal"
               autocomplete="off"
@@ -131,7 +131,8 @@ async function submit(): Promise<void> {
             <span>Grund (Pflichtfeld)</span>
             <textarea
               v-model="reason"
-              class="movement-reason"
+              class="ui-field movement-reason"
+              :aria-invalid="reasonControl"
               rows="2"
               :maxlength="MAX_NOTE_LENGTH"
               :disabled="busy"
@@ -139,14 +140,14 @@ async function submit(): Promise<void> {
             />
           </label>
           <div class="presets" role="group" aria-label="Häufige Gründe">
-            <button v-for="text in REASONS[kind]" :key="text" type="button" class="chip" :disabled="busy" @click="reason = text">
+            <button v-for="text in REASONS[kind]" :key="text" type="button" class="ui-button ui-secondary chip" :disabled="busy" @click="reason = text">
               {{ text }}
             </button>
           </div>
           <p v-if="reasonControl" class="field-error" role="alert">Grund enthält ungültige Steuerzeichen.</p>
 
           <OperatorSwitch v-if="staff?.required.value" :disabled="busy" />
-          <button type="submit" class="primary-button movement-submit" :disabled="!canSubmit">
+          <button type="submit" class="ui-button ui-primary primary-button movement-submit" :disabled="!canSubmit">
             {{ busy ? 'Wird gespeichert …' : `${MOVEMENT_LABELS[kind]} buchen` }}
           </button>
         </form>

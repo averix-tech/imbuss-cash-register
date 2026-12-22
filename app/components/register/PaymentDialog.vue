@@ -297,7 +297,7 @@ onUnmounted(() => {
         </div>
         <button
           type="button"
-          class="icon-button"
+          class="ui-button ui-secondary icon-button"
           :disabled="locked"
           aria-label="Dialog schließen"
           @click="cancel"
@@ -312,7 +312,7 @@ onUnmounted(() => {
             <button
               type="button"
               data-mode="cash"
-              class="mode-button"
+              class="ui-button ui-secondary ui-choice mode-button"
               :class="{ active: mode === 'cash' }"
               :aria-pressed="mode === 'cash'"
               :disabled="locked"
@@ -323,7 +323,7 @@ onUnmounted(() => {
             <button
               type="button"
               data-mode="card"
-              class="mode-button"
+              class="ui-button ui-secondary ui-choice mode-button"
               :class="{ active: mode === 'card' }"
               :aria-pressed="mode === 'card'"
               :disabled="locked"
@@ -334,7 +334,7 @@ onUnmounted(() => {
             <button
               type="button"
               data-mode="split"
-              class="mode-button"
+              class="ui-button ui-secondary ui-choice mode-button"
               :class="{ active: mode === 'split' }"
               :aria-pressed="mode === 'split'"
               :disabled="locked"
@@ -347,8 +347,8 @@ onUnmounted(() => {
           <section v-if="mode !== 'cash'" class="payment-section" aria-labelledby="payment-card-heading">
             <div v-if="selectable && provider" class="card-modes" role="group" aria-labelledby="payment-card-heading">
               <span id="payment-card-heading" hidden>Kartenzahlung</span>
-              <button type="button" :disabled="locked" :aria-pressed="cardMode === 'terminal'" @click="cardMode = 'terminal'">{{ providerLabels[provider] }}</button>
-              <button type="button" :disabled="locked" :aria-pressed="cardMode === 'manual'" @click="cardMode = 'manual'">Karte manuell</button>
+              <button class="ui-button ui-secondary ui-choice" type="button" :disabled="locked" :aria-pressed="cardMode === 'terminal'" @click="cardMode = 'terminal'">{{ providerLabels[provider] }}</button>
+              <button class="ui-button ui-secondary ui-choice" type="button" :disabled="locked" :aria-pressed="cardMode === 'manual'" @click="cardMode = 'manual'">Karte manuell</button>
             </div>
             <h3 v-else id="payment-card-heading">
               <CreditCard :size="18" aria-hidden="true" /> Kartenzahlung
@@ -357,8 +357,10 @@ onUnmounted(() => {
               <label for="payment-card-amount">Kartenanteil in Euro</label>
               <div class="input-row">
                 <input
+                  class="ui-field"
                   id="payment-card-amount" ref="cardField" data-inline-pad @focus="padTarget = 'card'"
                   v-model="cardAmountInput"
+                  :aria-invalid="!!splitError"
                   type="text"
                   inputmode="decimal"
                   placeholder="z. B. 10,00"
@@ -378,15 +380,17 @@ onUnmounted(() => {
               <strong>{{ cashDueCents === null ? '—' : formatEuro(cashDueCents) }}</strong>
             </p>
             <div class="field">
-              <select v-if="currencies.length" v-model="code" aria-label="Währung" :disabled="locked">
+              <select v-if="currencies.length" class="ui-select" v-model="code" aria-label="Währung" :disabled="locked">
                 <option value="">EUR · Euro</option>
                 <option v-for="c in currencies" :key="c.code" :value="c.code">{{ c.code }} · {{ c.name }}</option>
               </select>
               <label for="payment-cash-given">Vorgesehenes Bargeld in {{ currency?.code ?? 'Euro' }}</label>
               <div class="input-row">
                 <input
+                  class="ui-field"
                   id="payment-cash-given" ref="cashField" data-inline-pad @focus="padTarget = 'cash'"
                   v-model="cashGivenInput"
+                  :aria-invalid="!!cashInputError"
                   type="text"
                   inputmode="decimal"
                   placeholder="z. B. 20,00"
@@ -399,7 +403,7 @@ onUnmounted(() => {
             <div v-else class="quick-row" role="group" aria-label="Bargeld-Voreinstellungen">
               <button
                 type="button"
-                class="quick-button"
+                class="ui-button ui-secondary quick-button"
                 :disabled="locked || cashDueCents === null"
                 @click="setPassend"
               >
@@ -409,7 +413,7 @@ onUnmounted(() => {
                 v-for="amount in [1000, 2000, 5000, 10000, 20000]"
                 :key="amount"
                 type="button"
-                class="quick-button"
+                class="ui-button ui-secondary quick-button"
                 :disabled="locked"
                 :aria-label="`${amount / 100} Euro gegeben`"
                 @click="setCashGiven(amount)"
@@ -419,9 +423,6 @@ onUnmounted(() => {
             </div>
           </section>
 
-          <p v-if="shownInputError" class="notice notice--error" role="alert">
-            {{ shownInputError }}
-          </p>
           <p v-if="localError" class="notice notice--error" role="alert">{{ localError }}</p>
           <p v-if="error" class="notice notice--error" role="alert">{{ error }}</p>
         </div>
@@ -429,6 +430,9 @@ onUnmounted(() => {
         <div v-if="mode !== 'card'" class="cash-pad">
           <span>{{ padTarget === 'card' ? 'Kartenanteil' : 'Bargeld' }}</span>
           <NumPad :disabled="locked" @press="press" />
+          <p v-if="shownInputError" class="notice notice--error" role="alert">
+            {{ shownInputError }}
+          </p>
         </div>
         <aside class="summary-column" aria-label="Zahlungsübersicht">
           <div class="total-panel">
@@ -454,7 +458,7 @@ onUnmounted(() => {
               </div>
               <div v-else-if="previewChangeCents !== null" class="change-row">
                 <dt>
-                  <button v-if="previewChangeCents" class="tip-button" type="button" :disabled="locked"
+                  <button v-if="previewChangeCents" class="ui-button ui-secondary tip-button" type="button" :disabled="locked"
                     :aria-pressed="roundUp" @click="roundUp = !roundUp">
                     {{ roundUp ? '✓ Trinkgeld' : 'Stimmt so' }} · {{ formatEuro(previewChangeCents) }}
                   </button>
@@ -505,7 +509,7 @@ onUnmounted(() => {
       <footer class="dialog-actions">
         <button
           type="button"
-          class="secondary-button cancel-button"
+          class="ui-button ui-secondary secondary-button cancel-button"
           :disabled="locked"
           @click="cancel"
         >
@@ -513,7 +517,7 @@ onUnmounted(() => {
         </button>
         <button
           type="button"
-          class="primary-button confirm-button"
+          class="ui-button ui-primary primary-button confirm-button"
           :disabled="!canConfirm"
           @click="confirm"
         >
@@ -537,7 +541,7 @@ onUnmounted(() => {
 .dialog-card {
   width: min(1060px, 100%);
   max-height: calc(100dvh - 24px);
-  overflow-y: auto;
+  overflow: hidden;
   display: flex;
   flex-direction: column;
   border-radius: 18px;
@@ -551,6 +555,7 @@ onUnmounted(() => {
 .dialog-card * { box-sizing: border-box; }
 .dialog-card :is(h2, h3, p, dl, dd) { margin: 0; }
 .dialog-head {
+  flex: none;
   display: flex;
   align-items: flex-start;
   justify-content: space-between;
@@ -568,6 +573,8 @@ onUnmounted(() => {
 }
 h2 { font-size: 1.3rem; letter-spacing: -.03em; }
 .dialog-body {
+  overflow-y: auto;
+  overscroll-behavior: contain;
   padding: 16px 22px;
   display: grid;
   grid-template-columns: minmax(0, 1.15fr) minmax(270px, .85fr);
@@ -581,7 +588,7 @@ h2 { font-size: 1.3rem; letter-spacing: -.03em; }
 }
 .cash-pad { display: grid; align-self: center; gap: 10px; font-weight: 700; }
 @media (max-width: 1030px) {
-  .mode-button { padding-inline: 4px; font-size: .9rem; }
+  .mode-switch .mode-button { padding-inline: 4px; font-size: .9rem; }
   .mode-button svg { display: none; }
 }
 .payment-column,
@@ -591,24 +598,8 @@ h2 { font-size: 1.3rem; letter-spacing: -.03em; }
   gap: 14px;
   min-width: 0;
 }
-button,
-input {
-  font: inherit;
-  color: inherit;
-}
-button {
-  cursor: pointer;
-  touch-action: manipulation;
-}
-button:disabled { cursor: default; opacity: .55; }
-button:focus-visible,
-input:focus-visible {
-  outline: 3px solid var(--primary, #175cd3);
-  outline-offset: 2px;
-}
 button.icon-button {
-  display: grid;
-  place-items: center;
+  padding: 0;
   min-width: 46px;
   min-height: 46px;
   border: 1px solid #d5e0ed;
@@ -616,8 +607,7 @@ button.icon-button {
   background: #f5f8fc;
 }
 .card-modes { display: flex; gap: 6px; }
-.card-modes button { flex: 1; min-height: 52px; border: 1px solid #cfdbea; border-radius: 10px; background: white; font-weight: 700; }
-.card-modes [aria-pressed=true] { color: white; background: #175cd3; }
+.card-modes button { flex: 1; padding-inline: 6px; }
 .mode-switch {
   display: grid;
   grid-template-columns: repeat(3, 1fr);
@@ -626,25 +616,9 @@ button.icon-button {
   border-radius: 13px;
   background: #edf3fa;
 }
-.mode-button {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 52px;
-  padding: 0 8px;
-  border: none;
-  border-radius: 10px;
-  background: transparent;
-  font-weight: 750;
-  font-size: .96rem;
-}
-.mode-button.active {
-  background: white;
-  color: #164eb2;
-  box-shadow: 0 1px 5px #1a345424;
-}
+.mode-button { padding-inline: 6px; font-size: .96rem; white-space: normal; }
 .payment-section {
+  --control-height: 48px;
   display: flex;
   flex-direction: column;
   gap: 9px;
@@ -664,16 +638,8 @@ button.icon-button {
 .input-row { display: flex; align-items: center; gap: 8px; }
 .input-row input {
   flex: 1;
-  min-width: 0;
-  min-height: 48px;
-  padding: 9px 11px;
-  border: 1px solid #cfdbea;
-  border-radius: 11px;
-  background: white;
   font-size: 1.15rem;
   font-weight: 700;
-  user-select: text;
-  -webkit-user-select: text;
 }
 .suffix { font-size: 1.1rem; font-weight: 750; color: var(--muted, #53687f); }
 .terminal-info {
@@ -686,18 +652,8 @@ button.icon-button {
 }
 .due-line { font-size: .92rem; color: var(--muted, #53687f); }
 .due-line strong { color: var(--ink, #122840); font-size: 1rem; }
-select { min-height: 52px; font: inherit; border-radius: 9px; border: 1px solid #cfdbea; }
-.quick-row { display: flex; flex-wrap: wrap; gap: 6px; }
-.quick-button {
-  min-height: 52px;
-  flex: 1 0 auto;
-  padding: 0 13px;
-  border: 1px solid #cfdbea;
-  border-radius: 10px;
-  background: white;
-  font-weight: 700;
-  font-size: .92rem;
-}
+.quick-row { display: grid; grid-template-columns: repeat(3, 1fr); gap: 6px; }
+.quick-button { min-height: 44px; padding-inline: 6px; font-size: .92rem; }
 .notice { padding: 9px 11px; border-radius: 10px; font-size: .9rem; font-weight: 600; }
 .notice--error { background: #ffebeb; color: #942627; }
 .total-panel {
@@ -729,7 +685,7 @@ select { min-height: 52px; font: inherit; border-radius: 9px; border: 1px solid 
 .payment-preview dd { font-weight: 800; text-align: right; }
 .open-row .open-amount { color: #9a3412; font-size: 1.12rem; }
 .payment-preview > .change-row { align-items: center; flex-wrap: wrap; }
-.tip-button { min-height: 44px; padding: 6px 9px; border: 1px solid #aac6ef; border-radius: 9px; background: white; }
+.tip-button { min-height: 44px; padding: 6px 9px; border-color: #aac6ef; }
 .tip-button[aria-pressed="true"] { color: white; background: #146645; border-color: #146645; }
 .change-amount small { font-size: .82rem; font-weight: 600; }
 .change-row .change-amount { color: #0b6b47; font-size: 1.18rem; }
@@ -757,22 +713,13 @@ select { min-height: 52px; font: inherit; border-radius: 9px; border: 1px solid 
 .vat-table tbody th { font-weight: 750; }
 .hint { color: var(--muted, #53687f); font-size: .85rem; }
 .dialog-actions {
+  flex: none;
   display: flex;
   justify-content: flex-end;
   gap: 10px;
   padding: 12px 22px 18px;
   border-top: 1px solid var(--line, #dde4ed);
 }
-.secondary-button,
-.primary-button {
-  min-height: 52px;
-  padding: 0 18px;
-  border-radius: 12px;
-  font-weight: 750;
-  font-size: 1rem;
-}
-.secondary-button { border: 1px solid #cfdbea; background: white; }
-.primary-button { border: none; background: var(--primary, #175cd3); color: white; }
 .split .payment-column { gap: 10px; }
 .split .payment-section { gap: 6px; padding: 10px; }
 .split .payment-section h3 { display: none; }
@@ -780,7 +727,14 @@ select { min-height: 52px; font: inherit; border-radius: 9px; border: 1px solid 
 .split .dialog-actions { padding-block: 10px; }
 .split .dialog-head { padding-block: 9px; }
 .split .summary-column { gap: 10px; }
-.split .notice--error { margin-top: -3px; }
+@media (min-width: 721px) and (max-height: 700px) {
+  .split .field { flex-flow: row wrap; align-items: center; gap: 6px; }
+  .split .field label { flex-basis: 42%; }
+  .split .field select { flex-basis: 100%; }
+  .split .input-row { min-width: 0; flex: 1; }
+  .split .payment-column { gap: 8px; }
+  .split .dialog-body { padding-block: 8px; }
+}
 .vat-section { overflow-x: auto; }
 @media (max-width: 720px) {
   .dialog-head, .dialog-body, .dialog-actions { padding-inline: 16px; }

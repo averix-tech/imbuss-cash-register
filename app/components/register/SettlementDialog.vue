@@ -57,7 +57,7 @@ onUnmounted(() => window.removeEventListener('keydown', escape))
             :recovered="recovered" @approved="emit('approved')" @release="emit('release')" />
           <p v-else-if="cardConfirmed" class="done">Terminalzahlung bestätigt</p>
           <label v-else-if="!resolving">
-            <input id="payment-card-confirmed" type="checkbox" :checked="false" :disabled="busy" @change="emit('card')">
+            <input id="payment-card-confirmed" class="ui-check" type="checkbox" :checked="false" :disabled="busy" @change="emit('card')">
             Zahlung am externen Terminal erfolgreich
           </label>
         </section>
@@ -71,16 +71,16 @@ onUnmounted(() => window.removeEventListener('keydown', escape))
         </section>
         <template v-if="resolving">
           <p class="warning">Prüfen Sie alle Beträge. Geben Sie erhaltenes Bargeld zurück. Bereits bezahlte Kartenbeträge müssen Sie zuerst am externen Terminal rückerstatten.</p>
-          <label><input v-model="cleared" type="checkbox" :disabled="busy"> Keine Zahlung erhalten oder vollständig zurückerstattet</label>
+          <label><input v-model="cleared" class="ui-check" type="checkbox" :disabled="busy"> Keine Zahlung erhalten oder vollständig zurückerstattet</label>
         </template>
       </div>
       <footer v-if="resolving">
-        <button :disabled="busy" @click="resolving = false; cleared = false">Zurück</button>
-        <button class="release" :disabled="busy || !cleared" @click="emit('release')">Vorgang aufheben</button>
+        <button class="ui-button ui-secondary" :disabled="busy" @click="resolving = false; cleared = false">Zurück</button>
+        <button class="ui-button ui-danger release" :disabled="busy || !cleared" @click="emit('release')">Vorgang aufheben</button>
       </footer>
       <footer v-else-if="!terminal || cardConfirmed">
-        <button v-if="!terminal" class="resolve" :disabled="busy" @click="resolving = true">Zahlung klären</button>
-        <button class="settle" :disabled="busy || (!!card && !cardConfirmed)" @click="emit('settle')">
+        <button v-if="!terminal" class="ui-button ui-secondary resolve" :disabled="busy" @click="resolving = true">Zahlung klären</button>
+        <button class="ui-button ui-primary settle" :disabled="busy || (!!card && !cardConfirmed)" @click="emit('settle')">
           {{ busy ? 'Speichern …' : cash ? 'Bargeld erhalten & buchen' : 'Verkauf buchen' }}
         </button>
       </footer>
@@ -100,12 +100,7 @@ header span { color: #b6e9da; font-size: .9rem; margin-bottom: 5px; }
 p.items { margin: 4px 0 0; color: var(--muted); font-size: .95rem; }
 .body section { display: grid; gap: 8px; background: #f2f6fc; padding: 14px; margin-top: 12px; border-radius: 12px; }
 label { min-height: 46px; cursor: pointer; color: #164eb2; font-weight: 650; }
-input { width: 24px; height: 24px; flex-shrink: 0; }
 p.warning { background: #fff1d6; padding: 10px 12px; border-radius: 10px; color: #784309; margin: 10px 0; }
 .done { color: #056b4b; font-weight: 750; }
 footer { justify-content: space-between; border-top: 1px solid var(--line); padding: 14px 24px; }
-footer button { min-height: 52px; border-radius: 12px; border: 1px solid #cfdbea; padding: 0 16px; background: white; font-weight: 700; }
-button.settle, button.release { background: var(--primary); color: white; border: none; }
-button.release { background: #b42124; }
-button:disabled { opacity: .5; }
 </style>

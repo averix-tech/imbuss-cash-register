@@ -53,44 +53,44 @@ function add() {
   <div class="offers" role="dialog" aria-modal="true" aria-label="Aktionen" @keydown.esc.stop="emit('close')">
     <header>
       <h2>Aktionen</h2>
-      <button type="button" @click="emit('close')">Abbrechen</button>
-      <button type="button" :disabled="!!issues.length" @click="emit('apply', bundles)">Übernehmen</button>
+      <button class="ui-button ui-secondary" type="button" @click="emit('close')">Abbrechen</button>
+      <button class="ui-button ui-primary" type="button" :disabled="!!issues.length" @click="emit('apply', bundles)">Übernehmen</button>
     </header>
     <p v-if="issues.length" role="alert">{{ issues[0]?.message }}</p>
     <div class="columns">
       <nav>
-        <button type="button" @click="create">+ Aktion</button>
-        <button v-for="b in bundles" :key="b.id" type="button" :aria-pressed="b === current" @click="select(b)">
+        <button class="ui-button ui-secondary" type="button" @click="create">+ Aktion</button>
+        <button v-for="b in bundles" :key="b.id" class="ui-button ui-secondary ui-choice" type="button" :aria-pressed="b === current" @click="select(b)">
           {{ b.name || 'Neue Aktion' }} · {{ formatEuro(b.priceCents) }} {{ b.archived ? '(Archiv)' : '' }}
         </button>
       </nav>
       <section v-if="current">
         <div class="fields">
-          <label>Name <input v-model.trim="current.name"></label>
-          <label>Taste <input v-model.trim="current.buttonLabel"></label>
+          <label>Name <input class="ui-field" v-model.trim="current.name"></label>
+          <label>Taste <input class="ui-field" v-model.trim="current.buttonLabel"></label>
           <label>Warengruppe
-            <select v-model="current.categoryId"><option v-for="c in catalog.categories" :key="c.id" :value="c.id">{{ c.label }}</option></select>
+            <select class="ui-select" v-model="current.categoryId"><option v-for="c in catalog.categories" :key="c.id" :value="c.id">{{ c.label }}</option></select>
           </label>
           <label>Farbe
-            <select v-model="current.buttonColor"><option v-for="c in BUTTON_COLORS" :key="c" :value="c">{{ COLOR_LABELS[c] }}</option></select>
+            <select class="ui-select" v-model="current.buttonColor"><option v-for="c in BUTTON_COLORS" :key="c" :value="c">{{ COLOR_LABELS[c] }}</option></select>
           </label>
           <label>Symbol
-            <select v-model="current.buttonArt"><option value="auto">Automatisch</option><option v-for="a in BUTTON_ART_KEYS" :key="a" :value="a">{{ ART_LABELS[a] }}</option></select>
+            <select class="ui-select" v-model="current.buttonArt"><option value="auto">Automatisch</option><option v-for="a in BUTTON_ART_KEYS" :key="a" :value="a">{{ ART_LABELS[a] }}</option></select>
           </label>
-          <label>Aktionspreis in € <input v-model="price" inputmode="decimal" @input="split"></label>
+          <label>Aktionspreis in € <input class="ui-field" v-model="price" inputmode="decimal" @input="split"></label>
         </div>
-        <label><input v-model="current.visible" type="checkbox"> Sichtbar</label>
-        <label><input v-model="current.archived" type="checkbox"> Archiviert</label>
+        <label class="flag"><input class="ui-check" v-model="current.visible" type="checkbox"> Sichtbar</label>
+        <label class="flag"><input class="ui-check" v-model="current.archived" type="checkbox"> Archiviert</label>
         <div class="fields">
-          <select v-model="productId" aria-label="Komponente"><option v-for="p in products" :key="p.productId" :value="p.productId">{{ p.name }}</option></select>
-          <button type="button" @click="add">+ Komponente</button>
-          <button type="button" @click="split">Preis aufteilen</button>
+          <select class="ui-select" v-model="productId" aria-label="Komponente"><option v-for="p in products" :key="p.productId" :value="p.productId">{{ p.name }}</option></select>
+          <button class="ui-button ui-secondary" type="button" @click="add">+ Komponente</button>
+          <button class="ui-button ui-secondary" type="button" @click="split">Preis aufteilen</button>
         </div>
         <div v-for="(item, i) in current.items" :key="i" class="fields">
           <span>{{ item.name }} · {{ item.vatRate }} %</span>
-          <input v-model="prices[i]" :aria-label="item.name + ' in Euro'" inputmode="decimal"
+          <input class="ui-field" v-model="prices[i]" :aria-label="item.name + ' in Euro'" inputmode="decimal"
             @input="item.priceCents = parseEuroToCents(($event.target as HTMLInputElement).value) ?? 0">
-          <button type="button" @click="current.items.splice(i, 1); split()">Entfernen</button>
+          <button class="ui-button ui-secondary ui-remove" type="button" @click="current.items.splice(i, 1); split()">Entfernen</button>
         </div>
       </section>
       <p v-else>Aktion auswählen oder anlegen. Der Preis wird nach Listenpreisen aufgeteilt. Die Teilbeträge können angepasst werden.</p>
@@ -99,16 +99,22 @@ function add() {
 </template>
 
 <style scoped>
-.offers { position: fixed; inset: 12px; z-index: 120; background: white; padding: 18px; display: flex; flex-direction: column; border-radius: 16px; }
+.offers { position: fixed; inset: 12px; z-index: 120; box-shadow: 0 0 0 100vmax #12284087; background: white; padding: 18px; display: flex; flex-direction: column; border-radius: 16px; }
 header { display: flex; align-items: center; gap: 12px; }
-h2 { margin-right: auto; }
-.columns { display: grid; grid-template-columns: 24% 1fr; gap: 20px; margin-top: 12px; min-height: 0; }
-nav, section { overflow-y: auto; padding: 4px; }
-nav button { width: 100%; margin-bottom: 6px; overflow-wrap: anywhere; }
-.fields { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; align-items: end; margin-bottom: 10px; }
-button, input, select { font: inherit; border-radius: 10px; background: #f3f7fc; border: 1px solid #cfdbea; padding: 8px; min-height: 52px; min-width: 0; }
-input:not([type=checkbox]), select { width: 100%; }
-input[type=checkbox] { width: 24px; vertical-align: middle; }
-[aria-pressed=true], header button:last-child { background: #175cd3; color: white; }
-[role=alert] { color: #b42318; }
+.offers header h2 { margin-right: auto; }
+.columns { display: grid; grid-template-columns: 24% minmax(0, 1fr); gap: 20px; margin-top: 12px; min-height: 0; }
+nav, section { overflow-y: auto; padding: 6px; }
+nav button { width: 100%; margin-bottom: 6px; overflow-wrap: anywhere; white-space: normal; }
+.fields { display: grid; grid-template-columns: repeat(3,minmax(0,1fr)); gap: 10px; align-items: center; margin-bottom: 10px; }
+label { display: flex; gap: 6px; font-size: .9rem; font-weight: 750; }
+.fields label { flex-direction: column; min-width: 0; }
+.fields span { overflow-wrap: anywhere; }
+.flag { display: inline-flex; align-items: center; min-height: 52px; margin: 0 18px 10px 0; }
+.offers [role=alert] { margin: 10px 0 0; padding: 10px 14px; border-radius: 12px; background: #ffebeb; color: #942627; font-weight: 650; }
+@media (max-width: 760px) {
+  header { flex-wrap: wrap; }
+  .columns { grid-template-columns: 1fr; overflow-y: auto; }
+  nav, section { overflow: visible; }
+  .fields { grid-template-columns: 1fr; }
+}
 </style>

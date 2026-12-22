@@ -12,8 +12,9 @@ const name = ref('')
 const price = ref('')
 const input = ref<HTMLInputElement>()
 const cents = computed(() => parseEuroToCents(price.value) ?? 0)
-const valid = computed(() => hasVisibleContent(name.value) && utf8ByteLength(name.value) <= MAX_NAME_BYTES
-  && cents.value > 0 && cents.value <= MAX_PRICE_CENTS)
+const validName = computed(() => hasVisibleContent(name.value) && utf8ByteLength(name.value) <= MAX_NAME_BYTES)
+const validPrice = computed(() => cents.value > 0 && cents.value <= MAX_PRICE_CENTS)
+const valid = computed(() => validName.value && validPrice.value)
 function apply() {
   if (valid.value) emit('confirm', { ...props.product, name: name.value.trim(), unitPriceCents: cents.value })
 }
@@ -23,19 +24,19 @@ function apply() {
   <div class="price-layer" @keydown.esc="emit('close')">
     <form role="dialog" aria-modal="true" aria-label="Freier Artikel" @submit.prevent="apply">
       <h2>{{ product.name }} · {{ product.vatRate }} % USt</h2>
-      <label>Text <input v-model="name" required></label>
-      <label>Preis in Euro <input ref="input" v-model="price" inputmode="decimal" data-inline-pad></label>
+      <label>Text <input class="ui-field" v-model="name" :aria-invalid="!!name && !validName" required></label>
+      <label>Preis in Euro <input class="ui-field" ref="input" v-model="price" :aria-invalid="!!price && !validPrice" inputmode="decimal" data-inline-pad></label>
       <NumPad @press="input && writeKey(input, $event)" />
-      <button type="button" @click="emit('close')">Abbrechen</button>
-      <button type="submit" :disabled="!valid">Übernehmen</button>
+      <button class="ui-button ui-secondary" type="button" @click="emit('close')">Abbrechen</button>
+      <button class="ui-button ui-primary" type="submit" :disabled="!valid">Übernehmen</button>
     </form>
   </div>
 </template>
 
 <style scoped>
 .price-layer { position: fixed; z-index: 60; inset: 0; display: grid; place-items: center; background: #12284088; }
-form { display: grid; grid-template-columns: 1fr 1fr; background: white; padding: 20px; gap: 12px; max-width: 520px; border-radius: 16px; }
+form { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); background: white; padding: 20px; gap: 12px; width: min(520px, 100% - 24px); max-height: calc(100dvh - 24px); overflow-y: auto; border-radius: 16px; }
 h2, .num-pad { grid-column: span 2; }
-input, button { width: 100%; min-height: 52px; padding: 8px; font: inherit; border: 1px solid #b5c6db; border-radius: 10px; }
-button[type=submit] { background: #175cd3; color: white; }
+label { display: flex; flex-direction: column; gap: 6px; font-size: .9rem; font-weight: 750; }
+h2 { overflow-wrap: anywhere; }
 </style>

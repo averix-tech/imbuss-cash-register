@@ -124,15 +124,29 @@ onUnmounted(() => {
       </div>
       <NumPad v-if="structured || ['decimal', 'numeric'].includes(target.inputMode)" :integer="structured || target.inputMode === 'numeric'" @press="press" />
       <TouchKeyboard v-else @press="press" />
-      <button type="button" tabindex="-1" @click="finish">Fertig</button>
+      <button class="ui-button ui-primary" type="button" tabindex="-1" @click="finish">Fertig</button>
     </aside>
   </Teleport>
 </template>
 
 <style scoped>
-.input-dock { position: fixed; inset: auto 0 0; z-index: 10000; background: #dce6f3; box-shadow: 0 -4px 20px #12284033; padding: 8px; display: flex; justify-content: center; gap: 8px; }
-.calendar { display: grid; align-content: center; gap: 8px; color: #122840; font: 1.2rem system-ui; min-width: 154px; }
+.input-dock {
+  color: var(--ink, #122840);
+  font-family: 'DM Sans Variable', system-ui, sans-serif;
+  font-variant-numeric: tabular-nums;
+  position: fixed;
+  inset: auto 0 0;
+  z-index: 10000;
+  background: #dce6f3;
+  box-shadow: 0 -4px 20px #12284033;
+  padding: 8px;
+  display: flex;
+  justify-content: center;
+  gap: 8px;
+}
+.calendar { display: grid; align-content: center; gap: 8px; font-size: 1.2rem; min-width: 154px; }
 .keyboard { width: min(85vw, 1060px); }
 .num-pad { width: 380px; }
-.input-dock > button { border-radius: 10px; background: #175cd3; color: white; border: none; font: 650 1.1rem system-ui; padding: 12px; min-width: 84px; touch-action: manipulation; }
+.calendar [role=alert] { color: #b42318; font-size: 1rem; font-weight: 750; }
+.input-dock > button { border-radius: 10px; font-size: 1.1rem; padding: 12px; min-width: 84px; }
 </style>

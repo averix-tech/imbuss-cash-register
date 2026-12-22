@@ -2,6 +2,7 @@
 import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { ChefHat, Store, Clock3, History, KeyRound, LayoutGrid, PauseCircle, ReceiptText, ShieldAlert, StickyNote, Trash2, Wallet } from '@lucide/vue'
 import '@fontsource-variable/dm-sans'
+import './controls.css'
 import { createDefaultCatalog, normalizeCatalog, type Product, type Catalog } from '../domain/catalog'
 import SetupGuide, { type SetupTarget } from './setup/SetupGuide.vue'
 import { useSetup } from './setup/progress'
@@ -1184,7 +1185,7 @@ function checkout(direct?: CardMode) {
       <header>
         <h2>Geräte</h2>
         <p v-if="warnOnClose" role="alert">Gerätetest nicht abgeschlossen. Die Lade bleibt im Verkauf gesperrt.</p>
-        <button type="button" class="options" :disabled="deviceBusy" @click="closeDevices">
+        <button type="button" class="ui-button ui-secondary options" :disabled="deviceBusy" @click="closeDevices">
           {{ warnOnClose ? 'Trotzdem schließen' : returnToGuide ? 'Zur Ersteinrichtung' : 'Schließen' }}
         </button>
       </header>
@@ -1236,7 +1237,7 @@ function checkout(direct?: CardMode) {
           Nach der Behebung unter Schicht → RKSV wiederherstellen (Sammelbeleg).
         </p>
       </div>
-      <button type="button" class="fiscal-alert-open" :disabled="fiscalAlertLocked" @click="openFiscal">Ausfall &amp; Wiederherstellung</button>
+      <button type="button" class="ui-button ui-danger fiscal-alert-open" :disabled="fiscalAlertLocked" @click="openFiscal">Ausfall &amp; Wiederherstellung</button>
     </section>
     <section v-else-if="pinMissing" class="fiscal-alert pin-alert" role="alert" aria-labelledby="pin-alert-title" :inert="!!modal">
       <KeyRound :size="26" aria-hidden="true" />
@@ -1246,7 +1247,7 @@ function checkout(direct?: CardMode) {
           Vor der nächsten Zahlung bitte die PIN der Signaturkarte eingeben. Bestellungen bleiben erhalten.
         </p>
       </div>
-      <button type="button" class="fiscal-alert-open open-card-pin" :disabled="fiscalAlertLocked" @click="openFiscal">Karten-PIN eingeben</button>
+      <button type="button" class="ui-button ui-danger fiscal-alert-open open-card-pin" :disabled="fiscalAlertLocked" @click="openFiscal">Karten-PIN eingeben</button>
     </section>
     <div v-if="phase === 'checking'" class="storage-screen" role="status">Buchungsstatus wird geprüft …</div>
     <div v-else-if="phase === 'blocked'" class="storage-screen">
@@ -1270,7 +1271,7 @@ function checkout(direct?: CardMode) {
           </template>
         </div>
         <!-- Außerhalb des scrollbaren Inhalts: bleibt bei langen Bestellungen und Meldungen sichtbar. -->
-        <button type="button" class="checkout-button retry" @click="recover">Erneut prüfen</button>
+        <button type="button" class="ui-button ui-primary checkout-button retry" @click="recover">Erneut prüfen</button>
       </section>
     </div>
 
@@ -1318,23 +1319,23 @@ function checkout(direct?: CardMode) {
               <strong v-else-if="bookingFiscal === 'unknown'" class="sale-fiscal"> · RKSV-Status nicht bestätigt. Bitte unter Schicht → RKSV prüfen.</strong>
             </p>
             <div v-if="success && lastReceipt && storage?.getReceipt" class="receipt-tools">
-              <button type="button" class="options" :disabled="busy || !!modal || printing > 0" @click="showReceipt(lastReceipt)">
+              <button type="button" class="ui-button ui-secondary options" :disabled="busy || !!modal || printing > 0" @click="showReceipt(lastReceipt)">
                 <ReceiptText :size="18" /> {{ lastReceipt.mode === 'copy' ? 'Kopie' : 'Beleg' }}
               </button>
-              <button v-if="lastReceipt.kitchen" type="button" class="options" :disabled="busy || !!modal || printing > 0"
+              <button v-if="lastReceipt.kitchen" type="button" class="ui-button ui-secondary options" :disabled="busy || !!modal || printing > 0"
                 @click="showReceipt({ saleId: lastReceipt.saleId, mode: 'kitchen' })">
                 <ChefHat :size="18" /> Küchenbon
               </button>
             </div>
             <button v-if="success && drawerAvailable && setup.tested.value && setup.config.value?.drawerEnabled"
-              type="button" class="options open-drawer" :disabled="locked" @click="openDrawer()">Lade öffnen</button>
+              type="button" class="ui-button ui-secondary options open-drawer" :disabled="locked" @click="openDrawer()">Lade öffnen</button>
             <p v-if="success && drawerAvailable && setup.config.value?.drawerEnabled && !setup.tested.value" class="notice notice--warning">
               Lade gesperrt. Unter Schicht → Geräte {{ setup.queue.value ? 'Warteschlange und Gerät prüfen.' : 'Testbon und Lade bestätigen.' }}
             </p>
             <p v-if="drawerNotice" class="notice notice--info" role="status">{{ drawerNotice }}</p>
             <p v-if="error && !modal" class="notice notice--error" role="alert">{{ error }}</p>
             <p v-if="recoveryHelp" class="notice notice--info recovery-help">{{ recoveryHelp }}</p>
-            <button v-if="summary.itemCount" class="options" :disabled="locked" @click="error = ''; modal = 'options'">
+            <button v-if="summary.itemCount" class="ui-button ui-secondary options" :disabled="locked" @click="error = ''; modal = 'options'">
               <StickyNote :size="18" />
               <span>{{ draft.note || 'Notiz und Rabatt' }}</span>
               <strong v-if="draft.discountCents">−{{ formatEuro(draft.discountCents) }}</strong>
@@ -1347,15 +1348,15 @@ function checkout(direct?: CardMode) {
           </div>
           <div class="checkout-actions">
             <template v-if="provider && phase === 'editing' && (!storage?.operations || shiftOpen) && !fiscalBlocked && !orderBlocked">
-              <button v-if="provider !== 'manual'" type="button" class="direct-card card-terminal" :disabled="locked"
+              <button v-if="provider !== 'manual'" type="button" class="ui-button ui-secondary direct-card card-terminal" :disabled="locked"
                 @click="checkout('terminal')">{{ providerLabels[provider] }}</button>
-              <button type="button" class="direct-card card-manual" :disabled="locked" @click="checkout('manual')">
+              <button type="button" class="ui-button ui-secondary direct-card card-manual" :disabled="locked" @click="checkout('manual')">
                 {{ provider === 'manual' ? 'Karte' : 'Karte manuell' }}
               </button>
             </template>
             <button
               type="button"
-              class="checkout-button"
+              class="ui-button ui-primary checkout-button"
               :disabled="busy || !!modal || phase === 'saving' || (orderBlocked && !pinMissing && phase !== 'confirmed' && (!storage?.operations || shiftOpen))"
               @click="checkout()"
             >
@@ -1382,7 +1383,7 @@ function checkout(direct?: CardMode) {
     <div v-if="uncertainCatalog" class="catalog-recovery">
       <section role="alertdialog" aria-modal="true" aria-label="Sortiment prüfen">
         <p>{{ error || 'Gespeichertes Sortiment wird geprüft …' }}</p>
-        <button class="checkout-button retry" :disabled="busy" @click="retryCatalog">Erneut prüfen</button>
+        <button class="ui-button ui-primary checkout-button retry" :disabled="busy" @click="retryCatalog">Erneut prüfen</button>
       </section>
     </div>
     <CatalogManager v-if="modal === 'catalog'" :catalog="catalog" :busy="busy || !!uncertainCatalog"
@@ -1446,17 +1447,8 @@ body { margin: 0; }
 .register-screen * { box-sizing: border-box; }
 .register-screen :is(h1, h2, p) { margin: 0; }
 .register-screen h2 { font-size: clamp(1.17rem, 1.55vw, 1.48rem); letter-spacing: -.025em; }
-.register-screen button {
-  font: inherit;
-  color: inherit;
-  cursor: pointer;
-  touch-action: manipulation;
-  transition: filter .12s, transform .08s;
-}
-.register-screen button:hover:enabled { filter: brightness(.965); }
-.register-screen button:active:enabled { transform: scale(.97); filter: brightness(.92); }
-.register-screen button:focus-visible { outline: 3px solid var(--primary); outline-offset: 2px; }
-.register-screen button:disabled { cursor: default; }
+.register-screen button:where(:not(.ui-button, .ui-key)) { font: inherit; color: inherit; }
+.register-screen .topbar > button:focus-visible { outline-color: white; }
 </style>
 
 <style scoped>
@@ -1486,16 +1478,7 @@ body { margin: 0; }
 .fiscal-alert h2 { font-size: 1.15rem !important; color: #7a1711; }
 .fiscal-alert p { margin: 2px 0 0; font-size: .92rem; font-weight: 600; line-height: 1.35; }
 .fiscal-alert.overdue .fiscal-alert-report { font-weight: 800; }
-.fiscal-alert-open {
-  flex: none;
-  min-height: 52px;
-  padding: 0 16px;
-  border: 0;
-  border-radius: 12px;
-  background: #b42318;
-  color: white !important;
-  font-weight: 800 !important;
-}
+.fiscal-alert-open { flex: none; }
 
 .tap-shield { position: fixed; inset: 0; z-index: 99; touch-action: none; }
 .storage-screen {
@@ -1591,17 +1574,18 @@ button.nav-button {
   text-overflow: ellipsis;
 }
 .order-head > :not(h2), .options > :not(span) { flex-shrink: 0; }
-button.options {
+button.options, .checkout-actions .direct-card {
   background: #f3f7fc;
   color: #164eb2;
+  border-color: #d5e3f7;
+  font-size: .94rem;
+}
+button.options {
+  justify-content: flex-start;
   min-height: 44px;
   padding: 0 12px;
-  border: 1px solid #d5e3f7;
-  border-radius: 10px;
   width: 100%;
   margin-bottom: 12px;
-  font-size: .94rem;
-  font-weight: 650;
 }
 .options strong { margin-left: auto; }
 .order-panel { min-width: 0; }
@@ -1695,6 +1679,7 @@ button.clear-button {
   overflow-y: auto;
   overscroll-behavior: contain;
 }
+.checkout-messages button:focus-visible { outline-offset: -3px; }
 .checkout-messages:not(:empty) { margin-bottom: 2px; }
 .checkout > :not(.checkout-messages) { flex: none; }
 p.notice {
@@ -1736,12 +1721,6 @@ p.notice {
 .checkout-actions .direct-card {
   min-height: 52px;
   padding: 8px 0;
-  border: 1px solid #b5c6db;
-  border-radius: 12px;
-  background: #eaf2ff;
-  color: #164eb2;
-  font-size: .9375rem;
-  font-weight: 700;
   line-height: 1.2;
   white-space: nowrap;
 }
@@ -1755,14 +1734,9 @@ button.checkout-button {
   justify-content: center;
   width: 100%;
   min-height: clamp(60px, 8vh, 76px);
-  border: none;
-  border-radius: 12px;
-  background: var(--primary);
-  color: white;
   font-size: 1.3rem;
-  font-weight: 750;
 }
-.checkout-button:disabled { background: #dce7f6; color: #506882; }
+.checkout-button:disabled { opacity: 1; border-color: transparent; background: #dce7f6; color: #506882; }
 p.demo-hint {
   margin-top: 10px;
   font-size: .82rem;

@@ -554,11 +554,11 @@ onUnmounted(() => {
         <span v-else>Alles gespeichert</span>
       </p>
       <div class="head-actions">
-        <button type="button" class="secondary-button" :disabled="busy" @click="offers = true">Aktionen</button>
-        <button type="button" class="secondary-button cancel-button" :disabled="busy" @click="requestCancel">
+        <button type="button" class="ui-button ui-secondary secondary-button" :disabled="busy" @click="offers = true">Aktionen</button>
+        <button type="button" class="ui-button ui-secondary secondary-button cancel-button" :disabled="busy" @click="requestCancel">
           <X :size="19" aria-hidden="true" /> Schließen
         </button>
-        <button type="button" class="primary-button save-button" :disabled="busy || !dirty" @click="save">
+        <button type="button" class="ui-button ui-primary primary-button save-button" :disabled="busy || !dirty" @click="save">
           <Check :size="19" aria-hidden="true" /> {{ busy ? 'Speichert …' : 'Speichern' }}
         </button>
       </div>
@@ -612,6 +612,7 @@ onUnmounted(() => {
         <div v-if="selectedCategory" class="category-editor">
           <label for="cm-category-label">Name der Warengruppe</label>
           <input
+            class="ui-field"
             id="cm-category-label"
             ref="categoryInput"
             :value="selectedCategory.label"
@@ -668,7 +669,7 @@ onUnmounted(() => {
           <button
             v-if="selectedCategoryId !== ARCHIVE"
             type="button"
-            class="primary-button add-product"
+            class="ui-button ui-primary primary-button add-product"
             :disabled="!selectedCategory || draft.products.length >= MAX_PRODUCTS"
             @click="addProduct"
           >
@@ -791,7 +792,7 @@ onUnmounted(() => {
           <div class="preview-actions">
             <button
               type="button"
-              class="secondary-button symbol-button"
+              class="ui-button ui-secondary secondary-button symbol-button"
               aria-haspopup="dialog"
               aria-describedby="cm-symbol-summary"
               @click="openGallery"
@@ -817,6 +818,7 @@ onUnmounted(() => {
         <div class="field">
           <label for="cm-name">Artikelname <span class="req">Pflicht</span></label>
           <input
+            class="ui-field"
             id="cm-name"
             ref="nameInput"
             :value="product.name"
@@ -837,9 +839,10 @@ onUnmounted(() => {
           <div class="field">
             <label for="cm-price">{{ product.openPrice ? 'Freier Preis' : 'Preis brutto' }} <span v-if="!product.openPrice" class="req">Pflicht</span></label>
             <div class="money">
-              <span aria-hidden="true">€</span>
-              <span v-if="product.openPrice">Bei Verkauf</span>
+              <span v-if="!product.openPrice" aria-hidden="true">€</span>
+              <span class="open-label" v-if="product.openPrice">Bei Verkauf</span>
               <input v-else
+                class="ui-field"
                 id="cm-price"
                 :disabled="conditionsLocked || product.openPrice"
                 :value="priceText(issueKey.product(product.productId, 'price'), product.unitPriceCents)"
@@ -859,6 +862,7 @@ onUnmounted(() => {
           <div class="field">
             <label for="cm-button-label">Tastenbeschriftung</label>
             <input
+              class="ui-field"
               id="cm-button-label"
               :value="product.buttonLabel"
               :placeholder="product.name.trim() || 'wie Artikelname'"
@@ -953,7 +957,7 @@ onUnmounted(() => {
         <div class="field extras">
           <div class="extras-head">
             <label v-if="!product.extras.length" class="price-toggle">
-              <input type="checkbox" :checked="!!product.openPrice" :disabled="conditionsLocked"
+              <input class="ui-check" type="checkbox" :checked="!!product.openPrice" :disabled="conditionsLocked"
                 @change="toggleOpenPrice"> Freier Preis
             </label>
             <span id="cm-extras" class="label">Extras &amp; Beilagen <span class="hint-inline">{{ product.extras.length }} / {{ MAX_EXTRAS_PER_PRODUCT }}</span></span>
@@ -973,7 +977,7 @@ onUnmounted(() => {
               <fieldset class="extra-fields" :disabled="conditionsLocked">
                 <legend class="sr-only">Extra {{ index + 1 }}</legend>
                 <input
-                  class="extra-name-input"
+                  class="ui-field extra-name-input"
                   :value="extra.name"
                   :aria-label="`Name von Extra ${index + 1}`"
                   :aria-invalid="!!fieldError(issueKey.extra(product.productId, extra.id, 'name'))"
@@ -985,6 +989,7 @@ onUnmounted(() => {
                 <div class="money small">
                   <span aria-hidden="true">+ €</span>
                   <input
+                    class="ui-field"
                     :value="priceText(issueKey.extra(product.productId, extra.id, 'price'), extra.priceCents)"
                     :aria-label="`Aufpreis von Extra ${index + 1}`"
                     :aria-invalid="!!fieldError(issueKey.extra(product.productId, extra.id, 'price'))"
@@ -1051,8 +1056,8 @@ onUnmounted(() => {
         <h3 id="cm-discard-title">Änderungen verwerfen?</h3>
         <p id="cm-discard-text">Alle ungespeicherten Änderungen am Sortiment gehen verloren.</p>
         <div class="button-row">
-          <button type="button" class="secondary-button keep-button" @click="confirmDiscard = false">Weiter bearbeiten</button>
-          <button type="button" class="danger-button discard-button" @click="discard">Verwerfen</button>
+          <button type="button" class="ui-button ui-secondary secondary-button keep-button" @click="confirmDiscard = false">Weiter bearbeiten</button>
+          <button type="button" class="ui-button ui-danger danger-button discard-button" @click="discard">Verwerfen</button>
         </div>
       </section>
     </div>
@@ -1061,6 +1066,7 @@ onUnmounted(() => {
 
 <style scoped>
 .catalog-manager {
+  --control-height: 48px;
   --ink: #122840;
   --muted: #53687f;
   --line: #dde4ed;
@@ -1104,33 +1110,32 @@ h3 { font-size: 1.02rem; letter-spacing: -.01em; }
 .status--dirty { color: #8a5200; }
 .head-actions, .button-row { display: flex; gap: 8px; }
 
-button {
+button:where(:not(.ui-button)) {
   font: inherit;
   color: inherit;
   cursor: pointer;
   touch-action: manipulation;
   -webkit-tap-highlight-color: transparent;
 }
-button:disabled { cursor: default; opacity: .45; }
+button:where(:not(.ui-button)):disabled { cursor: default; opacity: .55; }
 button:focus-visible, input:focus-visible {
   outline: 3px solid var(--primary);
   outline-offset: 2px;
 }
-.primary-button, .secondary-button, .danger-button, .ghost-button {
+.ghost-button {
   display: inline-flex;
   align-items: center;
   justify-content: center;
   gap: 6px;
-  min-height: 48px;
-  padding: 0 16px;
+  min-height: 44px;
+  padding: 0 12px;
+  border: 1px dashed #b9c9dc;
   border-radius: 12px;
+  background: transparent;
+  color: #1e4b86;
   font-weight: 750;
   white-space: nowrap;
 }
-.primary-button { border: none; background: var(--primary); color: white; }
-.secondary-button { border: 1px solid #cfdbea; background: white; }
-.danger-button { border: none; background: #c0362c; color: white; }
-.ghost-button { min-height: 44px; padding: 0 12px; border: 1px dashed #b9c9dc; background: transparent; color: #1e4b86; }
 .ghost-button.danger, .icon-button.danger { color: #a52a2a; }
 .icon-button {
   display: grid;
@@ -1253,23 +1258,13 @@ button:focus-visible, input:focus-visible {
 label, .label { display: inline-flex; align-items: center; gap: 6px; font-size: .9rem; font-weight: 750; }
 .req { color: var(--muted); font-size: .75rem; font-weight: 650; }
 .hint-inline { color: var(--muted); font-weight: 600; }
-input {
-  width: 100%;
-  min-height: 48px;
-  padding: 0 12px;
-  border: 1px solid #cfdbea;
-  border-radius: 11px;
-  background: #fbfcfe;
-  color: inherit;
-  font: inherit;
-  font-size: 1.02rem;
-}
 input[aria-invalid="true"] { border-color: #d24b42; background: #fff6f5; }
 .field { display: flex; flex-direction: column; gap: 6px; min-width: 0; }
 .field-pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; }
 .field-error { color: #a52a2a; font-size: .86rem; font-weight: 650; }
 .money { position: relative; display: flex; align-items: center; }
 .money span { position: absolute; left: 12px; color: var(--muted); font-weight: 700; pointer-events: none; }
+.money .open-label { position: static; line-height: var(--control-height); }
 .money input { padding-left: 30px; text-align: right; font-weight: 700; }
 .money.small { flex: none; width: 104px; }
 .money.small input { padding-left: 38px; }
@@ -1378,7 +1373,6 @@ input[aria-invalid="true"] { border-color: #d24b42; background: #fff6f5; }
 .extra-list { display: flex; flex-direction: column; gap: 8px; }
 .extra-row { display: flex; flex-direction: column; gap: 4px; }
 .extra-fields { display: flex; align-items: center; gap: 6px; min-width: 0; margin: 0; padding: 0; border: none; }
-input:disabled { background: #eef1f5; color: var(--muted); }
 .extra-fields .extra-name-input { flex: 1; min-width: 0; }
 
 .editor--empty { align-items: center; justify-content: center; color: var(--muted); text-align: center; }
@@ -1416,9 +1410,6 @@ input:disabled { background: #eef1f5; color: var(--muted); }
   .column { overflow: visible; }
   .cm-head { flex-wrap: wrap; }
 }
-</style>
 
-<style scoped>
 .price-toggle { display: flex; align-items: center; gap: 8px; min-height: 52px; }
-.price-toggle input { width: 24px; height: 24px; }
 </style>

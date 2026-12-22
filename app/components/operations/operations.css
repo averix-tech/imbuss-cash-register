@@ -51,9 +51,8 @@ h2 { font-size: 1.3rem; letter-spacing: -.03em; }
 }
 .shift-state--open { background: #e3f6ea; color: #17603a; }
 .shift-state--closed { background: #fff1d6; color: #7a4100; }
-.keyboard-modes { display: flex; gap: 8px; margin-top: 16px; }
-.keyboard-modes button { min-height: 52px; }
-.keyboard-modes [aria-pressed=true] { background: #175cd3; color: white; }
+.keyboard-modes { display: flex; gap: 8px; }
+.ops-body > .card + .card { margin-top: 12px; }
 .ops-tabs {
   overflow-x: auto;
   flex: 0 0 auto;
@@ -63,6 +62,8 @@ h2 { font-size: 1.3rem; letter-spacing: -.03em; }
   border-bottom: 1px solid var(--line, #dde4ed);
 }
 .ops-tab {
+  flex: none;
+  font-family: inherit;
   display: inline-flex;
   align-items: center;
   gap: 7px;
@@ -75,6 +76,7 @@ h2 { font-size: 1.3rem; letter-spacing: -.03em; }
   font-weight: 750;
   font-size: 1rem;
 }
+.ops-tab:hover:enabled { background: #f5f8fc; }
 .ops-tab[aria-selected="true"] { border-bottom-color: var(--primary, #175cd3); color: var(--ink, #122840); }
 .ops-tab[aria-selected="true"] svg { color: var(--primary, #175cd3); }
 .ops-body {
@@ -95,27 +97,17 @@ h2 { font-size: 1.3rem; letter-spacing: -.03em; }
   padding: 10px 20px 14px;
   border-top: 1px solid var(--line, #dde4ed);
 }
-button,
-input,
-textarea { font: inherit; color: inherit; }
-button { cursor: pointer; touch-action: manipulation; }
-button:disabled { cursor: default; opacity: .55; }
-:is(button, input, textarea):focus-visible {
+/* Bestehende Steuerelemente in RKSV und Datensicherung. */
+:is(button, input, textarea):where(:not(.ui-button, .ui-field, .ui-check)) { font: inherit; color: inherit; }
+button:where(:not(.ui-button)) { cursor: pointer; touch-action: manipulation; }
+button:where(:not(.ui-button)):disabled { cursor: default; opacity: .55; }
+:is(button, input, textarea):where(:not(.ui-button, .ui-field, .ui-check)):focus-visible {
   outline: 3px solid var(--primary, #175cd3);
   outline-offset: 2px;
 }
-.icon-button {
-  display: grid;
-  place-items: center;
-  min-width: 48px;
-  min-height: 48px;
-  border: 1px solid #d5e0ed;
-  border-radius: 12px;
-  background: #f5f8fc;
-}
-.secondary-button,
-.primary-button,
-.danger-button {
+.ops-tab:focus-visible { outline-offset: -3px; }
+.ops-head .icon-button { min-height: 48px; width: 48px; padding: 0; background: #f5f8fc; }
+:is(.secondary-button, .primary-button, .danger-button):where(:not(.ui-button)) {
   display: inline-flex;
   align-items: center;
   justify-content: center;
@@ -126,9 +118,9 @@ button:disabled { cursor: default; opacity: .55; }
   font-weight: 750;
   font-size: 1rem;
 }
-.secondary-button { border: 1px solid #cfdbea; background: white; }
-.primary-button { border: none; background: var(--primary, #175cd3); color: white; }
-.danger-button { border: none; background: #b42318; color: white; }
+.secondary-button:where(:not(.ui-button)) { border: 1px solid #cfdbea; background: white; }
+.primary-button:where(:not(.ui-button)) { border: none; background: var(--primary, #175cd3); color: white; }
+.danger-button:where(:not(.ui-button)) { border: none; background: #b42318; color: white; }
 .banner {
   flex: 0 0 auto;
   margin: 10px 20px 0 !important;
@@ -164,8 +156,8 @@ button:disabled { cursor: default; opacity: .55; }
   align-items: start;
 }
 .field { display: flex; flex-direction: column; gap: 4px; font-size: .86rem; font-weight: 700; color: var(--muted, #53687f); }
-.field input,
-.field textarea {
+.field input:where(:not(.ui-field)),
+.field textarea:where(:not(.ui-field)) {
   min-height: 54px;
   padding: 0 14px;
   border: 1px solid #cfdbea;
@@ -177,20 +169,13 @@ button:disabled { cursor: default; opacity: .55; }
   user-select: text;
   -webkit-user-select: text;
 }
-.field textarea { padding: 10px 14px; font-size: 1rem; font-weight: 600; resize: vertical; min-height: 72px; }
-.field input[aria-invalid="true"] { border-color: #d92d20; background: #fff6f5; }
+.field textarea:where(:not(.ui-field)) { padding: 10px 14px; font-size: 1rem; font-weight: 600; resize: vertical; min-height: 72px; }
+.field input:where(:not(.ui-field))[aria-invalid="true"] { border-color: #d92d20; background: #fff6f5; }
 .money-input { text-align: right; max-width: 260px; }
 .field-row { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 10px; }
 .field-error { color: #b42318; font-size: .88rem; font-weight: 700; }
 .presets { display: flex; flex-wrap: wrap; gap: 6px; }
-.chip {
-  min-height: 46px;
-  padding: 0 14px;
-  border: 1px solid #cfdbea;
-  border-radius: 999px;
-  background: #f5f8fc;
-  font-weight: 700;
-}
+.presets .chip { min-height: 46px; padding-inline: 12px; }
 .close-form { display: flex; flex-direction: column; gap: 10px; }
 .balance { display: flex; flex-direction: column; gap: 4px; }
 .balance div {
@@ -234,7 +219,7 @@ td.difference--shortage, td.difference--surplus, td.difference--balanced { backg
   font-weight: 650;
   line-height: 1.4;
 }
-.confirm-check input { flex: none; width: 26px; height: 26px; margin: 0; }
+.confirm-check input:where(:not(.ui-check)) { flex: none; width: 26px; height: 26px; margin: 0; }
 .actions { display: flex; justify-content: flex-end; flex-wrap: wrap; gap: 8px; }
 .result {
   display: flex;
@@ -261,21 +246,10 @@ ul.movement-list { list-style: none; padding: 0; display: flex; flex-direction: 
 .pos { color: #17603a; }
 .neg { color: #9c1c14; }
 .kind-toggle { display: grid; grid-template-columns: 1fr 1fr; gap: 8px; }
-.kind-button {
-  display: flex;
-  align-items: center;
-  gap: 10px;
-  min-height: 64px;
-  padding: 8px 14px;
-  border: 2px solid #cfdbea;
-  border-radius: 14px;
-  background: white;
-  text-align: left;
-}
+.kind-toggle .kind-button { justify-content: flex-start; min-height: 64px; padding: 8px 14px; text-align: left; }
 .kind-button span { display: flex; flex-direction: column; }
 .kind-button small { color: var(--muted, #53687f); font-size: .82rem; }
-.kind-button[aria-checked="true"] { border-color: var(--primary, #175cd3); background: #edf4ff; }
-.kind-button[aria-checked="true"] svg { color: var(--primary, #175cd3); }
+.kind-button[aria-checked="true"] small { color: inherit; }
 
 .report-toolbar { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
 .report-toolbar .export-csv { margin-left: auto; }
@@ -343,7 +317,6 @@ ul.movement-list { list-style: none; padding: 0; display: flex; flex-direction: 
 }
 
 .profile { max-width: 640px; margin: auto; gap: 18px; }
-.profile input { min-height: 48px; padding: 8px 12px; border: 1px solid #bfcde0; border-radius: 10px; }
 
 .report-grid .card { overflow-x: auto; }
 

@@ -66,24 +66,24 @@ onMounted(() => {
     <section ref="dialog" role="dialog" aria-modal="true" aria-labelledby="terminal-title" tabindex="-1" @keydown.esc="!busy && emit('close')">
       <header>
         <h2 id="terminal-title"><CreditCard /> Kartenterminal</h2>
-        <button aria-label="Schließen" :disabled="busy" @click="emit('close')"><X /></button>
+        <button class="ui-button ui-secondary" aria-label="Schließen" :disabled="busy" @click="emit('close')"><X /></button>
       </header>
       <div class="body">
         <template v-if="saved">
           <p>Aktiv · <strong>{{ providerLabels[saved.provider] }}</strong> {{ saved.terminal }}</p>
           <div class="choices" role="group" aria-label="Anbieter">
-            <button v-for="(label, provider) in providerLabels" :key="provider" :aria-pressed="draft.provider === provider"
+            <button class="ui-button ui-secondary ui-choice" v-for="(label, provider) in providerLabels" :key="provider" :aria-pressed="draft.provider === provider"
               :disabled="busy" @click="choose(provider)">{{ label }}</button>
           </div>
           <p v-if="manual">Betrag selbst am externen Terminal eingeben. Zahlung und Erstattung nach Erfolg in der Kasse bestätigen.</p>
           <div v-else class="fields" @input="notice = error = ''">
             <p class="hint">Automatische Kartenzahlungen sind nur im RKSV-Produktivbetrieb möglich. Bei geteilter Zahlung zuerst die Karte belasten, danach Bargeld annehmen.</p>
             <label>{{ local ? 'Terminal-ID' : 'Händlerkennung' }}
-              <input v-model.trim="draft.merchant" :disabled="busy" autocomplete="off" spellcheck="false"
+              <input class="ui-field" v-model.trim="draft.merchant" :disabled="busy" autocomplete="off" spellcheck="false"
                 :placeholder="local ? '8 Ziffern' : draft.provider === 'stripe' ? 'acct_…' : 'SumUp-Händlercode'">
             </label>
             <label>{{ local ? 'ZVT-Adresse und Port' : 'Lesegerät-ID' }}
-              <input v-model.trim="draft.terminal" :disabled="busy" autocomplete="off" spellcheck="false"
+              <input class="ui-field" v-model.trim="draft.terminal" :disabled="busy" autocomplete="off" spellcheck="false"
                 :placeholder="local ? '192.168.1.20:20007' : draft.provider === 'stripe' ? 'tmr_…' : 'rdr_…'">
             </label>
             <p class="hint">{{ local ? 'Sechsstelliges ZVT-Passwort' : 'Gateway-Token dieser Kasse' }} unter Windows als generische Anmeldeinformation hinterlegen, unter Linux im Schlüsselbund mit dem Attribut „imbuss-payment“.
@@ -92,25 +92,25 @@ onMounted(() => {
             <details v-if="!local && !draft.test">
               <summary>Neues Lesegerät koppeln</summary>
               <label v-if="draft.provider === 'stripe'">Standort-ID
-                <input v-model.trim="location" :disabled="busy" placeholder="tml_…" autocomplete="off">
+                <input class="ui-field" v-model.trim="location" :disabled="busy" placeholder="tml_…" autocomplete="off">
               </label>
               <label>Kopplungscode vom Lesegerät
-                <input v-model.trim="code" :disabled="busy" autocomplete="off" spellcheck="false">
+                <input class="ui-field" v-model.trim="code" :disabled="busy" autocomplete="off" spellcheck="false">
               </label>
-              <button :disabled="busy || !draft.merchant || !code || (draft.provider === 'stripe' && !location)" @click="run('pair')">Lesegerät koppeln</button>
+              <button class="ui-button ui-secondary" :disabled="busy || !draft.merchant || !code || (draft.provider === 'stripe' && !location)" @click="run('pair')">Lesegerät koppeln</button>
             </details>
-            <label v-if="local" class="check"><input v-model="trusted" type="checkbox" :disabled="busy"> Der Anbieter hat ZVT mit Belegdruck freigeschaltet. Das Terminal ist im isolierten Kassennetz. Port 20007 überträgt auch das Passwort unverschlüsselt.</label>
-            <label v-else class="check"><input v-model="draft.test" type="checkbox" :disabled="busy"> Nur Testumgebung prüfen · Keine Aktivierung</label>
+            <label v-if="local" class="check"><input class="ui-check" v-model="trusted" type="checkbox" :disabled="busy"> Der Anbieter hat ZVT mit Belegdruck freigeschaltet. Das Terminal ist im isolierten Kassennetz. Port 20007 überträgt auch das Passwort unverschlüsselt.</label>
+            <label v-else class="check"><input class="ui-check" v-model="draft.test" type="checkbox" :disabled="busy"> Nur Testumgebung prüfen · Keine Aktivierung</label>
           </div>
         </template>
         <p v-if="error" class="error" role="alert">{{ error }}</p>
         <p v-if="busy || notice" class="hint" role="status">{{ busy ? 'Bitte warten …' : notice }}</p>
       </div>
       <footer>
-        <button v-if="!saved" :disabled="busy" @click="run('load')">Erneut laden</button>
+        <button class="ui-button ui-secondary" v-if="!saved" :disabled="busy" @click="run('load')">Erneut laden</button>
         <template v-else>
-          <button v-if="!manual" :disabled="busy || incomplete" @click="run('test')">Verbindung testen</button>
-          <button class="primary" :disabled="busy || incomplete || draft.test" @click="run('save')">Speichern</button>
+          <button class="ui-button ui-secondary" v-if="!manual" :disabled="busy || incomplete" @click="run('test')">Verbindung testen</button>
+          <button class="ui-button ui-primary primary" :disabled="busy || incomplete || draft.test" @click="run('save')">Speichern</button>
         </template>
       </footer>
     </section>
@@ -120,7 +120,7 @@ onMounted(() => {
 <style scoped>
 .shade { position: fixed; inset: 0; z-index: 51; display: grid; place-items: center; padding: 14px; background: #12284087; }
 section { width: min(720px,100%); background: white; border-radius: 20px; box-shadow: 0 16px 70px #12284044; overflow: hidden; max-height: calc(100dvh - 28px); display: flex; flex-direction: column; outline: none; }
-header, footer, h2, button, .check, .choices { display: flex; align-items: center; gap: 8px; }
+header, footer, h2, .check, .choices { display: flex; align-items: center; gap: 8px; }
 header, footer { padding: 12px 20px; justify-content: space-between; border-bottom: 1px solid var(--line); }
 footer { border-top: 1px solid var(--line); justify-content: flex-end; flex-wrap: wrap; }
 .body { display: grid; gap: 16px; padding: 20px; overflow: auto; overflow-wrap: anywhere; }
@@ -133,12 +133,8 @@ details button, details input { margin-top: 8px; }
 .hint strong { display: block; user-select: text; }
 .error { background: #ffebeb; color: #942627; }
 .choices { flex-wrap: wrap; }
-.choices button { flex: auto; }
-label { font-weight: 650; }
-input, button { min-height: 48px; border-radius: 11px; border: 1px solid #cfdbea; padding: 6px 12px; background: white; font: inherit; color: inherit; }
-input { display: block; width: 100%; margin-top: 6px; user-select: text; }
-input[type=checkbox] { width: 24px; height: 24px; flex: none; margin: 0; }
-button { font-weight: 750; justify-content: center; }
-button:disabled { opacity: .55; }
-button[aria-pressed=true], .primary { background: var(--primary); color: white; border-color: var(--primary); }
+.choices button { flex: auto; padding-inline: 10px; }
+header button { width: 46px; min-height: 46px; padding: 0; }
+.ui-field { display: block; margin-top: 6px; }
+.check { align-items: flex-start; }
 </style>

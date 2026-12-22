@@ -89,11 +89,11 @@ function download() {
   <section class="card">
     <h3>Arbeitszeit</h3>
     <fieldset :disabled="busy">
-      <label>Mitarbeiter <select v-model="employee"><option v-for="p in available" :key="p.id" :value="p.id">{{ p.name }}</option></select></label>
-      <label>Von <input v-model="from" type="date"></label>
-      <label>Bis <input v-model="to" type="date"></label>
-      <button @click="load">Aktualisieren</button>
-      <button :disabled="!report" @click="download">CSV exportieren</button>
+      <label>Mitarbeiter <select class="ui-select" v-model="employee"><option v-for="p in available" :key="p.id" :value="p.id">{{ p.name }}</option></select></label>
+      <label>Von <input class="ui-field" v-model="from" type="date"></label>
+      <label>Bis <input class="ui-field" v-model="to" type="date"></label>
+      <button class="ui-button ui-secondary" @click="load">Aktualisieren</button>
+      <button class="ui-button ui-secondary" :disabled="!report" @click="download">CSV exportieren</button>
     </fieldset>
     <p v-if="message" role="status">{{ message }}</p>
     <p v-if="report === null">Bitte den Zeitraum prüfen.</p>
@@ -101,16 +101,16 @@ function download() {
       <strong>Arbeitszeit {{ hours(report.work) }} · Pause {{ hours(report.pause) }} (Std.:Min.)</strong>
       <div v-for="entry in report.rows" :key="entry.id" class="entry">
         {{ formatViennaDateTime(entry.at) }} · {{ labels[entry.kind] }} {{ entry.note }}
-        <button v-if="staff.manager.value" :disabled="busy" @click="edit(entry)">Korrigieren</button>
+        <button class="ui-button ui-secondary" v-if="staff.manager.value" :disabled="busy" @click="edit(entry)">Korrigieren</button>
         <form v-if="selected === entry" @submit.prevent="correct">
           <fieldset :disabled="busy">
-            <label>Datum <input v-model="day" type="date"></label>
-            <label>Wiener Zeit <input v-model="time" type="time" @input="choice = 0"></label>
-            <select v-if="options.length === 2" v-model="choice" aria-label="Zeitumstellung">
+            <label>Datum <input class="ui-field" v-model="day" type="date"></label>
+            <label>Wiener Zeit <input class="ui-field" v-model="time" type="time" @input="choice = 0"></label>
+            <select class="ui-select" v-if="options.length === 2" v-model="choice" aria-label="Zeitumstellung">
               <option :value="0">Sommerzeit</option><option :value="1">Winterzeit</option>
             </select>
-            <label>Grund <input v-model="note" required maxlength="500"></label>
-            <button type="submit" :disabled="!note.trim() || !options[choice]">Korrektur speichern</button>
+            <label>Grund <input class="ui-field" v-model="note" required maxlength="500"></label>
+            <button class="ui-button ui-primary" type="submit" :disabled="!note.trim() || !options[choice]">Korrektur speichern</button>
           </fieldset>
         </form>
       </div>
@@ -120,7 +120,7 @@ function download() {
 
 <style scoped>
 fieldset { display: flex; flex-wrap: wrap; border: 0; gap: 8px; align-items: end; padding: 12px 0; }
-label { display: grid; }
-button, select, input { max-width: 220px; min-height: 52px; border: 1px solid #cfdbea; border-radius: 9px; padding: 6px; font: inherit; background: white; }
+label { display: grid; gap: 4px; }
+button, label, select { max-width: 220px; }
 .entry { padding: 8px 0; border-top: 1px solid #cfdbea; overflow-wrap: anywhere; }
 </style>

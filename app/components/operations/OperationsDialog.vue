@@ -271,7 +271,7 @@ onUnmounted(() => {
         <p v-else class="shift-state" :class="shift ? 'shift-state--open' : 'shift-state--closed'" aria-live="polite">
           {{ shift ? `Schicht ${reference.shift(shift.shiftId)} offen` : 'Keine Schicht offen' }}
         </p>
-        <button type="button" class="icon-button" :disabled="locked" aria-label="Dialog schließen" @click="close">
+        <button type="button" class="ui-button ui-secondary icon-button" :disabled="locked" aria-label="Dialog schließen" @click="close">
           <X :size="22" />
         </button>
       </header>
@@ -306,19 +306,19 @@ onUnmounted(() => {
       >
         <div v-if="(tab === 'shift' || tab === 'movement') && shiftError" class="card">
           <p class="banner banner--error" role="alert">{{ shiftError }}</p>
-          <button type="button" class="secondary-button retry-shift" :disabled="busy" @click="ops.init">Erneut prüfen</button>
+          <button type="button" class="ui-button ui-secondary secondary-button retry-shift" :disabled="busy" @click="ops.init">Erneut prüfen</button>
         </div>
         <div v-else-if="(tab === 'shift' || tab === 'movement') && recovery" class="card movement-recovery">
           <h3>{{ recovery.booked ? 'Bereits gebucht – nicht wiederholen' : 'Vorgemerkte Bewegung noch nicht gebucht' }}</h3>
           <p>{{ MOVEMENT_LABELS[recovery.request.kind] }} · {{ formatEuro(recovery.request.amountCents) }} · {{ recovery.request.reason }}</p>
-          <button v-if="!recovery.booked" class="primary-button retry-movement" :disabled="busy" @click="ops.resolveMovement(true)">Mit derselben Buchungs-ID erneut buchen</button>
-          <button class="secondary-button acknowledge" :disabled="busy" @click="ops.resolveMovement(false)">
+          <button v-if="!recovery.booked" class="ui-button ui-primary primary-button retry-movement" :disabled="busy" @click="ops.resolveMovement(true)">Mit derselben Buchungs-ID erneut buchen</button>
+          <button class="ui-button ui-secondary secondary-button acknowledge" :disabled="busy" @click="ops.resolveMovement(false)">
             {{ recovery.booked ? 'Buchung zur Kenntnis genommen' : 'Vormerkung verwerfen' }}
           </button>
         </div>
         <div v-if="tab === 'shift' && historyError" class="card">
           <p role="alert">{{ historyError }}</p>
-          <button class="secondary-button retry-history" :disabled="busy" @click="ops.init">Abschlüsse erneut laden</button>
+          <button class="ui-button ui-secondary secondary-button retry-history" :disabled="busy" @click="ops.init">Abschlüsse erneut laden</button>
         </div>
         <!-- KeepAlive: Eingaben bleiben beim Wechsel der Bereiche erhalten. -->
         <StaffPanel v-if="tab === 'staff'" @busy="busy = $event" @changed="emit('changed')" />
@@ -329,7 +329,7 @@ onUnmounted(() => {
           <h3>Bildschirmtastatur</h3>
           <p>Automatisch öffnet die Tastatur bei Eingabe mit Finger oder Stift.</p>
           <div class="keyboard-modes">
-            <button v-for="(label, key) in keyboardModes" :key="key" type="button" class="secondary-button"
+            <button v-for="(label, key) in keyboardModes" :key="key" type="button" class="ui-button ui-secondary ui-choice secondary-button"
               :aria-pressed="(settings?.keyboard ?? 'auto') === key" :disabled="locked" @click="saveSettings({ ...settings, keyboard: key })">{{ label }}</button>
           </div>
         </section>
@@ -339,10 +339,10 @@ onUnmounted(() => {
           <h3>Betriebsdaten für neue Belege</h3>
           <p v-if="profileLocked" class="muted">Der Belegkopf ist seit dem RKSV-Startbeleg festgeschrieben.</p>
           <p v-else class="muted">Bereits gebuchte Belege behalten ihren bisherigen Belegkopf.</p>
-          <label class="field">Betriebsname<input v-model.trim="profile.name" required maxlength="80" :disabled="profileLocked || busy || !loaded"></label>
-          <label class="field">Anschrift<input v-model.trim="profile.address" required maxlength="160" :disabled="profileLocked || busy || !loaded"></label>
-          <label class="field">Kassennummer<input v-model.trim="profile.registerId" required :maxlength="profileLocked ? 40 : 30" :disabled="profileLocked || busy || !loaded"></label>
-          <button type="submit" class="primary-button" :disabled="profileLocked || busy || !loaded">Belegkopf speichern</button>
+          <label class="field">Betriebsname<input class="ui-field" v-model.trim="profile.name" required maxlength="80" :disabled="profileLocked || busy || !loaded"></label>
+          <label class="field">Anschrift<input class="ui-field" v-model.trim="profile.address" required maxlength="160" :disabled="profileLocked || busy || !loaded"></label>
+          <label class="field">Kassennummer<input class="ui-field" v-model.trim="profile.registerId" required :maxlength="profileLocked ? 40 : 30" :disabled="profileLocked || busy || !loaded"></label>
+          <button type="submit" class="ui-button ui-primary primary-button" :disabled="profileLocked || busy || !loaded">Belegkopf speichern</button>
         </form>
         <RecoveryPanel v-if="tab === 'backup' && storage.recovery" :storage="storage.recovery" :draft-open="draftOpen" :open-draft="openDraft"
           @busy="recoveryBusy = $event" @restored="emit('restored')" />
@@ -356,12 +356,12 @@ onUnmounted(() => {
       </div>
 
       <footer class="ops-actions">
-        <button v-if="hasTerminal && manager" type="button" class="secondary-button open-terminal" :disabled="locked" @click="emit('terminal')"><CreditCard :size="20" /> Kartenterminal</button>
+        <button v-if="hasTerminal && manager" type="button" class="ui-button ui-secondary secondary-button open-terminal" :disabled="locked" @click="emit('terminal')"><CreditCard :size="20" /> Kartenterminal</button>
         <template v-if="hasDevices && manager">
-          <button type="button" class="secondary-button open-guide" :disabled="locked" @click="emit('setup')"><ListChecks :size="20" /> Ersteinrichtung</button>
-          <button type="button" class="secondary-button open-devices" :disabled="locked" @click="emit('devices')"><Printer :size="20" /> Geräte</button>
+          <button type="button" class="ui-button ui-secondary secondary-button open-guide" :disabled="locked" @click="emit('setup')"><ListChecks :size="20" /> Ersteinrichtung</button>
+          <button type="button" class="ui-button ui-secondary secondary-button open-devices" :disabled="locked" @click="emit('devices')"><Printer :size="20" /> Geräte</button>
         </template>
-        <button type="button" class="secondary-button" :disabled="locked" @click="close">Schließen</button>
+        <button type="button" class="ui-button ui-secondary secondary-button" :disabled="locked" @click="close">Schließen</button>
       </footer>
     </section>
   </div>

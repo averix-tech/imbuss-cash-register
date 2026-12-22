@@ -345,7 +345,7 @@ onUnmounted(() => {
         </div>
         <button
           type="button"
-          class="icon-button"
+          class="ui-button ui-secondary icon-button"
           :disabled="locked"
           aria-label="Dialog schließen"
           @click="close"
@@ -359,7 +359,8 @@ onUnmounted(() => {
           <span>{{ commissioned ? 'Fiskalbeleg / Vorgang' : 'Beleg-Nr.' }}</span>
           <input
             v-model="numberInput"
-            class="search-number"
+            class="ui-field search-number"
+            :aria-invalid="normalizeReceiptReference(numberInput) === null"
             type="text"
             autocomplete="off"
             autocapitalize="characters"
@@ -371,23 +372,23 @@ onUnmounted(() => {
         </label>
         <label class="search-field">
           <span>Datum</span>
-          <input v-model="dateInput" class="search-date" type="date" :disabled="locked">
+          <input v-model="dateInput" class="ui-field search-date" type="date" :disabled="locked">
         </label>
         <label class="search-field">Von
-          <input v-model="from" class="search-from" type="time" :disabled="locked" @input="defaultDate">
+          <input v-model="from" class="ui-field search-from" type="time" :disabled="locked" @input="defaultDate">
         </label>
         <label class="search-field">Bis
-          <input v-model="to" class="search-to" type="time" :disabled="locked" @input="defaultDate">
+          <input v-model="to" class="ui-field search-to" :aria-invalid="!!from && !!to && from > to" type="time" :disabled="locked" @input="defaultDate">
         </label>
         <label class="search-field">Betrag (€)
-          <input v-model="amount" class="search-amount" inputmode="decimal" :disabled="locked">
+          <input v-model="amount" class="ui-field search-amount" :aria-invalid="!!amount && parseEuroToCents(amount) === null" inputmode="decimal" :disabled="locked">
         </label>
-        <button type="submit" class="primary-button search-submit" :disabled="locked">
+        <button type="submit" class="ui-button ui-primary primary-button search-submit" :disabled="locked">
           <Search :size="18" aria-hidden="true" /> Suchen
         </button>
         <button
           type="button"
-          class="search-reset"
+          class="ui-button ui-secondary search-reset"
           :disabled="locked || (!searchActive && !numberInput && !dateInput && !amount && !from && !to)"
           @click="resetSearch"
         >
@@ -512,7 +513,7 @@ onUnmounted(() => {
             <div class="receipt-actions" role="group" :aria-label="`Belege zu ${saleLabel(sale)}`">
               <button
                 type="button"
-                class="receipt-button receipt-copy-button"
+                class="ui-button ui-secondary receipt-button receipt-copy-button"
                 :disabled="locked"
                 :aria-label="`Kopie von Beleg Nr. ${sale.fiscal?.receiptId ?? sale.saleId} anzeigen`"
                 @click="requestReceipt(sale.saleId, 'copy')"
@@ -521,7 +522,7 @@ onUnmounted(() => {
               </button>
               <button
                 type="button"
-                class="receipt-button receipt-kitchen-button"
+                class="ui-button ui-secondary receipt-button receipt-kitchen-button"
                 :disabled="locked"
                 :aria-label="`Küchenbon-Nachdruck zu ${saleLabel(sale)} anzeigen`"
                 @click="requestReceipt(sale.saleId, 'kitchen-copy')"
@@ -531,7 +532,7 @@ onUnmounted(() => {
               <button
                 v-if="sale.reversal"
                 type="button"
-                class="receipt-button receipt-reversal-button"
+                class="ui-button ui-secondary receipt-button receipt-reversal-button"
                 :disabled="locked"
                 :aria-label="`Kopie von Stornobeleg Nr. ${sale.reversal.fiscalNumber ?? sale.reversal.saleId} anzeigen`"
                 @click="requestReceipt(sale.reversal.saleId, 'copy')"
@@ -542,7 +543,7 @@ onUnmounted(() => {
 
             <footer v-if="sale.reversal && refundOpen(sale) && automaticRefund(sale.terminal)" class="sale-actions">
               <p v-if="sale.terminal?.status === 'refundFailed'" class="notice notice--warning">Erstattung fehlgeschlagen. Beim Anbieter klären.</p>
-              <button v-else type="button" class="refund-button" :disabled="locked" @click="emit('checkRefund', sale.reversal.saleId)">
+              <button v-else type="button" class="ui-button ui-secondary refund-button" :disabled="locked" @click="emit('checkRefund', sale.reversal.saleId)">
                 <CreditCard :size="17" aria-hidden="true" />
                 {{ sale.terminal?.status === 'succeeded' ? 'Kartenerstattung anfordern' : 'Erstattung prüfen' }}
               </button>
@@ -550,7 +551,7 @@ onUnmounted(() => {
             <footer v-else-if="sale.reversed && refundOpen(sale)" class="sale-actions">
               <button
                 type="button"
-                class="refund-button"
+                class="ui-button ui-secondary refund-button"
                 :disabled="locked"
                 :aria-label="`Kartenerstattung zu ${saleLabel(sale)} bestätigen`"
                 @click="openRefund(sale)"
@@ -563,7 +564,7 @@ onUnmounted(() => {
             <footer v-if="!sale.reversed" class="sale-actions">
               <button
                 type="button"
-                class="storno-button"
+                class="ui-button ui-secondary ui-remove storno-button"
                 :disabled="locked || operatorRequired || shiftClosed || closed || historicDemo(sale)"
                 :aria-label="`${saleLabel(sale)} stornieren`"
                 @click="openStorno(sale)"
@@ -579,7 +580,7 @@ onUnmounted(() => {
         <div v-if="hasPrevious || hasMore" class="pager" role="group" aria-label="Seiten im Verkaufsverlauf">
           <button
             type="button"
-            class="secondary-button pager-previous"
+            class="ui-button ui-secondary secondary-button pager-previous"
             :disabled="locked || !hasPrevious"
             @click="goPrevious"
           >
@@ -587,14 +588,14 @@ onUnmounted(() => {
           </button>
           <button
             type="button"
-            class="secondary-button pager-next"
+            class="ui-button ui-secondary secondary-button pager-next"
             :disabled="locked || !hasMore"
             @click="goNext"
           >
             Ältere <ChevronRight :size="18" aria-hidden="true" />
           </button>
         </div>
-        <button type="button" class="secondary-button" :disabled="locked" @click="close">
+        <button type="button" class="ui-button ui-secondary secondary-button" :disabled="locked" @click="close">
           Schließen
         </button>
       </footer>
@@ -642,7 +643,9 @@ onUnmounted(() => {
 
         <label for="storno-reason">Stornogrund (Pflichtfeld)</label>
         <textarea
+          class="ui-field"
           id="storno-reason"
+          :aria-invalid="!!reasonControl || !!localError"
           ref="reasonInput"
           v-model="reason"
           :maxlength="MAX_NOTE_LENGTH"
@@ -660,7 +663,7 @@ onUnmounted(() => {
         <div class="storno-actions">
           <button
             type="button"
-            class="secondary-button cancel-storno"
+            class="ui-button ui-secondary secondary-button cancel-storno"
             :disabled="busy"
             @click="cancelStorno"
           >
@@ -668,7 +671,7 @@ onUnmounted(() => {
           </button>
           <button
             type="button"
-            class="danger-button confirm-storno"
+            class="ui-button ui-danger danger-button confirm-storno"
             :disabled="locked || !reasonValid"
             @click="confirmStorno"
           >
@@ -699,7 +702,7 @@ onUnmounted(() => {
           Erstatteter Kartenbetrag: <strong>{{ formatEuro(pendingRefundSale.reversal.cardRefundCents) }}</strong>
         </p>
         <label class="refund-check">
-          <input v-model="refundChecked" type="checkbox" :disabled="locked">
+          <input class="ui-check" v-model="refundChecked" type="checkbox" :disabled="locked">
           Ich habe am Terminal geprüft: {{ formatEuro(pendingRefundSale.reversal.cardRefundCents) }}
           wurden erfolgreich auf die Karte erstattet.
         </label>
@@ -707,7 +710,7 @@ onUnmounted(() => {
         <div class="storno-actions">
           <button
             type="button"
-            class="secondary-button cancel-refund"
+            class="ui-button ui-secondary secondary-button cancel-refund"
             :disabled="busy"
             @click="cancelRefund"
           >
@@ -715,7 +718,7 @@ onUnmounted(() => {
           </button>
           <button
             type="button"
-            class="primary-button confirm-refund"
+            class="ui-button ui-primary primary-button confirm-refund"
             :disabled="locked || !refundChecked"
             @click="confirmRefund"
           >
@@ -784,24 +787,8 @@ h2 { font-size: 1.3rem; letter-spacing: -.03em; }
   flex-direction: column;
   gap: 12px;
 }
-button,
-textarea {
-  font: inherit;
-  color: inherit;
-}
-button {
-  cursor: pointer;
-  touch-action: manipulation;
-}
-button:disabled { cursor: default; opacity: .55; }
-button:focus-visible,
-textarea:focus-visible {
-  outline: 3px solid var(--primary, #175cd3);
-  outline-offset: 2px;
-}
 button.icon-button {
-  display: grid;
-  place-items: center;
+  padding: 0;
   min-width: 46px;
   min-height: 46px;
   border: 1px solid #d5e0ed;
@@ -939,78 +926,26 @@ button.icon-button {
 .refund-state--done { background: #e3f6ea; color: #17603a; }
 .sale-actions { display: flex; justify-content: flex-end; }
 .receipt-actions { display: flex; flex-wrap: wrap; gap: 8px; }
-.receipt-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 44px;
-  padding: 0 13px;
-  border: 1px solid #cfdbea;
-  border-radius: 10px;
-  background: white;
-  color: var(--ink, #122840);
-  font-weight: 700;
-}
+.receipt-button, .refund-button, .storno-button { min-height: 44px; padding-inline: 13px; }
 .receipt-button svg { color: #175cd3; }
 .receipt-reversal-button { border-color: #f0b8b4; }
 .receipt-reversal-button svg { color: #a1251d; }
 .history-search {
   flex: 0 0 auto;
-  display: flex;
-  flex-wrap: wrap;
-  align-items: flex-end;
+  display: grid;
+  grid-template-columns: 1.4fr 1.4fr 1fr 1fr 1fr;
+  align-items: end;
   gap: 8px;
   padding: 12px 22px;
   border-bottom: 1px solid var(--line, #dde4ed);
   background: #f7f9fc;
 }
-.search-field { display: flex; flex-direction: column; gap: 3px; font-size: .8rem; font-weight: 700; color: var(--muted, #53687f); }
-.search-amount { width: 110px; }
-.search-field input {
-  min-height: 52px;
-  padding: 0 12px;
-  border: 1px solid #cfdbea;
-  border-radius: 12px;
-  background: white;
-  color: var(--ink, #122840);
-  font: inherit;
-  font-size: 1rem;
-  font-weight: 600;
-  user-select: text;
-  -webkit-user-select: text;
-}
-.search-number { width: 170px; }
-.search-date { width: 180px; }
-.search-field input:focus-visible { outline: 3px solid var(--primary, #175cd3); outline-offset: 2px; }
-.search-submit,
-.search-reset { display: inline-flex; align-items: center; gap: 6px; }
+.search-field { display: flex; min-width: 0; flex-direction: column; gap: 3px; font-size: .8rem; font-weight: 700; color: var(--muted, #53687f); }
+.search-field input { padding-inline: 8px; }
 .search-error,
-.search-active { flex: 1 1 100%; margin: 0; }
+.search-active { grid-column: 1 / -1; margin: 0; }
 .search-active { color: #164eb2; font-size: .86rem; font-weight: 700; }
-.refund-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 44px;
-  padding: 0 13px;
-  border: 1px solid #b9d5fa;
-  border-radius: 10px;
-  background: #edf4ff;
-  color: #164eb2;
-  font-weight: 700;
-}
-.storno-button {
-  display: inline-flex;
-  align-items: center;
-  gap: 6px;
-  min-height: 44px;
-  padding: 0 13px;
-  border: 1px solid #f0b8b4;
-  border-radius: 10px;
-  background: white;
-  color: #a1251d;
-  font-weight: 700;
-}
+.refund-button { border-color: #b9d5fa; background: #edf4ff; color: #164eb2; }
 .notice { padding: 9px 11px; border-radius: 10px; font-size: .9rem; font-weight: 600; }
 .notice--error { background: #ffebeb; color: #942627; }
 .notice--warning { background: #fff1d6; color: #7a4100; line-height: 1.4; }
@@ -1028,20 +963,6 @@ button.icon-button {
 .dialog-actions > .secondary-button:last-child { margin-left: auto; }
 .pager { display: flex; gap: 8px; }
 .pager .secondary-button { display: inline-flex; align-items: center; gap: 4px; }
-.secondary-button,
-.search-reset,
-.danger-button,
-.primary-button {
-  min-height: 50px;
-  padding: 0 17px;
-  border-radius: 12px;
-  font-weight: 750;
-  font-size: .98rem;
-}
-.secondary-button,
-.search-reset { border: 1px solid #cfdbea; background: white; }
-.danger-button { border: none; background: #b42318; color: white; }
-.primary-button { border: none; background: var(--primary, #175cd3); color: white; }
 .storno-backdrop {
   position: fixed;
   inset: 0;
@@ -1096,25 +1017,17 @@ button.icon-button {
   font-weight: 650;
   line-height: 1.4;
 }
-.refund-check input { flex: none; width: 24px; height: 24px; margin: 0; }
 .storno-card label { font-size: .92rem; font-weight: 700; margin-top: 2px; }
-.storno-card textarea {
-  width: 100%;
-  min-height: 84px;
-  padding: 10px 12px;
-  border: 1px solid #cfdbea;
-  border-radius: 12px;
-  background: #fbfcfe;
-  resize: vertical;
-  user-select: text;
-  -webkit-user-select: text;
-}
+.storno-card textarea { min-height: 84px; resize: vertical; }
 .storno-actions {
   display: flex;
   justify-content: flex-end;
   flex-wrap: wrap;
   gap: 8px;
   margin-top: 4px;
+}
+@media (max-width: 790px) {
+  .history-search { grid-template-columns: repeat(2, minmax(0, 1fr)); max-height: 45dvh; overflow-y: auto; }
 }
 @media (max-width: 600px) {
   .dialog-head, .dialog-body, .dialog-actions, .history-search { padding-inline: 16px; }

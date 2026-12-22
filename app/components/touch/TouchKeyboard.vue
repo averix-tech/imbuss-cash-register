@@ -17,14 +17,14 @@ function type(key: string) {
 <template>
   <div class="keyboard" @pointerdown.prevent @mousedown.prevent>
     <div v-for="row in symbols ? signs : letters" :key="row">
-      <button v-for="key in row" :key="key" tabindex="-1" type="button" @click="type(key)">{{ label(key) }}</button>
+      <button class="ui-key" v-for="key in row" :key="key" tabindex="-1" type="button" @click="type(key)">{{ label(key) }}</button>
     </div>
     <div>
-      <button type="button" tabindex="-1" @click="symbols = !symbols; shift = false">{{ symbols ? 'ABC' : '123 ?!' }}</button>
-      <button v-if="!symbols" type="button" tabindex="-1" :aria-pressed="shift" @click="shift = !shift">Umschalt</button>
-      <button class="space" type="button" tabindex="-1" @click="type(' ')">Leertaste</button>
-      <button type="button" tabindex="-1" @click="emit('press', '←')">←</button>
-      <button type="button" tabindex="-1" @click="emit('press', 'Enter')">Enter</button>
+      <button class="ui-key" type="button" tabindex="-1" @click="symbols = !symbols; shift = false">{{ symbols ? 'ABC' : '123 ?!' }}</button>
+      <button class="ui-key" v-if="!symbols" type="button" tabindex="-1" :aria-pressed="shift" @click="shift = !shift">Umschalt</button>
+      <button class="ui-key space" type="button" tabindex="-1" @click="type(' ')">Leertaste</button>
+      <button class="ui-key" type="button" tabindex="-1" @click="emit('press', '←')">←</button>
+      <button class="ui-key" type="button" tabindex="-1" @click="emit('press', 'Enter')">Enter</button>
     </div>
   </div>
 </template>
@@ -32,7 +32,6 @@ function type(key: string) {
 <style scoped>
 .keyboard { display: grid; gap: 5px; }
 .keyboard > div { display: flex; gap: 5px; }
-button { flex: 1; min-height: 52px; min-width: 52px; color: #122840; border-radius: 9px; border: 1px solid #b5c6db; background: white; font: 650 1.1rem system-ui; touch-action: manipulation; }
+button { flex: 1; }
 button.space { flex: 3; }
-button:active, button[aria-pressed=true] { background: #c6dfff; }
 </style>

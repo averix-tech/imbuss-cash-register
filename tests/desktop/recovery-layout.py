@@ -158,14 +158,14 @@ async function measureRecovered(phase: string) {
     outage: !!$('.fiscal-alert'),
     workspace: rect(workspace),
     // Ohne Scrollen: Hauptaktion steht fest im sichtbaren Bereich.
-    newOrder: target('.checkout > .checkout-button', 'Neue Bestellung'),
+    newOrder: target('.checkout-actions > .checkout-button', 'Neue Bestellung'),
   }
   if (shot) return result
   result.notice = await reveal('.sale-notice', 'Verkaufshinweis')
   result.receipt = await reveal('.receipt-tools button:first-child', 'Kopie')
   result.kitchen = await reveal('.receipt-tools button:nth-child(2)', 'Küchenbon')
   result.help = await reveal('.recovery-help', 'Bedienhilfe')
-  result.newOrderAfterScroll = target('.checkout > .checkout-button', 'Neue Bestellung')
+  result.newOrderAfterScroll = target('.checkout-actions > .checkout-button', 'Neue Bestellung')
   const reachable = ['receipt', 'newOrderAfterScroll'].every(key => (result[key] as { hitsOwn?: boolean }).hitsOwn)
   if (!reachable) return result
   // Tatsächliche Bedienung: Kopie öffnen und schließen, dann neue Bestellung.
@@ -175,9 +175,9 @@ async function measureRecovered(phase: string) {
   result.receiptOpened = true
   ;($('.receipt-icon-button') as HTMLButtonElement).click()
   await until(() => !$('.receipt-dialog') && !$('.tap-shield'), 'Belegansicht geschlossen')
-  tap('.checkout > .checkout-button')
+  tap('.checkout-actions > .checkout-button')
   await sleep(100)
-  result.afterTap = ($('.checkout > .checkout-button')?.textContent ?? '').replace(/\s+/g, ' ').trim()
+  result.afterTap = ($('.checkout-actions > .checkout-button')?.textContent ?? '').replace(/\s+/g, ' ').trim()
   result.unlocked = !$('.empty-state--locked')
   return result
 }

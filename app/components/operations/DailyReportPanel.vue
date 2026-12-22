@@ -70,14 +70,14 @@ function step(days: number): void {
 <template>
   <div class="panel report-panel">
     <div class="report-toolbar" role="group" aria-label="Berichtsdatum">
-      <button type="button" class="secondary-button icon-text prev-day" :disabled="locked" aria-label="Vorheriger Tag" @click="step(-1)">
+      <button type="button" class="ui-button ui-secondary secondary-button icon-text prev-day" :disabled="locked" aria-label="Vorheriger Tag" @click="step(-1)">
         <ChevronLeft :size="20" aria-hidden="true" />
       </button>
       <label class="field date-field">
         <span>Datum (Wien)</span>
         <input
           v-model="dateText"
-          class="report-date"
+          class="ui-field report-date"
           type="date"
           :max="today"
           :disabled="locked"
@@ -86,20 +86,20 @@ function step(days: number): void {
       </label>
       <button
         type="button"
-        class="secondary-button icon-text next-day"
+        class="ui-button ui-secondary secondary-button icon-text next-day"
         :disabled="locked || reportDate >= today"
         aria-label="Nächster Tag"
         @click="step(1)"
       >
         <ChevronRight :size="20" aria-hidden="true" />
       </button>
-      <button type="button" class="secondary-button today-button" :disabled="locked || reportDate === today" @click="load(today)">
+      <button type="button" class="ui-button ui-secondary secondary-button today-button" :disabled="locked || reportDate === today" @click="load(today)">
         Heute
       </button>
-      <button type="button" class="secondary-button icon-text reload-report" :disabled="locked" @click="load(reportDate)">
+      <button type="button" class="ui-button ui-secondary secondary-button icon-text reload-report" :disabled="locked" @click="load(reportDate)">
         <RefreshCw :size="18" aria-hidden="true" /> Aktualisieren
       </button>
-      <button type="button" class="primary-button icon-text export-csv" :disabled="locked || !report || failedChecks.length > 0" @click="ops.exportReport()">
+      <button type="button" class="ui-button ui-primary primary-button icon-text export-csv" :disabled="locked || !report || failedChecks.length > 0" @click="ops.exportReport()">
         <Download :size="19" aria-hidden="true" /> CSV exportieren
       </button>
     </div>
@@ -251,7 +251,7 @@ function step(days: number): void {
                   <small v-if="receipt.terminal"><br>{{ providerLabels[receipt.terminal.provider] }}</small>
                 </td>
                 <td v-if="canReadReceipts" class="num">
-                  <button type="button" class="report-copy" :disabled="locked || failedChecks.length > 0"
+                  <button type="button" class="ui-button ui-secondary report-copy" :disabled="locked || failedChecks.length > 0"
                     :aria-label="(receipt.isReversal ? 'Stornobeleg ' : 'Beleg ') + receipt.saleId + ' als Kopie öffnen'"
                     @click="emit('copy', receipt)">
                     <ReceiptText :size="17" aria-hidden="true" /> Kopie
@@ -324,18 +324,6 @@ function step(days: number): void {
 
 <style scoped>
 .receipts-table tbody :is(td, th) { vertical-align: middle; }
-.report-copy {
-  display: inline-flex;
-  align-items: center;
-  justify-content: center;
-  gap: 6px;
-  min-height: 44px;
-  padding: 0 12px;
-  border: 1px solid #c8dafa;
-  background: #f3f7ff;
-  color: #1552b9;
-  font-weight: 750;
-  border-radius: 10px;
-}
-.report-copy:hover:enabled { background: #e4eeff; }
+.receipts-table .report-copy { min-height: 44px; padding-inline: 12px; }
+.report-toolbar :is(.prev-day, .next-day) { width: 52px; padding-inline: 0; }
 </style>

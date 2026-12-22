@@ -323,7 +323,7 @@ function go(id: StepId): void {
 }
 .setup-guide *, .setup-guide *::before, .setup-guide *::after { box-sizing: border-box; }
 button { font: inherit; cursor: pointer; }
-button:focus-visible { outline: 3px solid #f5a524; outline-offset: 2px; }
+button:focus-visible { outline: 3px solid var(--primary, #175cd3); outline-offset: 2px; }
 
 .sg-head {
   display: flex;

@@ -46,26 +46,26 @@ async function save() {
     <OperatorSwitch :disabled="busy" />
     <p v-if="!staff.manager.value">Zur Verwaltung bitte eine Leitung anmelden.</p>
     <div class="people">
-      <button v-for="person in staff.people.value" :key="person.id" :disabled="busy || !staff.manager.value" @click="edit(person)">
+      <button class="ui-button ui-secondary ui-choice" :aria-pressed="draft?.id === person.id" v-for="person in staff.people.value" :key="person.id" :disabled="busy || !staff.manager.value" @click="edit(person)">
         {{ person.name }} · {{ person.role === 'leitung' ? 'Leitung' : 'Mitarbeiter' }}{{ person.active ? '' : ' · inaktiv' }}
       </button>
-      <button v-if="staff.manager.value" :disabled="busy" @click="edit()">+ Mitarbeiter</button>
+      <button class="ui-button ui-secondary" v-if="staff.manager.value" :disabled="busy" @click="edit()">+ Mitarbeiter</button>
     </div>
     <form v-if="draft && staff.manager.value" @submit.prevent="save">
-      <label>Name <input v-model.trim="draft.name" required maxlength="40"></label>
+      <label>Name <input class="ui-field" v-model.trim="draft.name" required maxlength="40"></label>
       <label>Rolle
-        <select v-model="draft.role" :disabled="!staff.people.value.length">
+        <select class="ui-select" v-model="draft.role" :disabled="!staff.people.value.length">
           <option value="leitung">Leitung</option><option value="mitarbeiter">Mitarbeiter</option>
         </select>
       </label>
       <label>PIN (4–6 Ziffern, optional)
-        <input v-model="pin" type="password" inputmode="numeric" pattern="[0-9]{4,6}" maxlength="6" autocomplete="new-password"
+        <input class="ui-field" v-model="pin" type="password" inputmode="numeric" pattern="[0-9]{4,6}" maxlength="6" autocomplete="new-password"
           :disabled="removePin" :placeholder="draft.hasPin ? 'Unverändert' : 'Ohne PIN'">
       </label>
-      <label v-if="draft.hasPin"><input v-model="removePin" type="checkbox"> PIN entfernen</label>
-      <label><input v-model="draft.active" type="checkbox"> Aktiv</label>
-      <button type="submit" :disabled="busy || !draft.name">Speichern</button>
-      <button type="button" :disabled="busy" @click="draft = undefined; pin = ''">Abbrechen</button>
+      <label v-if="draft.hasPin" class="ui-choice"><input class="ui-check" v-model="removePin" type="checkbox"> PIN entfernen</label>
+      <label class="ui-choice"><input class="ui-check" v-model="draft.active" type="checkbox"> Aktiv</label>
+      <button class="ui-button ui-primary" type="submit" :disabled="busy || !draft.name">Speichern</button>
+      <button class="ui-button ui-secondary" type="button" :disabled="busy" @click="draft = undefined; pin = ''">Abbrechen</button>
     </form>
     <p v-if="error" role="alert">{{ error }}</p>
   </section>
@@ -73,8 +73,6 @@ async function save() {
 
 <style scoped>
 .people, form { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 12px; margin-top: 16px; align-items: end; }
-.staff button, input, select { font: inherit; min-height: 52px; background: #f3f7fc; color: #122840; border: 1px solid #cfdbea; border-radius: 10px; padding: 8px; overflow-wrap: anywhere; }
-input:not([type=checkbox]), select { width: 100%; }
-input[type=checkbox] { width: 24px; vertical-align: middle; }
-.staff button[type=submit] { background: #175cd3; color: white; }
+.people button { overflow-wrap: anywhere; }
+label:not(.ui-choice) { display: grid; gap: 4px; min-width: 0; }
 </style>

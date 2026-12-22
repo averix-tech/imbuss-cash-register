@@ -67,15 +67,15 @@ onMounted(() => check())
         <p>Nur den neuesten Stand verwenden. Die bisherige Kasse darf nicht parallel weiterlaufen. Offene Zahlungen vor dem Fortsetzen mit Bargeld und Terminal abgleichen.</p>
         <label v-if="status.evidence === 'lastReceipt'">
           QR-Inhalt des letzten ausgegebenen Belegs (Nr. {{ status.fiscalReceipts }})
-          <textarea v-model="qr" rows="3" autocomplete="off" spellcheck="false" :disabled="busy" required
+          <textarea class="ui-field" v-model="qr" rows="3" autocomplete="off" spellcheck="false" :disabled="busy" required
             placeholder="Letzten Originalbeleg unabhängig von der Sicherung scannen oder QR-Inhalt einfügen" />
         </label>
-        <label class="confirm"><input v-model="checked" type="checkbox" required :disabled="busy">
+        <label class="confirm"><input class="ui-check" v-model="checked" type="checkbox" required :disabled="busy">
           Ich habe den letzten Stand unabhängig geprüft. Es gibt keine neueren Vorgänge und die alte Kasse ist außer Betrieb.
         </label>
-        <button :disabled="busy || !checked || !status.evidence || (status.evidence === 'lastReceipt' && !qr.trim())">Nachweis prüfen und Kasse freigeben</button>
+        <button class="ui-button ui-primary" :disabled="busy || !checked || !status.evidence || (status.evidence === 'lastReceipt' && !qr.trim())">Nachweis prüfen und Kasse freigeben</button>
       </form>
-      <button v-else-if="error" :disabled="busy" @click="check()">Erneut prüfen</button>
+      <button class="ui-button ui-primary" v-else-if="error" :disabled="busy" @click="check()">Erneut prüfen</button>
       <p v-else>Lokale Daten werden abgeglichen …</p>
     </section>
   </main>
@@ -87,10 +87,7 @@ section { margin: 16px; max-width: 600px; padding: 24px; background: white; bord
 svg, strong { color: #945201; }
 h1 { margin: 4px 0 12px; font-size: 1.5rem; }
 [role="alert"] { color: #942627; background: #ffebeb; padding: 12px; border-radius: 10px; }
-textarea, button { width: 100%; font: inherit; box-sizing: border-box; padding: 12px; border-radius: 10px; }
-textarea { border: 1px solid #8599ad; margin-top: 6px; }
-.confirm { display: flex; gap: 12px; align-items: center; margin: 16px 0; cursor: pointer; }
-input { flex: 0 0 26px; height: 26px; }
-button { min-height: 52px; border: 0; background: #175cd3; color: white; font-weight: 750; cursor: pointer; }
-button:disabled { background: #dce5ef; color: #465e78; }
+textarea { margin-top: 6px; }
+.confirm { display: flex; gap: 12px; align-items: flex-start; margin: 16px 0; cursor: pointer; }
+button { width: 100%; }
 </style>

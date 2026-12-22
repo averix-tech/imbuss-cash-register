@@ -367,7 +367,7 @@ onMounted(load)
         </p>
 
         <label class="dv-toggle">
-          <input v-model="draft.drawerEnabled" type="checkbox" :disabled="busy !== '' || !!unclear" @change="saveNotice = ''">
+          <input class="ui-check" v-model="draft.drawerEnabled" type="checkbox" :disabled="busy !== '' || !!unclear" @change="saveNotice = ''">
           <span>
             <strong>Kassenlade am Bondrucker angeschlossen</strong>
             <small>Die Lade öffnet sich dann über den Drucker.</small>
@@ -519,7 +519,7 @@ h3, h4, p, ul { margin: 0; }
 h3 { font-size: 1.2rem; }
 h4 { display: flex; align-items: center; gap: 10px; font-size: 1.05rem; }
 button { font: inherit; cursor: pointer; }
-button:focus-visible, input:focus-visible { outline: 3px solid #f5a524; outline-offset: 2px; }
+button:focus-visible, input:focus-visible { outline: 3px solid var(--primary, #175cd3); outline-offset: 2px; }
 button:disabled { cursor: not-allowed; }
 
 .dv-head { display: flex; align-items: center; gap: 12px; }
@@ -570,7 +570,6 @@ button:disabled { cursor: not-allowed; }
 .dv-printer small.dv-missing { color: #942627; }
 
 .dv-toggle { display: flex; align-items: center; gap: 12px; min-height: 56px; cursor: pointer; }
-.dv-toggle input { flex: 0 0 26px; height: 26px; margin: 0; }
 .dv-toggle span { display: flex; flex-direction: column; }
 .dv-toggle small { color: var(--muted); }
 

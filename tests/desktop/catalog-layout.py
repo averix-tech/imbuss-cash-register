@@ -13,6 +13,8 @@ Headless-Chromium und prüft die gemessenen Rechtecke:
   den Preis trifft die eigene Taste.
 * 1024 × 768 Standardsortiment: das ursprüngliche Raster mit drei Spalten
   passt ohne Scrollen.
+* 940 × 640 Aktionseditor: die Tasten folgen dem Katalog, Eingabe und
+  native Auswahl haben dieselbe Höhe und Rundung.
 * 940 × 640 und 1024 × 768 Sortimentsverwaltung mit Käsekrainer zum
   Höchstpreis 1.000.000,00 € und Kaffee-Symbol bei geöffneter Symbolgalerie:
   In Editor- und Galerievorschau stehen Name, Preis und Illustration in
@@ -26,7 +28,7 @@ Aufruf im Projektverzeichnis (kein Netz nötig, nur 127.0.0.1):
 
 Benötigt Node mit installierten Projektabhängigkeiten und Chromium
 (Umgebungsvariable CHROMIUM oder chromium/chromium-browser/google-chrome im PATH).
-Mit --screenshot-dir werden zusätzlich PNG-Bilder der drei Ansichten abgelegt.
+Mit --screenshot-dir werden zusätzlich PNG-Bilder der Ansichten abgelegt.
 """
 import argparse
 import functools
@@ -52,6 +54,7 @@ VIEWS = {
     "register-lang": (940, 640),
     "extras": (940, 640),
     "register-standard": (1024, 768),
+    "offers": (940, 640),
     "symbol-940": (940, 640),
     "symbol-1024": (1024, 768),
 }
@@ -168,6 +171,26 @@ function previewParts(tile: Element, prefix: string) {
   }
 }
 
+async function measureOffers() {
+  const open = document.querySelector<HTMLButtonElement>('.head-actions button')!
+  open.click()
+  await until(() => !!document.querySelector('.offers nav button'))
+  document.querySelector<HTMLButtonElement>('.offers nav button')!.click()
+  await until(() => !!document.querySelector('.offers select'))
+  await fontsReady()
+  const control = (el: Element) => {
+    const style = getComputedStyle(el)
+    return { height: rect(el).height, radius: style.borderRadius, weight: style.fontWeight, font: style.fontFamily }
+  }
+  return {
+    viewport: { width: innerWidth, height: innerHeight },
+    open: control(open),
+    apply: control(document.querySelector('.offers header button:last-child')!),
+    field: control(document.querySelector('.offers input')!),
+    select: control(document.querySelector('.offers select')!),
+  }
+}
+
 async function measureSymbols() {
   await until(() => !!document.querySelector('.preview-tile'))
   await fontsReady()
@@ -207,7 +230,10 @@ async function measureSymbols() {
 }
 
 try {
-  if (view.startsWith('symbol-')) {
+  if (view === 'offers') {
+    createApp({ render: () => h(CatalogManager, { catalog: createDefaultCatalog() }) }).mount('#app')
+    measureOffers().then(report, fail)
+  } else if (view.startsWith('symbol-')) {
     const catalog = createDefaultCatalog()
     catalog.products[0] = { ...catalog.products[0]!, unitPriceCents: 100_000_000, buttonArt: 'kaffee' }
     createApp({ render: () => h(CatalogManager, { catalog, onSave: () => {}, onCancel: () => {} }) }).mount('#app')
@@ -457,6 +483,13 @@ def main():
                 data = render(chromium, tmp / f"profile-{view}", url, size)
                 if view == "extras":
                     check_extras(data, size)
+                elif view == "offers":
+                    check(data["apply"] == data["open"], f"Übernehmen weicht von Aktionen ab: {data}")
+                    check(data["field"] == data["select"], f"Auswahl weicht vom Eingabefeld ab: {data}")
+                    for key in ("open", "field"):
+                        style = data[key]
+                        check(style["height"] == 48 and style["radius"] == "12px" and "DM Sans" in style["font"],
+                              f"Unerwartete Katalogmaße oder Schrift für {key}: {style}")
                 elif view.startswith("symbol-"):
                     check_symbols(view, data, size)
                 else:

@@ -74,35 +74,30 @@ onUnmounted(() => { closed = true; clearTimeout(timer) })
       <p v-if="state.message && !warning">{{ state.message }}</p>
       <p v-if="state.reference">Referenz · {{ state.reference }}</p>
     </div>
-    <button v-if="warning" :disabled="busy" @click="run('status')">Gespeicherten Status prüfen</button>
+    <button class="ui-button ui-secondary" v-if="warning" :disabled="busy" @click="run('status')">Gespeicherten Status prüfen</button>
     <template v-else-if="reviewing">
       <p>Transaktion und Betrag beim Anbieter prüfen. Nur bei eindeutigem Ergebnis abschließen.</p>
       <label>Prüfnachweis (6–100 Zeichen, keine Kartendaten)
-        <input v-model.trim="evidence" :disabled="busy" maxlength="100">
+        <input class="ui-field" v-model.trim="evidence" :disabled="busy" maxlength="100">
       </label>
-      <label><input v-model="result" type="radio" value="paid" :disabled="busy"> Erfolgreiche Belastung geprüft</label>
-      <label><input v-model="result" type="radio" value="unpaid" :disabled="busy"> Keine Belastung geprüft</label>
-      <button :disabled="busy || !result || evidence.length < 6" @click="run('reconcile')">Geprüftes Ergebnis übernehmen</button>
-      <button :disabled="busy" @click="reviewing = false">Zurück</button>
+      <label><input class="ui-check" v-model="result" type="radio" value="paid" :disabled="busy"> Erfolgreiche Belastung geprüft</label>
+      <label><input class="ui-check" v-model="result" type="radio" value="unpaid" :disabled="busy"> Keine Belastung geprüft</label>
+      <button class="ui-button ui-primary" :disabled="busy || !result || evidence.length < 6" @click="run('reconcile')">Geprüftes Ergebnis übernehmen</button>
+      <button class="ui-button ui-secondary" :disabled="busy" @click="reviewing = false">Zurück</button>
     </template>
     <template v-else>
-      <button v-if="state.status === 'new'" :disabled="busy" @click="run('start')">Kartenzahlung starten</button>
-      <button v-if="['new', 'declined', 'cancelled'].includes(state.status)" :disabled="busy" @click="emit('release')">Zurück zur Bestellung</button>
+      <button class="ui-button ui-primary" v-if="state.status === 'new'" :disabled="busy" @click="run('start')">Kartenzahlung starten</button>
+      <button class="ui-button ui-secondary" v-if="['new', 'declined', 'cancelled'].includes(state.status)" :disabled="busy" @click="emit('release')">Zurück zur Bestellung</button>
       <template v-if="waiting && !local">
-        <button :disabled="busy" @click="run('poll')">Status prüfen</button>
-        <button :disabled="busy" @click="run('cancel')">Zahlung abbrechen</button>
+        <button class="ui-button ui-primary" :disabled="busy" @click="run('poll')">Status prüfen</button>
+        <button class="ui-button ui-secondary" :disabled="busy" @click="run('cancel')">Zahlung abbrechen</button>
       </template>
-      <button v-if="canReconcile" :disabled="busy" @click="reviewing = true">Mit Anbieter abgleichen</button>
+      <button class="ui-button ui-secondary" v-if="canReconcile" :disabled="busy" @click="reviewing = true">Mit Anbieter abgleichen</button>
     </template>
   </div>
 </template>
 
 <style scoped>
-.terminal { display: grid; gap: 8px; overflow-wrap: anywhere; }
-button, input { min-height: 48px; border-radius: 10px; padding: 6px 12px; border: 1px solid #cfdbea; background: white; font: inherit; color: inherit; }
-button { font-weight: 700; color: #164eb2; }
-input:not([type=radio]) { width: 100%; user-select: text; }
-label:has([type=radio]) { display: flex; align-items: center; gap: 8px; }
-input[type=radio] { width: 24px; }
-button:disabled { opacity: .5; }
+.terminal { --control-height: 48px; display: grid; gap: 8px; overflow-wrap: anywhere; }
+label:has([type=radio]) { display: flex; align-items: center; gap: 8px; min-height: 48px; }
 </style>

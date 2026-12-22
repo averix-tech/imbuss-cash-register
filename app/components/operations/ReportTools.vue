@@ -66,23 +66,23 @@ async function print(part: 'report' | 'groups' | Shift) {
 
 <template>
   <div class="report-tools">
-    <button v-for="name in presets" :key="name" :disabled="locked" :aria-pressed="name === preset"
+    <button class="ui-button ui-secondary ui-choice" v-for="name in presets" :key="name" :disabled="locked" :aria-pressed="name === preset"
       @click="name === 'Zeitraum' ? preset = name : load(name)">{{ name }}</button>
-    <template v-if="preset === 'Zeitraum'">
-      <label>Von <input v-model="anchor" type="date"></label>
-      <label>Bis <input v-model="end" type="date"></label>
-      <button :disabled="locked || !anchor || !end" @click="load(preset)">Anzeigen</button>
-    </template>
-    <select v-if="staff?.people.value.length" v-model="employee" :disabled="locked" aria-label="Bediener" @change="load(preset)">
+    <div v-if="preset === 'Zeitraum'" class="report-range">
+      <label class="field">Von <input class="ui-field" v-model="anchor" type="date"></label>
+      <label class="field">Bis <input class="ui-field" v-model="end" type="date"></label>
+      <button class="ui-button ui-primary" :disabled="locked || !anchor || !end" @click="load(preset)">Anzeigen</button>
+    </div>
+    <select class="ui-select" v-if="staff?.people.value.length" v-model="employee" :disabled="locked" aria-label="Bediener" @change="load(preset)">
       <option value="">Alle Bediener</option>
       <option v-for="person in staff.people.value" :key="person.id" :value="person.id">{{ person.name }}</option>
     </select>
-    <template v-if="report">
-      <button :disabled="locked || blocked" @click="print('report')">Kassenbericht drucken</button>
-      <button :disabled="locked || blocked" @click="print('groups')">Gruppenprüfung drucken</button>
-      <button v-for="shift in report.shifts.filter(s => s.closedAt)" :key="shift.shiftId" :disabled="locked || blocked"
+    <div v-if="report" class="report-print">
+      <button class="ui-button ui-secondary" :disabled="locked || blocked" @click="print('report')">Kassenbericht drucken</button>
+      <button class="ui-button ui-secondary" :disabled="locked || blocked" @click="print('groups')">Gruppenprüfung drucken</button>
+      <button class="ui-button ui-secondary" v-for="shift in report.shifts.filter(s => s.closedAt)" :key="shift.shiftId" :disabled="locked || blocked"
         @click="print(shift)">Schichtabschluss SCH-{{ shift.shiftId }} drucken</button>
-    </template>
+    </div>
     <p v-if="message" role="status">{{ message }}</p>
   </div>
   <h3 v-if="report?.employeeName">Auswertung für {{ report.employeeName }}</h3>
@@ -115,9 +115,10 @@ async function print(part: 'report' | 'groups' | Shift) {
 
 <style scoped src="./operations.css"></style>
 <style scoped>
-.report-tools { display: flex; flex-wrap: wrap; gap: 6px; margin-block: 10px; }
-button, select, input { min-height: 52px; border: 1px solid #cfdbea; border-radius: 9px; font: inherit; background: white; padding: 8px; max-width: 220px; }
-button[aria-pressed=true] { background: #175cd3; color: white; }
+.report-tools, .report-range, .report-print { display: flex; flex-wrap: wrap; align-items: flex-end; gap: 8px; }
+.report-print { flex-basis: 100%; }
+.report-tools select { max-width: 240px; }
+.report-range { flex: 1 0 min(100%, 500px); }
 td { overflow-wrap: anywhere; white-space: normal; }
 </style>
 <style>

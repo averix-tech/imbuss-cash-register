@@ -56,12 +56,12 @@ function localTime(value: string) {
       Die Freigabe verbindet die Dateien dauerhaft. Der Verkauf bleibt bis zum nächsten Schritt offen.
     </p>
     <label>
-      <input v-model="checked" type="checkbox" required :disabled="busy">
+      <input class="ui-check" v-model="checked" type="checkbox" required :disabled="busy">
       Ich habe die Angaben unabhängig geprüft. Beide Dateien gehören zur selben Kasse und zum selben Datenstand.
     </label>
     <footer>
-      <button type="button" :disabled="busy" @click="emit('cancel')">Gesperrt lassen</button>
-      <button class="approve" :disabled="busy || !checked"><FileCheck2 :size="20" /> {{ busy ? 'Wird geprüft …' : 'Dateien verbinden' }}</button>
+      <button class="ui-button ui-secondary" type="button" :disabled="busy" @click="emit('cancel')">Gesperrt lassen</button>
+      <button class="ui-button ui-primary approve" :disabled="busy || !checked"><FileCheck2 :size="20" /> {{ busy ? 'Wird geprüft …' : 'Dateien verbinden' }}</button>
     </footer>
   </form>
 </template>
@@ -84,12 +84,7 @@ small { display: block; color: #506782; margin-top: 6px; }
 .notice { padding: 12px 16px; color: #763c00; border-radius: 12px; background: #fff4de; }
 .notice strong { display: block; }
 label { gap: 14px; min-height: 50px; cursor: pointer; }
-input { flex: 0 0 26px; height: 26px; margin: 0; accent-color: #175cd3; }
 footer { margin-top: 18px; }
-button { min-height: 52px; padding: 0 22px; background: white; border: 1px solid #c0cede; color: #122840; border-radius: 12px; font: inherit; font-weight: 700; cursor: pointer; }
-.approve { background: #175cd3; border-color: transparent; color: white; }
-button:disabled { background: #dce5ef; color: #465e78; cursor: default; }
-button:enabled:hover { filter: brightness(.94); }
 @media (max-width: 700px) {
   .comparison { grid-template-columns: 1fr; }
   footer { flex-wrap: wrap; }

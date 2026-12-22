@@ -236,4 +236,4 @@ Testantworten für Sim nach [Geräteauswahl](../tests/devices-panel.test.ts), [F
 
 Für den direkten Vergleich mit den Referenzen auch E04/E07/E09, P02/P09 und S03 prüfen. Vorhandene Layoutprüfungen für [Katalog](../tests/desktop/catalog-layout.py) und [Beleg](../tests/desktop/receipt-layout.py) ergänzen die Bildprüfung.
 
-Bei W05 erwartet [recovery-layout.py](../tests/desktop/recovery-layout.py) noch `.checkout > .checkout-button`. Seit `2a3f7dd` liegt die Taste in `.checkout-actions`. Im unveränderten Test fehlt deshalb „Neue Bestellung“. Ein Vergleichslauf nur im Arbeitsspeicher mit `.checkout-actions > .checkout-button` bestand alle neun Ansichten. Bei der Umsetzung den Selektor aktualisieren und die vorhandenen Trefferprüfungen erhalten. Die dortige Zwischengröße 1024×720 ersetzt die Aufnahme bei 1024×768 nicht.
+Bei W05 prüft [recovery-layout.py](../tests/desktop/recovery-layout.py) die Taste „Neue Bestellung“ in der Aktionsgruppe vor und nach dem Scrollen. Die dortige Zwischengröße 1024×720 ersetzt die Aufnahme bei 1024×768 nicht.
