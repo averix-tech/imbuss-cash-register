@@ -63,13 +63,13 @@ async function capture(width) {
     await p.keyboard.press('Tab')
     if (!(await loc(s).evaluate((el) => el.matches(':focus-visible')))) throw Error('No keyboard focus on ' + s)
   }
-  async function start(mode = 'open') {
+  async function start(mode = 'open', selectOperator = true) {
     await p.goto('http://127.0.0.1/?' + mode)
     await p
       .locator(mode === 'hold' ? '.gate form' : '.product-button')
       .first()
       .waitFor()
-    if (['team', 'staff', 'full', 'print'].includes(mode)) {
+    if (selectOperator && ['team', 'staff', 'full', 'print'].includes(mode)) {
       await click('.topbar .operator')
       await press('Anton')
     }

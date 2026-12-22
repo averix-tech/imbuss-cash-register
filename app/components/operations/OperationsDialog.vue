@@ -229,7 +229,7 @@ function onKeydown(event: KeyboardEvent): void {
 
 // Ein Bericht wird erst geladen, wenn der Bereich geöffnet wird.
 watch(tab, (next) => {
-  if (next === 'report') void ops.loadReport()
+  if (next === 'report') void ops.reloadReport()
   nextTick(() => dialog.value?.querySelector('.ops-body')?.scrollTo?.(0, 0))
 }, { immediate: true })
 

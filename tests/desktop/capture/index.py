@@ -65,7 +65,7 @@ def generate(directory):
         sections.append(f'<section id="{code}"><h2><a href="#{code}">{code}</a> · {screen} · {escape(state)}</h2>'
                         f'<small>{engine} · Hell</small><p>{escape(steps)}</p><details><summary>Prüfziel</summary>'
                         f'{escape(goal)}</details><div>{"".join(figures)}</div></section>')
-    if len(targets) != 118 or main != 248 or len(set(i["id"] for i in images)) != len(targets):
+    if len(targets) != 124 or main != 261 or len(set(i["id"] for i in images)) != len(targets):
         raise ValueError("Zielmatrix prüfen")
     if len(images) != len(list(directory.glob("*.png"))):
         raise ValueError("Unerwartete PNG-Dateien im Aufnahmeordner")

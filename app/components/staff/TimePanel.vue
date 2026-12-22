@@ -107,7 +107,7 @@ function download() {
         <button class="ui-button ui-secondary" v-if="staff.manager.value" :disabled="busy" @click="edit(entry)">Korrigieren</button>
         <form v-if="selected === entry" @submit.prevent="correct">
           <fieldset :disabled="busy">
-            <label>Datum <input class="ui-field" v-model="day" type="date"></label>
+            <label>Datum <input class="ui-field" v-model="day" type="date" @input="choice = 0"></label>
             <label>Wiener Zeit <input class="ui-field" v-model="time" type="time" @input="choice = 0"></label>
             <label v-if="options.length === 2">Zeitumstellung
               <select class="ui-select" v-model="choice">

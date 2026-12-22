@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { computed, ref } from 'vue'
-import { BUTTON_ART_KEYS, BUTTON_COLORS, checkName, checkPrice, cloneCatalog, splitPrice, validateCatalog, type Bundle, type Catalog } from '../../domain/catalog'
+import { BUTTON_ART_KEYS, BUTTON_COLORS, checkName, checkOfferLabel, checkPrice, cloneCatalog, splitPrice, validateCatalog, type Bundle, type Catalog } from '../../domain/catalog'
 import { createRequestId, formatEuro } from '../../domain/register'
 import { centsToEuroInput, parseEuroToCents } from '../register/euro'
 import { COLOR_LABELS } from './palette'
@@ -16,6 +16,12 @@ const products = computed(() => props.catalog.products.filter(p => !p.archived &
 const productId = ref(products.value[0]?.productId)
 const product = (id: string) => products.value.find(p => p.productId === id)
 const issues = computed(() => validateCatalog({ ...props.catalog, bundles: bundles.value }).filter(i => i.key.startsWith('bundle:')))
+const labelError = computed(() => current.value && checkOfferLabel(current.value.buttonLabel))
+const minimumError = computed(() => {
+  const b = current.value
+  if (!b || b.items.length < 2 || b.priceCents >= b.items.length) return ''
+  return `Für ${b.items.length} Komponenten sind mindestens ${formatEuro(b.items.length)} nötig (1 Cent je Komponente).`
+})
 function select(b: Bundle) {
   current.value = b
   price.value = centsToEuroInput(b.priceCents)
@@ -32,6 +38,10 @@ function split() {
   const b = current.value
   if (!b) return
   b.priceCents = parseEuroToCents(price.value) ?? 0
+  if (minimumError.value) {
+    prices.value = b.items.map(item => centsToEuroInput(item.priceCents))
+    return
+  }
   const cents = splitPrice(b.priceCents, b.items.map(i => product(i.productId)?.unitPriceCents ?? 0))
   prices.value = cents.map(centsToEuroInput)
   b.items.forEach((item, index) => {
@@ -56,7 +66,7 @@ function add() {
       <button class="ui-button ui-secondary" type="button" @click="emit('close')">Abbrechen</button>
       <button class="ui-button ui-primary" type="button" :disabled="!!issues.length" @click="emit('apply', bundles)">Übernehmen</button>
     </header>
-    <p v-if="issues.length" role="alert">{{ issues[0]?.message }}</p>
+    <p v-if="issues.length" id="offer-error" role="alert">{{ labelError || minimumError || issues[0]?.message }}</p>
     <div class="columns">
       <nav>
         <button class="ui-button ui-secondary" type="button" @click="create">+ Aktion</button>
@@ -67,7 +77,8 @@ function add() {
       <section v-if="current">
         <div class="fields">
           <label>Name <input class="ui-field" v-model.trim="current.name" :aria-invalid="!!checkName(current.name, 'Aktion')"></label>
-          <label>Taste <input class="ui-field" v-model.trim="current.buttonLabel"></label>
+          <label>Taste <input class="ui-field" v-model.trim="current.buttonLabel" :aria-invalid="!!labelError"
+            :aria-describedby="labelError ? 'offer-error' : undefined"></label>
           <label>Warengruppe
             <select class="ui-select" v-model="current.categoryId"><option v-for="c in catalog.categories" :key="c.id" :value="c.id">{{ c.label }}</option></select>
           </label>
@@ -77,7 +88,8 @@ function add() {
           <label>Symbol
             <select class="ui-select" v-model="current.buttonArt"><option value="auto">Automatisch</option><option v-for="a in BUTTON_ART_KEYS" :key="a" :value="a">{{ ART_LABELS[a] }}</option></select>
           </label>
-          <label>Aktionspreis in € <input class="ui-field" v-model="price" :aria-invalid="!!checkPrice(current.priceCents, 1, 'Aktionspreis')" inputmode="decimal" @input="split"></label>
+          <label>Aktionspreis in € <input class="ui-field" v-model="price" :aria-invalid="!!minimumError || !!checkPrice(current.priceCents, 1, 'Aktionspreis')"
+            :aria-describedby="minimumError && !labelError ? 'offer-error' : undefined" inputmode="decimal" @input="split"></label>
         </div>
         <label class="flag"><input class="ui-check" v-model="current.visible" type="checkbox"> Sichtbar</label>
         <label class="flag"><input class="ui-check" v-model="current.archived" type="checkbox"> Archiviert</label>
@@ -85,7 +97,7 @@ function add() {
           <select class="ui-select" v-model="productId" aria-label="Komponente"><option v-for="p in products" :key="p.productId" :value="p.productId">{{ p.name }}</option></select>
           <button class="ui-button ui-secondary" type="button" @click="add">+ Komponente</button>
           <button class="ui-button ui-secondary" type="button"
-            :disabled="current.items.length < 2 || !!checkPrice(current.priceCents, 1, 'Aktionspreis')" @click="split">Preis aufteilen</button>
+            :disabled="current.items.length < 2 || !!minimumError || !!checkPrice(current.priceCents, 1, 'Aktionspreis')" @click="split">Preis aufteilen</button>
         </div>
         <div v-for="(item, i) in current.items" :key="i" class="fields">
           <span>{{ item.name }} · {{ item.vatRate }} %</span>

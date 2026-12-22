@@ -265,6 +265,12 @@ export function checkName(value: unknown, label: string, controls = CONTROL): st
   return null
 }
 
+export function checkOfferLabel(value: string, controls = CONTROL): string | null {
+  if (controls.test(value)) return 'Tastenbeschriftung darf keine Steuerzeichen enthalten.'
+  if (utf8ByteLength(value) > MAX_NAME_BYTES) return `Tastenbeschriftung ist zu lang (höchstens ${MAX_NAME_BYTES} Byte).`
+  return null
+}
+
 export function checkPrice(value: unknown, minimum: 0 | 1, label: string): string | null {
   if (typeof value !== 'number' || !Number.isSafeInteger(value)) return `${label} muss ein Betrag in Euro und Cent sein.`
   if (value < minimum) return minimum === 1 ? `${label} muss größer als 0 € sein.` : `${label} darf nicht negativ sein.`
@@ -379,8 +385,9 @@ export function validateCatalog(catalog: Catalog, readingLegacy = false): Catalo
     add(key, checkId(bundle.id, 'Aktions-ID'))
     add(key, checkName(bundle.name, 'Aktion', controls))
     add(key, checkPrice(bundle.priceCents, 1, 'Aktionspreis'))
+    add(key, checkOfferLabel(bundle.buttonLabel, controls))
     if (productIds.has(bundle.id) || !categoryIds.has(bundle.categoryId) || !BUTTON_COLORS.includes(bundle.buttonColor)
-      || !isButtonArt(bundle.buttonArt) || controls.test(bundle.buttonLabel) || utf8ByteLength(bundle.buttonLabel) > MAX_NAME_BYTES) {
+      || !isButtonArt(bundle.buttonArt)) {
       add(key, 'Bitte die Aktionstaste prüfen.')
     }
     productIds.add(bundle.id)

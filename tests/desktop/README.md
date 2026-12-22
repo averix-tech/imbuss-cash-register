@@ -277,7 +277,7 @@ Der zweite Befehl nennt einen neuen Ordner unter `$TMPDIR`. Dort öffnet
 `index.html` die lokale Galerie. Die Vorschau führt zum PNG in Originalgröße.
 Die Links daneben zeigen weitere Positionen im Rollbereich. `index.json`
 enthält je Datei ID, Ansicht, Zustand, Breite, Höhe, Design, Engine,
-Rollposition und SHA-256. Die Kontrolle überprüft alle 118 IDs, die 248
+Rollposition und SHA-256. Die Kontrolle überprüft alle 124 IDs, die 261
 erforderlichen Bilder, die PNG-Maße und doppelte Hauptbilder.
 
 - [Chromium](capture/run.mjs) lädt die gebaute Nuxt-App aus `.output/public`.

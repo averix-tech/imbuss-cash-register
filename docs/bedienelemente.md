@@ -6,7 +6,7 @@ Stand v0.4.0, Vergleich `7fd1410..2a3f7dd`. Diese Liste beschreibt den Sollzusta
 
 [Automatischer Durchlauf unter Linux](../tests/desktop/README.md#aufnahmen-der-bedienelemente) mit `npm run desktop:build` und `npm run capture`. Die lokale Galerie enthält die Fensterbilder und die zusätzlichen Rollpositionen. [Prüfprotokoll](../tests/desktop/capture/README.md) · [Bildprüfung mit Befunden und Einzelwertung](bildpruefung.md).
 
-118 Zustände ergeben 248 Fensteraufnahmen vor den ergänzenden Scrollbildern. Für einen kurzen Vergleich mit dem Bestand zuerst R02, K01 und S01 öffnen, dann die neuen Aktionsfelder in K06 und K07.
+124 Zustände ergeben 261 Fensteraufnahmen vor den ergänzenden Scrollbildern. Für einen kurzen Vergleich mit dem Bestand zuerst R02, K01 und S01 öffnen, dann die neuen Aktionsfelder in K06 und K07.
 
 - **Jede ID** jeweils bei **940×640** und **1024×768** aufnehmen. **★** zusätzlich bei **1366×768**. Maße sind die sichtbare App-Fläche in CSS-Pixeln, ohne Fensterrahmen. 100 % Zoom, Faktor 1, helles Systemdesign, de-AT, Europe/Vienna. 940×640 ist das Minimum aus [tauri.conf.json](../src-tauri/tauri.conf.json). Für Vorher und Nachher dieselbe Engine, Schrift, Uhrzeit und Daten verwenden.
 - Pro Zeile vom angegebenen Datenstand ausgehen. Verweise auf IDs übernehmen deren gesamten Zustand. Nach dem letzten Schritt anhalten. Vollständiges Fenster als `ID-BREITExHÖHE.png` lokal außerhalb des Projekts ablegen. Nach Laden, Schriftaufbau und Ende des Tippschutzes aufnehmen. Zeiger auf freie Fläche, außer bei ausdrücklich genanntem Mauszustand.
@@ -99,6 +99,7 @@ Den ganzen Block einmal pro Fenstergröße ausführen. Im ersten Fenster Z09 her
 | R13 Preis gültig | R12 → „Suppe“ → Preisfeld antippen → per Block 3,50 | Preis fokussiert, Übernehmen aktiv, kein zweiter Zahlenblock. |
 | R14 ★ Aktion | A → Menü → Bestellliste zum Gruppenanfang scrollen | Gruppenname „Mittagsmenü“ über Bosna und Cola mit verschiedenen Steuersätzen, Teilbeträgen und Summe 7,00 €. Keine Extras-Beschriftung an Komponenten. |
 | R15 ★ Ohne Schicht | D | Gelber Schichtpunkt, „Schicht eröffnen“ als aktive Hauptaktion statt Kassieren. |
+| R16 ★ Bedienerwahl | Wie R03 vor der Anmeldung und ersten Bestellung | „Bediener wählen“ vollständig, Lade und Uhr sichtbar. |
 | Z01 ★ Bar | B → Kassieren | Bar aktiv neben Karte und Bar + Karte. Leeres Bargeldfeld, Passend, 10/20/50/100/200 €, mittiger Zahlenblock, rechts Gesamt, offen 7,80 €, USt-Tabelle. Abbrechen, Zahlung vorbereiten gesperrt. |
 | Z02 Rückgeld | Z01 → 10 € | Rückgeld 2,20 € grün, „Stimmt so“ verfügbar, Vorbereitung aktiv. |
 | Z03 Trinkgeld | Z02 → Stimmt so | Grüner Haken, Trinkgeld 2,20 €, Rückgeld 0,00 €. |
@@ -131,6 +132,9 @@ Den ganzen Block einmal pro Fenstergröße ausführen. Im ersten Fenster Z09 her
 | K06 Aktion leer | S → Sortiment → Aktionen → + Aktion | Neue Aktion links ausgewählt, Name und Preis rot markiert, Abbrechen aktiv, Preis aufteilen und Übernehmen sichtbar gesperrt. |
 | K07 Aktion vollständig | K06 → Name „Mittagsmenü“, Taste „Menü“, Preis 7,00 → Bosna und Cola jeweils über + Komponente hinzufügen → Preis aufteilen → Farbe per Tab fokussieren | Gruppe, Farbe und Symbol als bündige Selects, Sichtbar an, Archiviert aus. Komponentenwahl, Aufteilen, 10 % zu 4,40 € und 20 % zu 2,60 €, je Betrag und Entfernen. Übernehmen aktiv. |
 | K08 Gesperrter Artikel | B → Sortiment → Speisen → Bosna | Hinweis zur offenen Bestellung. Name, Preis, USt und Archivieren gedämpft, Beschriftung und Symbol weiter zugänglich. |
+| K09 Preiswechsel | S → Sortiment → Getränke → Cola → Preis 2,9,0 → Freier Preis → zur Vorschau scrollen | Freier Preis ohne verdeckten Eingabefehler. Speichern und erneut öffnen. |
+| K10 Mindestpreis | K07 vor dem Übernehmen → Preis 0,01 | Preis als ungültig markiert, mindestens 2 Cent für zwei Komponenten, Aufteilen und Übernehmen gesperrt. |
+| K11 Beschriftung | K10 → Preis 7,00 → Taste mit 101 Ä füllen | Taste rot markiert, Hinweis auf 200 Byte, Übernehmen gesperrt. |
 
 ## Schicht, Bargeld und Berichte
 
@@ -153,13 +157,14 @@ Ab hier bedeutet **Betrieb** oben „Schicht“ öffnen. Gemeinsamer Rahmen mit 
 | S13 Gebucht | S12 → Einlage buchen | Eröffnung und grüne Einlage mit Referenz in der Liste, aktuelles Soll 105,00 €, Formular zurückgesetzt. |
 | S14 Ladenstatistik | Sim S, getShift liefert drawer mit total 2, withSale 1 und manual 1 → Betrieb | Unter der Öffnungszeit stehen beide Anteile der zwei Ladenöffnungen, die Beträge bleiben bündig. |
 | B01 Tag | S08 → Tagesbericht | Datum Wien mit Pfeilen, Heute, Aktualisieren, CSV exportieren, Tag aktiv, Woche, Monat, Jahr, Zeitraum. Alle Bediener, Druck von Kassenbericht, Gruppenprüfung und SCH-1. |
-| B02 Woche | B01 → Woche → Anton wählen | Woche ausgewählt, Bediener sichtbar, Auswertung für Anton, Bedienertabelle und Zusammenfassung ohne Einzelbuchungen. |
+| B02 Woche | B01 → Woche → Anton wählen → Aktualisieren | Woche ausgewählt, Bediener sichtbar, Auswertung für Anton, Bedienertabelle und Zusammenfassung ohne Einzelbuchungen. |
 | B03 Eigener Zeitraum | B01 → Zeitraum → Von gestern, Bis heute → Anzeigen | Zwei gleich hohe Datumsfelder mit Anzeigen, umgebrochene Druckaktionen, Ergebnis mit beiden Grenzen. |
 | B04 Datumsfehler | B03 → Von heute, Bis gestern | „Bitte das Enddatum prüfen.“ und geladener Zeitraum aus B03 sichtbar. Anzeigen, CSV und Druck gesperrt. |
 | B05 Gruppen | A → Menü und Tagespreis „Suppe“ 3,50 → bar passend buchen → Betrieb → Tagesbericht → Warengruppen | Tabellen für Warengruppen, Artikel, Aktionen und freie Artikel. Rechtsbündige Mengen und Beträge, Menü 7,00 €, Suppe 3,50 €. |
 | B06 Details | B01 → nach unten zu den Belegen | Kennzahlen und Prüfergebnis oberhalb, Belegzeile mit Kopie, Ladenstatistik, Eröffnung und Journal. |
-| B07 Monatswahl | B01 → Monat | Monat hervorgehoben, Zeitraum vom ersten bis zum letzten Monatstag. |
+| B07 Monatswahl | B01 → Zeitraum → Von 01.01.2027 → Monat | Monat hervorgehoben, Zeitraum vom ersten bis zum letzten Monatstag. |
 | B08 Jahreswahl | B01 → Jahr | Jahr hervorgehoben, Zusammenfassung vom 1. Januar bis 31. Dezember. |
+| B09 Leerer Start | B07 → Heute → Zeitraum → Von leeren → Woche | Ausgehend vom 22. Dezember wird die Woche vom 21. bis 27. Dezember geladen. Ausgabe freigegeben. |
 
 ## Einstellungen und Personal
 
@@ -188,6 +193,7 @@ Ab hier bedeutet **Betrieb** oben „Schicht“ öffnen. Gemeinsamer Rahmen mit 
 | P08 Arbeitszeit | P07 → Pause Ende → Gehen → Schließen → Team → Arbeitszeit | Mitarbeiterwahl, Von/Bis, Aktualisieren, CSV exportieren, Arbeits- und Pausensumme, Einträge mit Korrigieren. |
 | P09 Korrektur | P08 → Kommen-Zeile → Korrigieren | Datum, Wiener Zeit, leerer Grund und gesperrtes Korrektur speichern direkt am Eintrag. |
 | P10 Doppelte Stunde | P09 → Datum 25.10.2026, Wiener Zeit 02:30, Grund „Test“ → Winterzeit wählen | Zusatzwahl Sommerzeit/Winterzeit mit Label „Zeitumstellung“ fügt sich in die Feldreihe, Speichern sichtbar. Entwurf offen lassen. |
+| P11 Eindeutige Zeit | P10 → nur Datum auf 26.10.2026 ändern | 02:30 und Grund bleiben sichtbar. Die Wahl der Zeitumstellung entfällt und Korrektur speichern ist aktiv. |
 
 ## Einrichtung, Geräte, Fiskalbetrieb und Wiederherstellung
 

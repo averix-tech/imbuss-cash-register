@@ -97,7 +97,7 @@ function step(days: number): void {
       <button type="button" class="ui-button ui-secondary secondary-button today-button" :disabled="locked || reportDate === today" @click="load(today)">
         Heute
       </button>
-      <button type="button" class="ui-button ui-secondary secondary-button icon-text reload-report" :disabled="locked" @click="load(reportDate)">
+      <button type="button" class="ui-button ui-secondary secondary-button icon-text reload-report" :disabled="locked" @click="ops.reloadReport()">
         <RefreshCw :size="18" aria-hidden="true" /> Aktualisieren
       </button>
       <button type="button" class="ui-button ui-primary primary-button icon-text export-csv" :disabled="locked || !report || pendingRange || failedChecks.length > 0" @click="ops.exportReport()">

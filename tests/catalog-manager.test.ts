@@ -550,3 +550,16 @@ it('reserviert in beiden Vorschauen eine eigene Spalte für die Illustration', a
   expect(wrapper.get('.gallery-preview > svg').attributes('data-art')).toBe('kaffee')
   // Die gerenderten Maße prüft tests/desktop/catalog-layout.py bei 940 × 640 und 1024 × 768.
 })
+
+it.each(['2,9,0', '1000000,01'])('verwirft ungültigen Festpreis %s beim Wechsel zu Freier Preis', async text => {
+  const { wrapper } = setup()
+  await wrapper.findAll('.category-row').find(row => row.text().includes('Getränke'))!.trigger('click')
+  await wrapper.findAll('.product-select').find(row => row.text().includes('Cola'))!.trigger('click')
+  await wrapper.get('#cm-price').setValue(text)
+  await wrapper.get('#cm-price').trigger('blur')
+  expect(wrapper.get('#cm-price-error').text()).not.toBe('')
+  await wrapper.get('.price-toggle input').setValue(true)
+  expect(wrapper.find('#cm-price-error').exists()).toBe(false)
+  await wrapper.get('.save-button').trigger('click')
+  expect(saved(wrapper).products.find(p => p.name === 'Cola')).toMatchObject({ openPrice: true, unitPriceCents: 290 })
+})

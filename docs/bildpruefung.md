@@ -4,6 +4,22 @@
 
 ## Nachprüfung · Phase 5
 
+### Zweite Prüfung nach dem Bedienrundgang
+
+Die sieben Rückmeldungen ergänzen die Bildprüfung um Übergänge zwischen Zuständen. [Reproduktionswege](bedienelemente.md) und [Aufnahmeskript](../tests/desktop/capture/scenarios.mjs) enthalten die Gegenproben. Bei den Berichten gilt das zuletzt geladene Berichtsdatum als Bezug für eine feste Zeitspanne, wenn im Entwurf kein gültiger Start steht.
+
+| Rückmeldung | Gegenprobe im neuen Bilderstand |
+| --- | --- |
+| f-mxyoza8eknqc | B07 und B09 · Mit Startdatum in der Zukunft lädt „Monat“ den Dezember. Nach Leeren von „Von“ lädt „Woche“ den 21.–27.12. Die Ausgabe des alten Berichts bleibt während des Ladens gesperrt. |
+| f-mxyoza8esgqk | B02 · „Aktualisieren“ verwendet wieder die gewählte Woche und Anton. Die Auswahl und die Überschrift bleiben erhalten. |
+| f-mxyoza8edanh | K09 · Cola mit der Eingabe „2,9,0“ auf freien Preis umgestellt, gespeichert und erneut geöffnet. Der ungültige Text wurde verworfen. |
+| f-mxyoza8eccsk | P10/P11 · Nach Auswahl der Winterzeit am 25.10.2026 nur den Tag auf den 26.10. geändert. Die Uhrzeit 02:30 und der Grund bleiben erhalten, die Korrektur ist freigegeben. |
+| f-mxyoza8e17l7 | R16 · „Bediener wählen“ ist mit aktiver Ladenfunktion in allen drei Fenstergrößen vollständig lesbar. R03 zeigt die Kopfleiste nach der Auswahl. |
+| f-mxyoza8evuou | K10/K07 · Bei 1 Cent für zwei Komponenten sind Aufteilen und Übernehmen gesperrt. Die Meldung nennt 2 Cent als Minimum. Bei 7,00 € ergeben sich wieder 4,40 € und 2,60 €. |
+| f-mxyoza8e57w3 | K11 · Bei 101 Ä ist das Feld „Taste“ rot markiert. Die Meldung nennt die Grenze von 200 Byte. Bei 100 Ä ist die Beschriftung zulässig. |
+
+### Erste Prüfung der Korrekturen
+
 22.12.2026 · Die 7 großen und 16 kleinen Befunde wurden korrigiert und erneut aufgenommen. Die [Einzelwertung](#einzelwertung) unten dokumentiert den **Ausgangsstand**. Die Kennungen in der folgenden Tabelle führen über den [lokalen Galerieindex](../tests/desktop/README.md#aufnahmen-der-bedienelemente) zu den neuen Aufnahmen, etwa `index.html#H02`.
 
 | Befund | Nachprüfung und Ergebnis |

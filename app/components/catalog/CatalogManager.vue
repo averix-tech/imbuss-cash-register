@@ -7,6 +7,7 @@ import { computed, nextTick, onMounted, onUnmounted, ref, watch } from 'vue'
 import {
   BUTTON_COLORS,
   buttonLabelOf,
+  checkPrice,
   cloneCatalog,
   createUniqueId,
   formatVatRate,
@@ -267,8 +268,10 @@ function toggleOpenPrice() {
   const item = product.value
   if (!item || item.extras.length || conditionsLocked.value) return
   item.openPrice = !item.openPrice
-  if (item.openPrice && !item.unitPriceCents) {
-    item.unitPriceCents = 1
+  if (item.openPrice) {
+    if (checkPrice(item.unitPriceCents, 1, 'Preis')) {
+      item.unitPriceCents = props.catalog.products.find(p => p.productId === item.productId)?.unitPriceCents ?? 1
+    }
     delete priceTexts.value[issueKey.product(item.productId, 'price')]
   }
 }

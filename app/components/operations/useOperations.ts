@@ -2,7 +2,7 @@ import { ref, shallowRef } from 'vue'
 import { inMemoryJournal, type MovementRequest } from './movementJournal'
 import { createRequestId } from '../../domain/register'
 import { dailyReportCsv, isIsoDate, reportChecks, reportFilename, viennaDate } from './operations'
-import type { CashCounts, CashMovementKind, DailyReport, OperationsStorage, Shift } from './types'
+import type { CashCounts, CashMovementKind, DailyReport, OperationsStorage, ReportPeriod, Shift } from './types'
 
 type ActionKind = 'open' | 'movement' | 'close'
 
@@ -265,12 +265,17 @@ export function useOperations(
   }
 
   let reportToken = 0
-  async function loadReport(date: string = reportDate.value, period?: import('./types').ReportPeriod): Promise<boolean> {
+  let reportPeriod: ReportPeriod | undefined
+  function reloadReport() {
+    return loadReport(reportDate.value, reportPeriod)
+  }
+  async function loadReport(date: string, period?: ReportPeriod): Promise<boolean> {
     if (!isIsoDate(date) || date > viennaDate()) {
       reportError.value = 'Bitte ein gültiges Datum wählen.'
       return false
     }
     reportDate.value = date
+    reportPeriod = period
     const token = ++reportToken
     reportLoading.value = true
     report.value = null
@@ -342,6 +347,7 @@ export function useOperations(
     closeShift,
     periods: !!storage.periodReport,
     loadReport,
+    reloadReport,
     exportReport,
   }
 }

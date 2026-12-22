@@ -1608,17 +1608,15 @@ time {
   .topbar > img { display: none; }
 }
 @media (max-width: 1100px) {
-  .staffed:has(.manual-drawer) .operator { max-width: 130px; }
   .staffed:has(.manual-drawer) .nav-button { font-size: .9rem; }
 }
 @media (max-width: 1460px) {
-  .staffed { gap: 8px; }
-  .staffed button.nav-button { padding-inline: 10px; }
-}
-@media (max-width: 1320px) {
-  .staffed > img, .staffed > h1, .staffed .nav-button svg { display: none; }
   .staffed { gap: 6px; }
+  .staffed time { margin-left: 0; padding-left: 10px; }
   .staffed button.nav-button { padding-inline: 8px; }
+}
+@media (max-width: 1360px) {
+  .staffed > img, .staffed > h1, .staffed .nav-button svg { display: none; }
 }
 .workspace {
   flex: 1;

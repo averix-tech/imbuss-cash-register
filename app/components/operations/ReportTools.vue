@@ -39,10 +39,11 @@ watch(report, current => {
   }
 })
 function load(next: Preset) {
-  if (locked.value || !anchor.value) return
-  preset.value = next
+  if (locked.value || (next === 'Zeitraum' && invalidRange.value)) return
+  // Ein ungültiger Entwurf darf die festen Zeiträume nicht blockieren.
+  if (startInvalid.value) anchor.value = reportDate.value
   const range = interval(anchor.value, next, end.value)
-  if (next === 'Zeitraum' && invalidRange.value) return
+  preset.value = next
   message.value = ''
   void props.ops.loadReport(range.from, { ...range, detail: next === 'Tag', employeeId: employee.value || undefined })
 }

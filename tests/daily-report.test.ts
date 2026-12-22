@@ -698,3 +698,24 @@ it('trennt geänderte Zeiträume vom geladenen Bericht und sperrt die Ausgabe bi
   expect(output()).toHaveLength(0)
   expect(wrapper.get('.loaded-range').text()).toContain('17.12.2026 – 18.12.2026')
 })
+
+it.each(['2027-01-01', ''])('lädt den Monat trotz ungültigem Start „%s“ und sperrt die alte Ausgabe', async start => {
+  const storage = reportStorage(emptyReport)
+  let finish!: (value: DailyReport) => void
+  storage.periodReport = vi.fn(() => new Promise<DailyReport>(resolve => { finish = resolve }))
+  const wrapper = mount(OperationsDialog, { props: { storage, initialTab: 'report' } })
+  await flushPromises()
+  const preset = (name: string) => wrapper.findAll('.report-tools button').find(button => button.text() === name)!
+  const output = () => wrapper.findAll('.export-csv:enabled, .report-print button:enabled')
+  await preset('Zeitraum').trigger('click')
+  await wrapper.get('.report-range input').setValue(start)
+  expect(output()).toHaveLength(0)
+  await preset('Monat').trigger('click')
+  expect(storage.periodReport).toHaveBeenCalledWith({ from: '2026-12-01', to: '2026-12-31', detail: false })
+  expect(output()).toHaveLength(0)
+  finish({ ...emptyReport('2026-12-01'), endDate: '2026-12-31', detail: false, journalGross: 0, checkedReceipts: 0, groups: [], articles: [] })
+  await flushPromises()
+  expect(preset('Monat').attributes('aria-pressed')).toBe('true')
+  expect(normalize(wrapper.get('.report-title').text())).toContain('01.12.2026 – 31.12.2026')
+  expect(output()).toHaveLength(3)
+})
