@@ -535,6 +535,7 @@ gespeicherten Verkäufen ab.
 
 - `app/components/` enthält die Touch-Oberfläche, `app/domain/` die Berechnung in Cent und die Katalogprüfung. Die Verwaltung liegt in `app/components/catalog/`.
 - `src-tauri/src/` prüft Artikel und Preise, berechnet Summen erneut und speichert Verkauf und Positionen in einer SQLite-Transaktion. Ein unveränderter Wiederholungsversuch verwendet dieselbe Buchungs-ID.
+- Die [Zielbilder der Bedienelemente](docs/bedienelemente.md) beschreiben die Vergleichsansichten, Testdaten und Fenstergrößen.
 - `tests/` prüft Rechenregeln und Bedienabläufe. Die Rust-Tests arbeiten mit eigenen temporären Datenbanken. Der [Desktop-Test](tests/desktop/README.md) prüft den vollständigen Verkaufsweg und Prozessabbrüche.
 
 ```sh
